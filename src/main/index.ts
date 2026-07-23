@@ -1,5 +1,14 @@
 import { app, BrowserWindow, session } from 'electron'
 import { is } from '@electron-toolkit/utils'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const HTTP_PROTOCOLS = new Set(['http:', 'https:'])
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1'])
+
+function isLoopbackHost(hostname: string): boolean {
+  return LOOPBACK_HOSTS.has(hostname.toLowerCase().replace(/^\[|\]$/g, ''))
+}
 
 function getDevelopmentRendererUrl(): string | undefined {
   if (!is.dev) return undefined
@@ -9,25 +18,62 @@ function getDevelopmentRendererUrl(): string | undefined {
 
   try {
     const url = new URL(candidate)
-    const localHosts = new Set(['localhost', '127.0.0.1', '::1'])
-    if (url.protocol !== 'http:' || !localHosts.has(url.hostname)) return undefined
-    return candidate
+    if (
+      !HTTP_PROTOCOLS.has(url.protocol) ||
+      !isLoopbackHost(url.hostname) ||
+      url.username !== '' ||
+      url.password !== ''
+    ) {
+      return undefined
+    }
+    return url.href
   } catch {
     return undefined
   }
 }
 
 function isAllowedNavigation(
-  url: string,
-  currentTopLevelUrl: string,
-  rendererDevUrl: string | undefined
+  targetUrl: string,
+  allowedDevelopmentOrigin: string | undefined,
+  allowedProductionUrl: string
 ): boolean {
-  if (url.startsWith('file://')) return currentTopLevelUrl.startsWith('file://')
-  const referenceUrl = currentTopLevelUrl || rendererDevUrl
-  if (!referenceUrl) return false
-
   try {
-    return new URL(url).origin === new URL(referenceUrl).origin
+    const target = new URL(targetUrl)
+
+    if (allowedDevelopmentOrigin) {
+      if (
+        !HTTP_PROTOCOLS.has(target.protocol) ||
+        !isLoopbackHost(target.hostname) ||
+        target.username !== '' ||
+        target.password !== ''
+      ) {
+        return false
+      }
+      return target.origin === allowedDevelopmentOrigin
+    }
+
+    const production = new URL(allowedProductionUrl)
+    if (
+      production.protocol !== 'file:' ||
+      production.hostname !== '' ||
+      production.username !== '' ||
+      production.password !== '' ||
+      production.port !== '' ||
+      target.protocol !== 'file:' ||
+      target.hostname !== '' ||
+      target.username !== '' ||
+      target.password !== '' ||
+      target.port !== ''
+    ) {
+      return false
+    }
+
+    // URL parsing normalizes file://localhost/... to file:///..., so reject
+    // every non-empty file authority before comparing the normalized URL.
+    if (/^file:\/\/[^/?#]+/i.test(targetUrl.trim())) return false
+
+    target.hash = ''
+    return target.href === production.href
   } catch {
     return false
   }
@@ -58,9 +104,12 @@ function createWindow(): void {
   })
 
   const rendererDevUrl = getDevelopmentRendererUrl()
+  const rendererHtmlPath = join(__dirname, '../renderer/index.html')
+  const rendererFileUrl = pathToFileURL(rendererHtmlPath).href
+  const allowedDevelopmentOrigin = rendererDevUrl ? new URL(rendererDevUrl).origin : undefined
 
   mainWindow.webContents.on('will-navigate', (event, url) => {
-    if (!isAllowedNavigation(url, mainWindow.webContents.getURL(), rendererDevUrl)) {
+    if (!isAllowedNavigation(url, allowedDevelopmentOrigin, rendererFileUrl)) {
       event.preventDefault()
     }
   })
@@ -72,7 +121,7 @@ function createWindow(): void {
   if (rendererDevUrl) {
     void mainWindow.loadURL(rendererDevUrl)
   } else {
-    void mainWindow.loadFile(`${__dirname}/../renderer/index.html`)
+    void mainWindow.loadFile(rendererHtmlPath)
   }
 }
 

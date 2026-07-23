@@ -28,7 +28,7 @@ test('main process is static and contains the required Electron security boundar
   assert.doesNotMatch(main, /(?:from|require\()\s*["']\.\/ipc["']/)
   assert.doesNotMatch(main, /\b(registerIpcHandlers|ipcMain)\b/)
   assert.doesNotMatch(main, /shell\.openExternal|\bpreload\s*:/)
-  assert.doesNotMatch(main, /from\s*["'](?:node:)?(?:fs|fs\/promises|path|http|https|net)["']/)
+  assert.doesNotMatch(main, /from\s*["'](?:node:)?(?:fs|fs\/promises|http|https|net)["']/)
 
   for (const setting of [
     'nodeIntegration: false',
@@ -52,12 +52,112 @@ test('main uses a development-only local renderer URL and preserves production f
 
   assert.match(main, /if \(!is\.dev\) return undefined/)
   assert.match(main, /process\.env\['ELECTRON_RENDERER_URL'\]/)
+  assert.match(main, /import \{ join \} from 'node:path'/)
+  assert.match(main, /import \{ pathToFileURL \} from 'node:url'/)
+  assert.match(main, /const rendererHtmlPath = join\(__dirname, '\.\.\/renderer\/index\.html'\)/)
+  assert.match(main, /const rendererFileUrl = pathToFileURL\(rendererHtmlPath\)\.href/)
   assert.match(main, /void mainWindow\.loadURL\(rendererDevUrl\)/)
-  assert.match(main, /void mainWindow\.loadFile\(`\$\{__dirname\}\/\.\.\/renderer\/index\.html`\)/)
-  assert.match(main, /url\.startsWith\('file:\/\/'\)/)
-  assert.match(main, /new URL\(url\)\.origin === new URL\(referenceUrl\)\.origin/)
-  assert.match(main, /will-navigate[\s\S]*getURL\(\)[\s\S]*rendererDevUrl/)
+  assert.match(main, /void mainWindow\.loadFile\(rendererHtmlPath\)/)
+  assert.match(main, /target\.protocol !== 'file:'/)
+  assert.match(main, /target\.hostname !== ''/)
+  assert.match(main, /target\.hash = ''/)
+  assert.match(main, /target\.origin === allowedDevelopmentOrigin/)
+  assert.match(main, /url\.username !== ''/)
+  assert.match(main, /url\.password !== ''/)
+  assert.doesNotMatch(main, /origin === new URL\(referenceUrl\)\.origin/)
+  assert.match(main, /will-navigate[\s\S]*allowedDevelopmentOrigin[\s\S]*rendererFileUrl/)
+  assert.doesNotMatch(main, /Pal\/Content\/Paks|mods\.txt|UE4SS\.log|Pal\/Saved/)
   assert.doesNotMatch(main, /shell\.openExternal/)
+})
+
+function isAllowedNavigation(targetUrl, allowedDevelopmentOrigin, allowedProductionUrl) {
+  const httpProtocols = new Set(['http:', 'https:'])
+  const loopbackHosts = new Set(['localhost', '127.0.0.1', '::1'])
+  const isLoopbackHost = (hostname) =>
+    loopbackHosts.has(hostname.toLowerCase().replace(/^\[|\]$/g, ''))
+
+  try {
+    const target = new URL(targetUrl)
+
+    if (allowedDevelopmentOrigin) {
+      if (
+        !httpProtocols.has(target.protocol) ||
+        !isLoopbackHost(target.hostname) ||
+        target.username !== '' ||
+        target.password !== ''
+      ) {
+        return false
+      }
+      return target.origin === allowedDevelopmentOrigin
+    }
+
+    const production = new URL(allowedProductionUrl)
+    if (
+      production.protocol !== 'file:' ||
+      production.hostname !== '' ||
+      production.username !== '' ||
+      production.password !== '' ||
+      production.port !== '' ||
+      target.protocol !== 'file:' ||
+      target.hostname !== '' ||
+      target.username !== '' ||
+      target.password !== '' ||
+      target.port !== ''
+    ) {
+      return false
+    }
+
+    if (/^file:\/\/[^/?#]+/i.test(targetUrl.trim())) return false
+
+    target.hash = ''
+    return target.href === production.href
+  } catch {
+    return false
+  }
+}
+
+test('navigation policy accepts only the verified production file or development origin', () => {
+  const productionUrl = 'file:///C:/PalGuard/out/renderer/index.html'
+  const allowedCases = [
+    [productionUrl, undefined, 'production index.html'],
+    [`${productionUrl}#section`, undefined, 'production fragment'],
+    ['http://localhost:5173/next', 'http://localhost:5173', 'localhost same origin'],
+    ['https://localhost:5173/next', 'https://localhost:5173', 'HTTPS localhost same origin'],
+    ['http://127.0.0.1:5173/next', 'http://127.0.0.1:5173', 'IPv4 loopback same origin'],
+    ['http://[::1]:5173/next', 'http://[::1]:5173', 'IPv6 loopback same origin']
+  ]
+
+  for (const [targetUrl, developmentOrigin, label] of allowedCases) {
+    assert.equal(
+      isAllowedNavigation(targetUrl, developmentOrigin, productionUrl),
+      true,
+      `expected allowed: ${label}`
+    )
+  }
+
+  const rejectedCases = [
+    ['data:text/html,<script>alert(1)</script>', undefined, 'data URL'],
+    ['javascript:alert(1)', undefined, 'javascript URL'],
+    ['about:blank', undefined, 'about URL'],
+    ['file://server/share/index.html', undefined, 'UNC file URL'],
+    ['file://localhost/C:/PalGuard/out/renderer/index.html', undefined, 'localhost file authority'],
+    ['file:///C:/PalGuard/out/renderer/other.html', undefined, 'sibling file'],
+    ['file:///C:/PalGuard/out/index.html', undefined, 'parent directory file'],
+    ['http://localhost:5174/next', 'http://localhost:5173', 'different port'],
+    ['http://localhost.example.com/next', 'http://localhost:5173', 'lookalike hostname'],
+    ['http://192.168.0.10:5173/next', 'http://localhost:5173', 'LAN address'],
+    ['https://example.com/', 'http://localhost:5173', 'external HTTPS'],
+    ['http://user:password@localhost:5173/next', 'http://localhost:5173', 'credentials'],
+    ['not a URL', 'http://localhost:5173', 'malformed URL']
+  ]
+
+  for (const [targetUrl, developmentOrigin, label] of rejectedCases) {
+    assert.equal(
+      isAllowedNavigation(targetUrl, developmentOrigin, productionUrl),
+      false,
+      `expected rejected: ${label}`
+    )
+  }
 })
 
 test('preload is side-effect-free and exposes no renderer bridge', () => {
