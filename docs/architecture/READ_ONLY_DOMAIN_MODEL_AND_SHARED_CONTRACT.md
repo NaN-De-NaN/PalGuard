@@ -19,7 +19,7 @@ The architecture resolves the Stage 1 proposal corrections by making the followi
 
 - acquisition provenance is separate from MOD technology;
 - specification evidence is separate from runtime observation evidence;
-- deployment destination, ownership evidence, management authority, and deletion authority are separate;
+- deployment context, ownership evidence, external management authority, external deletion authority, and PalGuard operation authority are separate;
 - support, validation, availability, lifecycle observation, and process race are separate state axes;
 - package identity is composite and never `PackageName`-only;
 - unknown, unsupported, malformed, ambiguous, contradictory, and not-observed are observable outcomes rather than empty success values;
@@ -144,20 +144,38 @@ Examples:
 
 ### 4.3 Evidence record
 
-Every claim-bearing domain record should refer to bounded evidence records rather than a free-form confidence string:
+Every claim-bearing domain record refers to a bounded, discriminated evidence registry rather than a free-form confidence string or a partially populated record:
 
 ```ts
-interface EvidenceReference {
-  readonly id: string
-  readonly specificationClass?: SpecificationEvidenceClass
-  readonly observationKind?: RuntimeObservationEvidence
-  readonly sourceRef: string
-  readonly observedAtUtc?: string
-  readonly detailKey: string
-}
+type EvidenceRegistryId = string
+
+type EvidenceReference =
+  | {
+      readonly kind: 'specification'
+      readonly id: EvidenceRegistryId
+      readonly specificationClass: SpecificationEvidenceClass
+      readonly sourceRef: string
+      readonly detailKey: string
+    }
+  | {
+      readonly kind: 'runtime-observation'
+      readonly id: EvidenceRegistryId
+      readonly observationKind: RuntimeObservationEvidence
+      readonly observedAtUtc: string
+      readonly sourceRef: string
+      readonly detailKey: string
+    }
+  | {
+      readonly kind: 'correlated'
+      readonly id: EvidenceRegistryId
+      readonly specificationEvidenceId: EvidenceRegistryId
+      readonly runtimeEvidenceId: EvidenceRegistryId
+      readonly relationKey: string
+      readonly detailKey: string
+    }
 ```
 
-`sourceRef` is a stable document/source identifier, not a secret or arbitrary local path. `observedAtUtc` is required for runtime observations and omitted for static specification citations. A specification evidence class and a runtime observation kind may coexist only when the record explicitly explains the relationship; one must not be substituted for the other.
+`sourceRef` is a stable document/source identifier, not a secret or arbitrary local path. A runtime observation always has `observedAtUtc`; a specification record always has `specificationClass`; a correlated record always names both registry IDs and a relation key. There is no evidence-less variant. Diagnostic and package evidence IDs are valid only when they resolve to an entry in the response evidence registry, and validators reject dangling IDs.
 
 ### 4.4 Concept Separation Matrix
 
@@ -169,10 +187,11 @@ interface EvidenceReference {
 | specification evidence | support for an external contract claim | reviewed source register | yes | no | no |
 | runtime observation evidence | fact observed in this run/root | Main observation context | yes | no | no |
 | package identity | composite correlation identity | identity components and digests | yes | no | no |
-| deployment authority | documented external destination/flow | scoped official evidence | yes | no | no |
+| deployment context | documented external destination/flow | scoped official evidence | yes | no | no |
 | ownership evidence | link between observation and source/owner | runtime evidence records | yes | no | no |
-| management authority | external lifecycle manager | explicit authority evidence | yes | no | no |
-| deletion authority | external deletion responsibility | explicit authority evidence | yes | no | no |
+| external management authority | external lifecycle manager | explicit authority evidence | yes | no | no |
+| external deletion authority | external deletion responsibility | explicit authority evidence | yes | no | no |
+| PalGuard operation authority | PalGuard permission to mutate | Stage 2 policy | no; always `none` | no | no |
 | support state | capability claimed by detector | detector capability registry | yes | no | no |
 | validation state | bounded input/result quality | validator result | yes | no | no |
 | availability state | stable/download/update observation | Steam/runtime observation when available | yes | no | no |
@@ -180,7 +199,6 @@ interface EvidenceReference {
 | process race state | process/update stability | Main process observation | yes | no | no |
 | load-order meaning | semantic priority/winner | no established source | yes | no | no |
 | diagnostic | stable explanation/blocker | domain classification | no code; fields may be unknown | no | only message-key presentation |
-| operation authority | permission to mutate | not present in this Stage | always absent/not authorized | no | no |
 
 The Renderer may format and group already classified DTO values, but it may not calculate any row that can change an identity, authority, state, support, ownership, or blocking decision.
 
@@ -204,7 +222,7 @@ approved request -> Main observation -> Domain classification -> bounded DTO -> 
 
 The Renderer never sends an observed path, package identity, ownership claim, or operation choice back as authority. Any future request must be a new, explicitly reviewed command contract; no mutation command is part of this design.
 
-All domain collections are `readonly` and all snapshot objects are treated as immutable after construction. Runtime inputs enter as `unknown` at a parser boundary and are narrowed by a validator that emits diagnostics; `unknown` is never cast directly to a trusted domain type.
+All domain collections are `readonly` and all snapshot objects are treated as immutable after construction. Stage 2-B receives synthetic parser-result records rather than raw JSON text; those records are narrowed by validators that emit diagnostics. A later reviewed parser stage may introduce a raw-text boundary. `unknown` is never cast directly to a trusted domain type.
 
 ## 6. Target Model
 
@@ -260,7 +278,7 @@ A package directory, a source package, a deployed artifact, and a loose archive 
 
 ### 8.1 Identity components
 
-`PackageName` is a declared loader key and display value, never a global primary key. The model retains these independent components:
+`PackageName` is a declared loader key and display value, never a global primary key. An absolute path is a location observation, never an identity key. The model retains these independent components for each candidate:
 
 ```ts
 interface PackageIdentityComponents {
@@ -271,34 +289,73 @@ interface PackageIdentityComponents {
   readonly workshopItemId?: string
   readonly packageDirectoryEvidence?: string
   readonly declaredPackageName?: string
-  readonly infoJsonDigest?: Digest
-  readonly packageContentDigest?: Digest
+  readonly infoJsonDigest: Digest
+}
+
+type StableIdentityAnchor =
+  | {
+      readonly kind: 'workshop-item'
+      readonly workshopAppId: string
+      readonly workshopItemId: string
+    }
+  | {
+      readonly kind: 'content-and-directory'
+      readonly contentSnapshotDigest: KnownDigest
+      readonly packageDirectoryEvidence: string
+    }
+
+interface PackageIdentityCandidate {
+  readonly components: PackageIdentityComponents
+  readonly anchor?: StableIdentityAnchor
 }
 ```
 
-`observationRootId` is an opaque identity for the approved observation scope and is not an absolute path. `packageDirectoryEvidence` is a bounded relative locator or folder identity captured as evidence; it is not a capability token. Absolute paths are never persistent IDs.
+`observationRootId` is an opaque identity for the approved observation scope and is not an absolute path. `packageDirectoryEvidence` is a bounded relative locator or folder identity captured as evidence; it is not a capability token. A `PackageName` or an absolute path alone is never an anchor.
 
-### 8.2 Stable, display, and observation identifiers
+### 8.2 Stable, observation-only, and ambiguous identity
+
+```ts
+type PackageIdentity =
+  | {
+      readonly kind: 'stable'
+      readonly stableKey: string
+      readonly candidate: PackageIdentityCandidate & {
+        readonly anchor: StableIdentityAnchor
+      }
+    }
+  | {
+      readonly kind: 'observation-only'
+      readonly observationId: string
+      readonly candidate: PackageIdentityCandidate
+    }
+  | {
+      readonly kind: 'ambiguous'
+      readonly candidates: readonly PackageIdentityCandidate[]
+      readonly diagnosticIds: readonly string[]
+    }
+```
+
+`stable` is permitted only when exactly one non-contradictory provenance candidate exists and its anchor is either a complete Workshop app/item pair or a known content digest combined with package-directory evidence. Multiple or contradictory provenance candidates always produce `ambiguous`; stable-key generation is forbidden. A candidate with no permitted stable anchor is `observation-only` and retains an observation ID only. `ambiguous` retains every candidate and diagnostic ID rather than choosing a winner.
+
+The stable key is a canonical serialization of the stable candidate and anchor. It is separate from the package content snapshot digest: the stable key correlates an identity candidate, while `packageContentSnapshotDigest` describes the bytes observed in one snapshot. Neither is an absolute path or `PackageName`, and a changed content snapshot must not silently overwrite an earlier observation.
 
 | Identifier | Permitted inputs | Use | Stability |
 | --- | --- | --- | --- |
-| stable package key | target + provenance + immutable source anchor (Workshop app/item when both are observed, or content digest plus package-directory evidence) | correlate snapshots within the defined identity policy | stable only within the stated target/provenance/anchor scope |
+| stable package key | one target + one provenance + complete immutable source anchor | correlate snapshots within the defined identity policy | stable only within the stated target/provenance/anchor scope |
 | display reference | declared name, Workshop item ID, folder evidence, and bounded display labels | Renderer display and diagnostics | not a key; may be duplicated |
-| observation ID | stable key if available plus root ID and observation timestamp/nonce | correlate one detection run and diagnostics | temporary; never a mutation authority |
-| unknown fallback | observation ID only | retain an unidentifiable candidate | never persisted as ownership or management identity |
+| observation ID | run-scoped observation context and nonce | correlate one detection run and diagnostics | temporary; never a mutation authority |
+| ambiguous identity | all competing candidate components + diagnostic IDs | preserve uncertainty and block selection | never a stable or management identity |
 
-The actual stable key is a canonical serialization of the selected components with a digest. It is not an absolute path and it is not `PackageName`. If a package changes content, the entity key and content snapshot digest may differ; the contract must not silently overwrite the earlier observation.
+### 8.3 Collisions and prohibited keys
 
-### 8.3 Collisions
-
-When two candidates have the same `PackageName`, preserve both snapshots. When two candidates collide on a proposed stable key but differ in content digest, root context, Workshop identity, or target evidence, emit `PACKAGE_IDENTITY_COLLISION`, mark identity `ambiguous`, and block any future action. There is no winner, merge, overwrite, or deduplication rule in this contract.
+When two candidates have the same `PackageName`, preserve both snapshots and use an `ambiguous` identity for name-based lookup. When proposed stable keys collide while content digest, root context, Workshop identity, or target evidence differs, emit `PACKAGE_IDENTITY_COLLISION`, preserve all candidates, and block any future action. There is no winner, merge, overwrite, or deduplication rule in this contract. `PackageName`-only and absolute-path-only keys are invalid by construction and must be rejected by validators.
 
 ## 9. Ownership and Authority Model
 
 ### 9.1 Independent axes
 
 ```ts
-type DeploymentAuthority =
+type DeploymentContext =
   | 'official-loader-destination'
   | 'steam-source-destination'
   | 'external-loader-destination'
@@ -315,30 +372,39 @@ type OwnershipEvidenceState =
   | 'conflicting'
   | 'unknown'
 
-type ManagementAuthority =
+type ExternalManagementAuthority =
   | 'steam'
   | 'official-loader'
   | 'external-loader'
   | 'operator'
-  | 'palguard-none'
   | 'unknown'
 
-type DeletionAuthority =
+type ExternalDeletionAuthority =
   | 'steam-or-platform-owner'
   | 'official-loader-or-operator'
   | 'external-loader-or-operator'
-  | 'palguard-none'
   | 'unknown'
+
+type PalGuardOperationAuthority = 'none'
+
+interface AuthoritySummary {
+  readonly deploymentContext: DeploymentContext
+  readonly ownershipEvidence: OwnershipEvidenceState
+  readonly externalManagement: ExternalManagementAuthority
+  readonly externalDeletion: ExternalDeletionAuthority
+  readonly palguardOperation: PalGuardOperationAuthority
+}
 ```
 
 These fields answer different questions:
 
-- deployment authority: where an external loader is documented to deploy or observe an artifact;
+- deployment context: where an external loader is documented to deploy or observe an artifact;
 - ownership evidence: what evidence links the observation to a source/owner;
-- management authority: who is externally responsible for lifecycle management;
-- deletion authority: who, if anyone, is documented/authorized to remove the object.
+- external management authority: who is externally responsible for lifecycle management;
+- external deletion authority: who, if anyone, is documented/authorized to remove the object;
+- PalGuard operation authority: whether PalGuard may mutate the subject; this is always `none` in Stage 2.
 
-`game-managed` is not a valid replacement for all four axes. A documented game or loader destination is not proof that PalGuard owns the file or may delete it. In every Stage 2 result, PalGuard management and deletion are `palguard-none`, and no Shared DTO field may be interpreted as permission.
+`game-managed` is not a valid replacement for these axes. A documented game or loader destination is not proof that PalGuard owns the file or may delete it. `steam` is an `ExternalManagementAuthority` value; `none` is a separate `PalGuardOperationAuthority` value and they are not members of one union. In every Stage 2 result, `palguardOperation` is `none`, and no Shared DTO field may be interpreted as permission.
 
 ### 9.2 Evidence rules
 
@@ -403,18 +469,19 @@ These are orthogonal. A malformed package can be available; an unsupported `.uto
 
 ### 11.1 Observation pipeline
 
-The detector, when a future adapter is authorized, must keep these stages separate:
+Stage 2-B explicitly does **not** implement a raw JSON text/byte parser. It implements validators, projections, DTOs, and mappers over synthetic parser-result records. The synthetic contract keeps these stages separate:
 
 ```text
-raw metadata observation
-  -> bounded duplicate-aware JSON parse
-  -> parse result (success / malformed / oversized / duplicate-key)
+synthetic parser-result record
+  -> parse result (parsed / malformed / oversized / duplicate-key / not-observed)
   -> known-field projection
   -> bounded unknown-field preservation
   -> validation diagnostics
 ```
 
-The Main-internal observation may retain raw bytes, file identity, canonical observed path, byte size, and digest. The Shared DTO receives only bounded summaries, digest metadata, field presence/names/counts, and diagnostics. Raw bytes never cross the Renderer boundary.
+F-04 and the duplicate-key fixture variant use synthetic `malformed` and `duplicate-key` parser-result records; they do not contain raw JSON text or real file bytes. `JSON.parse` is not treated as duplicate-key detection because a standard parse loses duplicate occurrence information. A later reviewed stage may add a bounded duplicate-aware raw JSON parser with its own parser contract, input type, byte/depth/string/count limits, duplicate-key behavior, and malformed-text tests. That later parser is outside the Stage 2-B file layout.
+
+When a later adapter is authorized, Main-internal observation may retain raw bytes, file identity, canonical observed path, byte size, and digest. The Shared DTO receives only bounded summaries, digest metadata, field presence/names/counts, and diagnostics. Raw bytes never cross the Renderer boundary.
 
 ### 11.2 Key policy
 
@@ -422,10 +489,10 @@ The Main-internal observation may retain raw bytes, file identity, canonical obs
 - `InstallRules` is not an alias and must be reported as a non-canonical/unsupported field; it must not populate `InstallRule`.
 - If both keys occur, preserve both observations and emit a contradiction/malformed diagnostic; do not select one.
 - The complete `Info.json` schema is `UNKNOWN`.
-- Stage 2-B must not invent required or optional fields beyond the fields explicitly evidenced by Stage 1. A missing field is `NOT_OBSERVED` or `UNKNOWN` according to the projection, not automatically malformed.
-- Duplicate JSON keys are rejected for the affected object/document. Last-write-wins, first-write-wins, and silent deduplication are forbidden.
-- Unknown fields are preserved in the Main observation as bounded JSON-safe data plus their raw-document digest. The Shared DTO includes bounded unknown field names/counts and an explicit truncation marker when the configured budget is exceeded; unknown data is never silently discarded.
-- Oversized input is a distinct bounded-parser failure and must be reported before unbounded allocation or recursion. Exact limits are a Stage 2-B constant, not a Palworld claim.
+- Stage 2-B must not invent required or optional fields beyond the fields explicitly evidenced by Stage 1. A missing field is represented by an explicit presence variant, not `null`, an empty array, zero, or false.
+- Duplicate-key, malformed, and oversized outcomes are accepted only as synthetic parser-result discriminants in Stage 2-B. Last-write-wins, first-write-wins, and silent deduplication are forbidden in the contract.
+- Unknown fields are preserved in the synthetic Main-side projection as bounded JSON-safe data plus their raw-document digest summary. The Shared DTO includes bounded unknown field names/counts and an explicit truncation marker when the configured budget is exceeded; unknown data is never silently discarded.
+- A later raw parser must report oversized input before unbounded allocation or recursion. Its exact limits are a later-stage parser contract, not a Stage 2-B implementation detail.
 - Metadata is never ownership proof, execution policy, or deletion authority.
 
 ### 11.3 Contract shape
@@ -439,13 +506,15 @@ type InfoJsonParseResult =
   | { readonly kind: 'not-observed' }
 
 interface InfoJsonProjection {
-  readonly packageName: string | null
-  readonly installRule: InstallRuleObservation | null
+  readonly packageName: FieldPresence<string>
+  readonly installRule: FieldPresence<InstallRuleObservation>
   readonly unknownFieldSummary: UnknownFieldSummary
 }
 ```
 
-`null` means the field was parsed as absent in a parsed document; it does not mean an unknown field was false or empty. The wire DTO may use discriminated presence variants instead of nullable fields if that is clearer for the validator.
+In Stage 2-B this is a synthetic parser-result record supplied by a fixture or a reviewed test helper; it is not the output of a raw-text parser. A future raw parser must satisfy a separately reviewed contract before it may produce these variants from bytes.
+
+An absent field, an unknown field, and a field that was not observed are different `FieldPresence` variants. The projection and wire DTO never use nullable values to encode those states.
 
 ## 12. `InstallRule` Contract
 
@@ -462,8 +531,8 @@ interface InstallRuleObservation {
 interface InstallRuleEntrySummary {
   readonly type: 'known-type' | 'unknown-type' | 'not-observed'
   readonly declaredServerTarget: 'true' | 'false' | 'absent' | 'unknown'
-  readonly targetCount: number | null
-  readonly rawEntryDigest?: Digest
+  readonly targetCount: FieldPresence<number>
+  readonly rawEntryDigest: Digest
 }
 ```
 
@@ -487,13 +556,13 @@ The only supported model is a **read-only observed artifact**.
 | --- | --- |
 | generation/path/timing evidence | `OFFICIAL_CONFIRMED` for the documented Windows dedicated-server flow only |
 | complete schema | `UNKNOWN` |
-| authority | `UNKNOWN` |
+| manifest authority knowledge | `UNKNOWN` |
 | ownership proof | `UNKNOWN` |
 | uninstall authority | `UNKNOWN` |
 | rollback authority | `UNKNOWN` |
 | recovery authority | `UNKNOWN` |
 | client scope | `UNKNOWN` |
-| PalGuard management | `palguard-none` |
+| PalGuard operation authority | `none` |
 
 The detector may retain an observed filename, bounded size, digest, target, path context, and `manifest-observed` evidence. It must not call the artifact a deployment plan, ownership proof, deletion plan, rollback record, uninstall manifest, or PalGuard-managed manifest. No field in the Shared DTO may imply any of those meanings.
 
@@ -563,42 +632,65 @@ If an observation needs to retain the literal order seen in an input document, u
 
 ## 17. Read-only Detection Port
 
-The following is an interface design only. It has no adapter and is not imported by the current application.
+The following is an application-facing interface design only. It has no adapter and is not imported by the current application. `DetectionContext`, `CancellationSignal`, the request/result orchestration records, and the adapter-facing port belong under `src/application/**`; they are not Shared DTO vocabulary.
 
 Supporting record vocabulary used by the examples below:
 
 ```ts
-interface Digest {
-  readonly algorithm: 'sha-256' | 'unknown'
-  readonly value: string | null
+type KnownDigest = {
+  readonly kind: 'known'
+  readonly algorithm: 'sha-256'
+  readonly value: string
 }
 
-interface UnknownFieldSummary {
-  readonly fieldNames: readonly string[]
-  readonly fieldCount: number
-  readonly preservedValueCount: number
-  readonly truncated: boolean
-  readonly rawDocumentDigest: Digest
-}
+type Digest =
+  | KnownDigest
+  | { readonly kind: 'unknown' }
+  | { readonly kind: 'not-observed' }
 
-interface OwnershipAxes {
-  readonly deployment: DeploymentAuthority
-  readonly ownershipEvidence: OwnershipEvidenceState
-  readonly management: ManagementAuthority
-  readonly deletion: DeletionAuthority
-}
+type FieldPresence<T> =
+  | { readonly kind: 'present'; readonly value: T }
+  | { readonly kind: 'absent' }
+  | { readonly kind: 'unknown' }
+  | { readonly kind: 'not-observed' }
 
-interface InstallManifestObservation {
-  readonly kind: 'observed-artifact' | 'not-observed'
-  readonly schema: 'unknown' | 'not-observed'
-  readonly authority: 'unknown' | 'not-observed'
-  readonly ownershipProof: 'unknown' | 'not-observed'
-  readonly uninstallAuthority: 'unknown' | 'not-observed'
-  readonly rollbackAuthority: 'unknown' | 'not-observed'
-  readonly recoveryAuthority: 'unknown' | 'not-observed'
-  readonly digest?: Digest
-  readonly byteSize?: number
-}
+type UnknownFieldSummary =
+  | {
+      readonly kind: 'observed'
+      readonly fieldNames: readonly string[]
+      readonly fieldCount: number
+      readonly preservedValueCount: number
+      readonly truncated: boolean
+      readonly rawDocumentDigest: Digest
+    }
+  | { readonly kind: 'unknown' }
+  | { readonly kind: 'not-observed' }
+
+type InfoJsonSummary =
+  | {
+      readonly kind: 'observed'
+      readonly parseKind: 'parsed' | 'malformed' | 'duplicate-key' | 'oversized'
+      readonly packageName: FieldPresence<string>
+      readonly installRule: FieldPresence<InstallRuleObservation>
+      readonly unknownFields: UnknownFieldSummary
+    }
+  | { readonly kind: 'unknown' }
+  | { readonly kind: 'not-observed' }
+
+type InstallManifestObservation =
+  | {
+      readonly kind: 'observed-artifact'
+      readonly schema: 'unknown'
+      readonly manifestAuthorityKnowledge: 'unknown'
+      readonly ownershipProof: 'unknown'
+      readonly uninstallAuthority: 'unknown'
+      readonly rollbackAuthority: 'unknown'
+      readonly recoveryAuthority: 'unknown'
+      readonly digest: Digest
+      readonly byteSize: FieldPresence<number>
+    }
+  | { readonly kind: 'unknown' }
+  | { readonly kind: 'not-observed' }
 
 interface DetectionContextSummary {
   readonly target: TargetKind
@@ -717,13 +809,14 @@ Port rules:
 ```ts
 interface DetectedPackageSnapshot {
   readonly observationId: string
-  readonly identity: PackageIdentityComponents
+  readonly identity: PackageIdentity
   readonly target: TargetKind
   readonly provenance: readonly PackageProvenance[]
   readonly technology: readonly ModTechnology[]
+  readonly packageContentSnapshotDigest: Digest
   readonly infoJson: InfoJsonParseResult
   readonly installManifest: InstallManifestObservation
-  readonly ownership: OwnershipAxes
+  readonly authority: AuthoritySummary
   readonly support: SupportState
   readonly validation: ValidationState
   readonly availability: AvailabilityState
@@ -731,12 +824,12 @@ interface DetectedPackageSnapshot {
   readonly processRace: ProcessRaceState
   readonly artifacts: readonly ArtifactGroupObservation[]
   readonly dependencies: readonly DependencyObservation[]
-  readonly evidence: readonly EvidenceReference[]
+  readonly evidenceIds: readonly EvidenceRegistryId[]
   readonly diagnosticIds: readonly string[]
 }
 ```
 
-This is a readonly observation snapshot, not a management object. It contains no methods and no operation capability.
+This is a readonly observation snapshot, not a management object. It contains no methods and no operation capability. The `provenance` array preserves every candidate: exactly one non-contradictory candidate may map to `stable` or `observation-only`, while multiple or contradictory candidates must map to `ambiguous`; the mapper may not select one. `packageContentSnapshotDigest` is always a separate `Digest` union value and is never substituted for `stableKey`.
 
 ## 18. Shared IPC DTO
 
@@ -752,9 +845,14 @@ interface DetectionResponseDto {
   }
   readonly outcome: 'complete' | 'partial' | 'fatal'
   readonly generatedAtUtc: string
+  readonly evidenceRegistry: readonly EvidenceReferenceDto[]
   readonly result: DetectionResultDto
   readonly diagnostics: readonly DetectionDiagnosticDto[]
 }
+
+type EvidenceReferenceDto = EvidenceReference
+type PackageIdentityDto = PackageIdentity
+type AuthoritySummaryDto = AuthoritySummary
 
 type DetectionResultDto =
   | {
@@ -776,6 +874,9 @@ interface DetectedPackageDto {
   readonly target: TargetKind
   readonly provenance: readonly PackageProvenance[]
   readonly technology: readonly ModTechnology[]
+  readonly identity: PackageIdentityDto
+  readonly authoritySummary: AuthoritySummaryDto
+  readonly evidenceIds: readonly EvidenceRegistryId[]
   readonly state: {
     readonly support: SupportState
     readonly validation: ValidationState
@@ -784,12 +885,14 @@ interface DetectedPackageDto {
     readonly processRace: ProcessRaceState
   }
   readonly identitySummary: {
-    readonly packageName: string | null
-    readonly workshopItemId: string | null
+    readonly packageName: FieldPresence<string>
+    readonly workshopItemId: FieldPresence<string>
     readonly infoJsonDigest: Digest
-    readonly packageContentDigest: Digest
+    readonly packageContentSnapshotDigest: Digest
   }
-  readonly unknownFields: UnknownFieldSummary
+  readonly infoJsonSummary: InfoJsonSummary
+  readonly installRuleSummary: FieldPresence<InstallRuleObservation>
+  readonly installManifestSummary: InstallManifestObservation
   readonly artifactGroupCount: number
   readonly dependencyCount: number
   readonly diagnosticIds: readonly string[]
@@ -801,14 +904,14 @@ interface DetectionDiagnosticDto {
   readonly severity: DiagnosticSeverity
   readonly scope: string
   readonly subjectRef: string
-  readonly evidenceRefs: readonly string[]
+  readonly evidenceIds: readonly EvidenceRegistryId[]
   readonly userMessageKey: string
   readonly technicalDetail: string
   readonly blockingEffect: DiagnosticBlockingEffect
 }
 ```
 
-The exact numeric budgets are Stage 2-B constants and must be tested. The contract requires bounds for package count, diagnostic count, strings, JSON depth, unknown-field summary size, archive/member counts, and total response size. A limit failure is a diagnostic/fatal or partial result, not silent truncation without a marker.
+The exact numeric budgets are Stage 2-B constants and must be tested. The contract requires bounds for package count, diagnostic count, evidence-registry entry count, strings, JSON depth, unknown-field summary size, archive/member counts, and total response size. A limit failure is a diagnostic/fatal or partial result, not silent truncation without a marker.
 
 ### 18.2 DTO rules
 
@@ -817,11 +920,14 @@ The exact numeric budgets are Stage 2-B constants and must be tested. The contra
 - raw bytes remain Main-internal; the DTO may expose digest algorithm/value and byte size;
 - timestamps are ISO 8601 UTC strings with a `Z` offset;
 - byte sizes are non-negative safe integers; they are not strings or floating-point measurements;
-- digest algorithm and digest value are separate fields;
-- optional data has a documented absence variant or is omitted according to the wire rule; `undefined` is never serialized;
+- a known digest has an algorithm and concrete value; `unknown` and `not-observed` digest variants have no value field;
+- optional/present data uses a documented discriminated presence variant; `undefined`, `null` digest values, empty digests, and sentinel empty arrays are never used to encode unknown/not-observed;
 - paths are display-only bounded values or opaque observation references; a DTO path is never a capability token;
 - stable IDs are bounded opaque strings and are not accepted as mutation targets;
 - diagnostics carry stable codes and message keys, not completed Japanese/English sentences;
+- evidence IDs are accepted only when they resolve to the response `evidenceRegistry`; package and diagnostic mappings must preserve them;
+- `authoritySummary`, `infoJsonSummary`, `installRuleSummary`, and `installManifestSummary` are mapped as classified values; the Renderer formats them and never recalculates authority or evidence;
+- raw bytes and raw `InstallRule.Targets` never enter the DTO; rule summaries contain only bounded observation facts;
 - unknown metadata fields are represented by bounded field summaries and truncation/digest markers; they are not silently discarded;
 - no DTO includes `enable`, `disable`, `remove`, `delete`, `deploy`, `rollback`, `safeTarget`, `winningPackage`, or equivalent command/capability concepts.
 
@@ -851,7 +957,7 @@ interface DetectionDiagnostic {
   readonly severity: DiagnosticSeverity
   readonly scope: 'request' | 'target' | 'package' | 'artifact' | 'dependency' | 'metadata' | 'process'
   readonly subjectRef: string
-  readonly evidenceRefs: readonly string[]
+  readonly evidenceIds: readonly EvidenceRegistryId[]
   readonly userMessageKey: string
   readonly technicalDetail: string
   readonly blockingEffect: DiagnosticBlockingEffect
@@ -903,7 +1009,7 @@ Stage 2-B must test code stability and field completeness. Renaming a code is a 
 | schema version | explicit integer major version in the envelope; current design version is `1` |
 | timestamp | ISO 8601 UTC string, e.g. `2026-07-23T00:00:00.000Z`; no `Date` object |
 | byte size | non-negative integer within the configured safe bound |
-| digest | `{ algorithm: 'sha-256' | 'unknown', value: string | null }`; do not concatenate algorithm and value into an ambiguous field |
+| digest | `{ kind: 'known', algorithm: 'sha-256', value: string }` or `{ kind: 'unknown' }` or `{ kind: 'not-observed' }`; no null digest value |
 | absent optional field | omit from wire or use a discriminated `kind`; never depend on `undefined` surviving serialization |
 | large integer | encode as bounded decimal string only if a future field cannot fit a safe integer; no direct `BigInt` |
 | collections | arrays with bounded count; no `Map`/`Set` |
@@ -973,17 +1079,17 @@ The containment test is a required regression, not a design suggestion. Stage 2-
 
 Stage 2-A and Stage 2-B write permission is **NO for every row**. Planned read permission is conditional on a future explicit target and approved root; it is not current permission to access a real environment.
 
-| Subject | Deployment authority | Ownership evidence | Management authority | Deletion authority | Stage 2 read permission (future detector) | Stage 2 write permission |
-| --- | --- | --- | --- | --- | --- | --- |
-| Steam Workshop source package | `steam-source-destination` | Steam-managed only when observed | `steam` | `steam-or-platform-owner` / `unknown` | conditional, bounded metadata only | **NO** |
-| official-loader deployment destination | `official-loader-destination` | loader observation is not ownership proof | `official-loader` / `operator` | `official-loader-or-operator` / `unknown` | conditional, opaque observation | **NO** |
-| `InstallManifest.json` | official server generation/path evidence | `unknown` | `unknown` | `unknown` | conditional observation only | **NO** |
-| `PalModSettings.ini` | loader/game configuration destination | `unknown` | `official-loader` / `operator` / `unknown` | `unknown` | conditional bounded observation only | **NO** |
-| `ActiveModList` | loader/game configuration member | `unknown` | `official-loader` / `operator` / `unknown` | `unknown` | conditional bounded observation only | **NO** |
-| manual PAK | `external-loader-destination` or `unknown` | `user-supplied-root-only` / `unknown` | `palguard-none` / `unknown` | `palguard-none` / `unknown` | conditional opaque candidate | **NO** |
-| UE4SS installation | `external-loader-destination` / `unknown` | external loader observation only | `external-loader` / `unknown` | `unknown` | conditional bounded candidate | **NO** |
-| game PAK | `official-loader-destination` / `unknown` | game-owned candidate / unknown | `palguard-none` | `palguard-none` / `unknown` | conditional candidate only; no mutation classification | **NO** |
-| unknown archive | `unknown` | `unknown` | `palguard-none` | `palguard-none` | conditional candidate only | **NO** |
+| Subject | Deployment context | Ownership evidence | External management | External deletion | PalGuard operation authority | Stage 2 read permission (future detector) | Stage 2 write permission |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Steam Workshop source package | `steam-source-destination` | Steam-managed only when observed | `steam` | `steam-or-platform-owner` / `unknown` | `none` | conditional, bounded metadata only | **NO** |
+| official-loader deployment destination | `official-loader-destination` | loader observation is not ownership proof | `official-loader` / `operator` | `official-loader-or-operator` / `unknown` | `none` | conditional, opaque observation | **NO** |
+| `InstallManifest.json` | official server generation/path evidence | `unknown` | `unknown` | `unknown` | `none` | conditional observation only | **NO** |
+| `PalModSettings.ini` | loader/game configuration destination | `unknown` | `official-loader` / `operator` / `unknown` | `unknown` | `none` | conditional bounded observation only | **NO** |
+| `ActiveModList` | loader/game configuration member | `unknown` | `official-loader` / `operator` / `unknown` | `unknown` | `none` | conditional bounded observation only | **NO** |
+| manual PAK | `external-loader-destination` or `unknown` | `user-supplied-root-only` / `unknown` | `external-loader` / `unknown` | `external-loader-or-operator` / `unknown` | `none` | conditional opaque candidate | **NO** |
+| UE4SS installation | `external-loader-destination` / `unknown` | external loader observation only | `external-loader` / `unknown` | `unknown` | `none` | conditional bounded candidate | **NO** |
+| game PAK | `official-loader-destination` / `unknown` | game-owned candidate / unknown | `unknown` | `unknown` | `none` | conditional candidate only; no mutation classification | **NO** |
+| unknown archive | `unknown` | `unknown` | `unknown` | `unknown` | `none` | conditional candidate only | **NO** |
 
 The matrix intentionally does not convert an external operator's documented ability to delete a server folder into PalGuard authority.
 
@@ -994,23 +1100,26 @@ Stage 2-A creates no TypeScript files. Stage 2-B should use a small pure boundar
 ```text
 src/shared/
   contractVersion.ts       # wire name/version and bounds
-  jsonValue.ts             # bounded serializable JSON value vocabulary
-  digest.ts                # digest algorithm/value and validation
+  contractConstants.ts     # shared bounds and contract constants
+  jsonValue.ts             # bounded serializable/synthetic parser-result value vocabulary
+  digest.ts                # known/unknown/not-observed digest union and validation
   target.ts                # TargetKind and target-specific values
   evidence.ts              # specification/runtime evidence references
   identity.ts              # composite identity components and IDs
-  authority.ts             # deployment/ownership/management/deletion axes
+  authority.ts             # deployment/ownership/external/PalGuard axes
   state.ts                 # independent state axes and blockers
-  metadata.ts              # Info.json projection and unknown-field summaries
+  metadata.ts              # synthetic Info.json parser-result projection and summaries
   installRule.ts           # opaque, non-executable rule observations
   artifacts.ts             # grouped opaque artifacts
   dependencies.ts          # partial declarations
   diagnostics.ts           # stable codes and diagnostic shape
-  detection.ts              # port and result model
   dto.ts                    # bounded Shared IPC DTO only
-  index.ts                  # type-only public exports
+  dtoValidators.ts          # runtime DTO/evidence-registry validators
+  mappers.ts                # pure domain-to-DTO mappers
+  index.ts                  # public runtime and type exports
 src/application/
-  readOnlyDetectionPort.ts # adapter-facing port alias/orchestration contract
+  detectionContext.ts       # DetectionContext and CancellationSignal
+  readOnlyDetectionPort.ts # DetectionRequest/Result and adapter-facing port
 src/main/observation/
   ...                       # future Main-only observations; no Stage 2-B filesystem adapter
 tests/domain/
@@ -1018,7 +1127,9 @@ tests/shared-contract/
 tests/fixtures/synthetic/
 ```
 
-No file in `src/shared` may import from `electron`, `react`, `react-dom`, `node:fs`, `node:path`, Steam SDKs, network libraries, or Renderer modules. The `src/main/observation` boundary may use Node types only after a later stage authorizes an adapter.
+No file in `src/shared` may import from `electron`, `react`, `react-dom`, `node:fs`, `node:path`, Steam SDKs, network libraries, Renderer modules, or `src/application`. Shared contains only serializable domain vocabulary, DTOs, DTO validators, pure mappers, and contract constants. The `src/application` boundary owns `DetectionContext`, `CancellationSignal`, request/result orchestration, and the adapter-facing port. The `src/main/observation` boundary may use Node types only after a later stage authorizes an adapter.
+
+`src/shared/index.ts` is a normal public barrel: it must export runtime DTO validators and pure mappers as well as type declarations. It must not be unconditionally implemented as a type-only export barrel.
 
 ### 25.1 TypeScript project options
 
@@ -1036,12 +1147,12 @@ Stage 2-B is pure contract implementation, not detector integration.
 
 ### 26.1 Implementation order
 
-1. Add `src/shared` modules and the recommended pure shared TypeScript project configuration.
+1. Add `src/shared` modules, the `src/application` port/context modules, and the recommended pure shared TypeScript project configuration.
 2. Implement literal unions and readonly records for target, provenance, technology, identity, authority, state, diagnostics, and bounds.
-3. Implement bounded JSON value validation and duplicate-aware `Info.json` projection. The parser receives `unknown`, narrows explicitly, preserves unknown fields, and emits stable diagnostics.
+3. Implement validation and projection over synthetic `Info.json` parser-result records. Do not implement a raw JSON text/byte parser or call `JSON.parse` for duplicate detection; represent malformed and duplicate-key outcomes as synthetic records.
 4. Implement opaque `InstallRule` summaries with canonical `InstallRule` handling and rejection of `InstallRules` as an alias.
 5. Implement manifest observation, artifact grouping, partial dependency declarations, and observation-only sequence facts.
-6. Implement Domain-to-DTO mappers. The mapper must remove raw bytes, Node/Electron objects, class instances, functions, arbitrary path authority, and completed UI messages.
+6. Implement Domain-to-DTO mappers. The mapper must preserve authority summaries, evidence IDs, identity discriminants, and all presence variants while removing raw bytes, Node/Electron objects, class instances, functions, arbitrary path authority, and completed UI messages.
 7. Implement DTO validation and serialization round trips with fail-closed handling for version/discriminant/limit failures.
 8. Keep the current application in Static Containment; do not import the new contracts into `src/main`, `src/preload`, or `src/renderer` during this stage.
 
@@ -1053,13 +1164,17 @@ Stage 2-B is pure contract implementation, not detector integration.
 | error code tests | every registry code is stable, scoped, and maps to a message key/blocking effect |
 | serialization round trip | every DTO union variant survives encode/decode with timestamps, digests, IDs, states, summaries, and diagnostics |
 | exhaustive union tests | compile-time exhaustiveness for state, diagnostic, artifact, and result discriminants |
-| unknown-field preservation | unknown fields survive Main projection; DTO emits bounded names/count/digest/truncation marker |
-| duplicate-key tests | duplicate JSON keys reject; no first/last-write behavior |
+| unknown-field preservation | synthetic unknown fields survive projection; DTO emits an explicit observed/unknown/not-observed summary with bounded names/count/digest/truncation marker |
+| absence-safe union tests | known/unknown/not-observed digests and presence summaries reject null/empty/zero/false sentinel encodings |
+| evidence registry integrity | every package/diagnostic evidence ID resolves to exactly one bounded registry entry; every variant is exhaustive |
+| authority mapping | deployment context, ownership evidence, external authorities, and PalGuard `none` survive mapping; Renderer performs no recomputation |
+| identity union tests | stable/observation-only/ambiguous variants enforce anchors, preserve candidates/diagnostic IDs, and keep content snapshot digest separate |
+| duplicate-key fixture tests | synthetic duplicate-key records reject classification; no first/last-write behavior is implemented in Stage 2-B |
 | canonical field tests | `InstallRule` accepted; `InstallRules` never aliases it; both keys produce contradiction/malformed diagnostics |
 | client/server separation | client item-ID convention never classifies server folders; server arbitrary folder name never becomes client item identity; target mismatch blocks |
 | PackageName collision tests | duplicate names produce separate snapshots and ambiguity; no winner/merge |
 | InstallRule non-execution tests | targets remain opaque; no filesystem/path operation is called; unknown types remain unsupported |
-| bounded-input tests | oversized bytes/depth/count fail closed and do not produce empty success |
+| bounded-input tests | synthetic parser-result and DTO bounds fail closed and do not produce empty success |
 | Electron/React import prohibition | static scan or TypeScript project check rejects forbidden imports from `src/shared` |
 | containment regression | `npm.cmd run test:containment` remains 8/8 PASS after pure files are added |
 | no-adapter proof | Stage 2-B module graph contains no filesystem, Steam, process, network, or IPC adapter |
@@ -1079,6 +1194,7 @@ The implementation plan must fail review if it contains:
 - PAK or IoStore parsing;
 - an `any` type or `@ts-ignore` escape;
 - a `PackageName`-only key;
+- a raw JSON text/byte parser or duplicate-key detection via `JSON.parse`;
 - a boolean that collapses an unknown/unsupported/malformed/ambiguous state;
 - raw bytes or operation authority in the DTO.
 
@@ -1128,7 +1244,7 @@ The next gate is not a filesystem implementation. It is review and verification 
 | --- | --- | --- | --- | --- |
 | `ModSource` | mixed acquisition provenance, technology, and sometimes target | do not reuse as one union | `PackageProvenance` + readonly `ModTechnology[]` + mandatory `TargetKind` | Stage 2-B names and maps are new; no runtime compatibility is required in Static Containment |
 | `EvidenceLevel` | specification evidence and observed user-environment facts were mixed | split the evidence spaces | `SpecificationEvidenceClass` plus `RuntimeObservationEvidence` and `EvidenceReference[]` | callers must state whether a fact is a source claim or a runtime observation |
-| `OwnershipState` | `managed`, `externally-managed`, and `game-owned` could be read as PalGuard authority | never use one ownership union for all meanings | `DeploymentAuthority`, `OwnershipEvidenceState`, `ManagementAuthority`, `DeletionAuthority` | any future action code must consume explicit axes and still default PalGuard authority to none |
+| `OwnershipState` | `managed`, `externally-managed`, and `game-owned` could be read as PalGuard authority | never use one ownership union for all meanings | `DeploymentContext`, `OwnershipEvidenceState`, `ExternalManagementAuthority`, `ExternalDeletionAuthority`, `PalGuardOperationAuthority` | any future action code must consume explicit axes and still default PalGuard operation authority to `none` |
 | `PackageState` | support, malformed input, downloading, residual lifecycle, and process race are different facts | split into independent axes | `SupportState`, `ValidationState`, `AvailabilityState`, `LifecycleObservation`, `ProcessRaceState` | UI and tests must not rely on one mutually exclusive package state |
 | `ModPackageSnapshot` | path, package name, ownership, and state were colocated without bounded DTO rules | retain snapshot concept but make it observation-only | `DetectedPackageSnapshot` with composite identity, evidence, authority axes, independent states, diagnostics, and opaque artifacts | no mutation method or authority is added |
 | `UnknownInstallRule` | `raw: unknown` alone does not specify trust boundary or safe DTO handling | preserve raw only Main-internally and summarize safely | `InstallRuleObservation` + `InstallRuleEntrySummary` + bounded raw digest/unknown representation | no executable/resolved-target type exists |
