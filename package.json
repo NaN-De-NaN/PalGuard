@@ -48,6 +48,7 @@
     "typecheck": "npm run typecheck:node && npm run typecheck:web",
     "start": "electron-vite preview",
     "version-sync": "node scripts/sync-version.js",
+    "test:containment": "node --test tests/containment/*.test.mjs",
     "dev": "npm run version-sync && electron-vite dev",
     "build": "npm run version-sync && npm run typecheck && electron-vite build",
     "postinstall": "electron-builder install-app-deps",
