@@ -4,9 +4,11 @@
 
 **Decision: COMPLETE_WITH_LIMITATIONS**
 
-Palworld 1.0 has an official mod loader and Steam Workshop integration. The official documentation confirms support for the Windows Steam client and the Windows dedicated server, with five official-loader mod types: Paks, Lua through UE4SS, LogicMods through UE4SS, UE4SS core, and PalSchema-dependent mods.
+TOOL_REPOSITORY_CONFIRMED (Pocketpair's official PalworldModUploader repository): the documented loader scope includes the Windows Steam client and Windows dedicated server, with five documented mod types: Paks, Lua through UE4SS, LogicMods through UE4SS, UE4SS core, and PalSchema-dependent mods. This is tool/documentation evidence, not a complete game-runtime contract.
 
-The official contract is sufficient to define a read-only package discovery boundary. It is not sufficient to authorize PalGuard to copy, delete, rename, deploy, or edit Workshop content, game files, PalModSettings.ini, ActiveModList, or InstallRule targets.
+OFFICIAL_CONFIRMED (Pocketpair's Server Guide and 1.0 announcement): the reviewed server/runtime guidance covers Windows dedicated-server mod deployment and warns about MOD-related stability and save-data risks.
+
+INFERRED (PalGuard safety boundary): the reviewed official contract is sufficient to define a read-only package discovery boundary. It is not sufficient to authorize PalGuard to copy, delete, rename, deploy, or edit Workshop content, game files, PalModSettings.ini, ActiveModList, or InstallRule targets.
 
 PalGuard must remain fail-closed:
 
@@ -14,15 +16,15 @@ PalGuard must remain fail-closed:
 - Treat the Steam Workshop directory as Steam-managed and read-only.
 - Treat Info.json as untrusted metadata, not an ownership proof or a trusted execution policy.
 - Treat PackageName as a loader key only; it is not globally unique.
-- Treat InstallRule as an untrusted declarative copy/deployment instruction. PalGuard must not execute it.
+- Treat the canonical JSON key `InstallRule` as an untrusted declarative copy/deployment description. `InstallRules` is prose terminology for multiple rules, not a second JSON key or parser alias. PalGuard must not execute it.
 - Do not manage .pak, .utoc, or .ucas files individually.
 - Do not infer that a file is a MOD from its name, extension, or directory alone.
 - Do not modify configuration while the client, dedicated server, Steam download, Workshop update, or official loader startup may be using the files.
 - Do not claim dependency resolution, load-order safety, client/server synchronization, rollback, or uninstall safety where the official sources do not define those contracts.
 
-**Recommended next stage: Stage 2 — PalGuard Domain Model and Shared Contract Design.**
+**Stage 2 Gate: `GO_READ_ONLY_DOMAIN_MODEL`**
 
-Stage 2 filesystem work may begin only as a read-only, synthetic-fixture design exercise after the preconditions in Section 24 are met. A filesystem mutation prototype is not justified by this audit.
+Stage 2 is limited to an Electron-independent Domain Model, Shared Contract, provenance model, ownership state, support state, read-only detection result, synthetic fixtures, schema validation, explicit unknown/unsupported states, and client/server separation. Filesystem mutation, real game-environment scanning, Workshop changes, `InstallRule` execution, configuration editing, manifest generation/editing, archive extraction, MOD enablement/disablement, uninstall, and load-order changes remain prohibited.
 
 ## 2. Scope and Audit Date
 
@@ -146,19 +148,22 @@ Search-result snippets were not used as final evidence. The cited pages were ope
 
 ### 5.1 Confirmed official scope
 
-OFFICIAL_CONFIRMED:
+TOOL_REPOSITORY_CONFIRMED (Pocketpair's official PalworldModUploader repository; tool/documentation scope only):
 
 - The official loader and Steam Workshop integration were introduced in the December 2025 v0.7 update.
-- The official loader supports Paks as resource replacement, Lua through UE4SS, LogicMods through UE4SS, UE4SS core, and PalSchema-dependent mods.
-- The official loader supports Windows Steam and Windows dedicated server.
+- The documented loader supports Paks as resource replacement, Lua through UE4SS, LogicMods through UE4SS, UE4SS core, and PalSchema-dependent mods.
+- The documented supported platforms are Windows Steam and Windows dedicated server.
+
+OFFICIAL_CONFIRMED (Pocketpair's Server Guide and 1.0 announcement):
+
 - The current Palworld Server Guide page is version 1.0.0.
 - Pocketpair's 1.0 announcement warns that MODs may cause crashes, save-data corruption/loss, and other unexpected issues.
 
-The word official in the loader documentation means official support for the loader contract. It does not mean that every package, script, PAK, or external loader found on disk is trusted or safe.
+The tool-repository statements do not establish a complete game-runtime schema or guarantee every behavior of every package, script, PAK, or external loader found on disk.
 
 ### 5.2 1.0 migration posture
 
-OFFICIAL_CONFIRMED:
+OFFICIAL_CONFIRMED (Pocketpair's 1.0 announcement):
 
 - Pocketpair warned before 1.0 that old MOD data and loaders could remain active even when disabled.
 - Pocketpair recommended save-data backup, manual removal of old MOD files/loaders, Steam file-integrity verification, and an unmodded launch before applying the update.
@@ -173,7 +178,7 @@ The official 1.0 posture is conservative and supports a fail-closed PalGuard bou
 
 ### 6.1 Supported client
 
-OFFICIAL_CONFIRMED: The official loader supports the Windows Steam client. The reviewed official documentation does not extend the loader contract to non-Steam Windows builds, Microsoft Store builds, Xbox, PlayStation, Linux clients, or macOS clients.
+TOOL_REPOSITORY_CONFIRMED (Pocketpair official Mod Uploader repository; tool/documentation scope only): the documented loader supports the Windows Steam client. The reviewed official documentation does not extend the loader contract to non-Steam Windows builds, Microsoft Store builds, Xbox, PlayStation, Linux clients, or macOS clients.
 
 ### 6.2 Client Workshop directory
 
@@ -188,7 +193,7 @@ The example is not a universal absolute path. Steam library relocation and multi
 
 ### 6.3 Client activation and load timing
 
-OFFICIAL_CONFIRMED:
+TOOL_REPOSITORY_CONFIRMED (Pocketpair official Mod Uploader documentation; client tool/documentation scope only):
 
 - The client can enable mods through Options -> Mod Management.
 - PalModSettings.ini is a configuration file for the loader, but client users are directed to operate it through Mod Management rather than edit it directly.
@@ -211,17 +216,20 @@ No official source reviewed here states that the client automatically receives, 
 
 ### 7.1 Supported server
 
-OFFICIAL_CONFIRMED:
+OFFICIAL_CONFIRMED (Pocketpair Server Guide):
 
 - Server-side mods work only on the Windows edition of the dedicated server according to the current server guide.
 - Only mods built to run on servers work on the server.
-- A server package needs an InstallRule object with IsServer true to be designed for server use.
-- A package can contain client and server InstallRule entries and use the same files for both when configured that way.
 - Linux dedicated server deployment exists as a general server deployment option, but the official server-side MOD guide does not extend this mod-loader contract to Linux.
+
+TOOL_REPOSITORY_CONFIRMED (Pocketpair Mod Uploader documentation; tool/documentation scope only):
+
+- A server package needs an `InstallRule` object with `IsServer` true to be designed for server use.
+- A package can contain client and server `InstallRule` entries and use the same files for both when configured that way.
 
 ### 7.2 Default server package location
 
-OFFICIAL_CONFIRMED:
+OFFICIAL_CONFIRMED (Pocketpair Server Guide):
 
 The default server layout is relative to the server executable:
 
@@ -235,7 +243,7 @@ The server guide explicitly allows any folder name under the default Mods/Worksh
 
 ### 7.3 Explicit server Workshop directory
 
-OFFICIAL_CONFIRMED:
+OFFICIAL_CONFIRMED (Pocketpair Server Guide):
 
 - Mods/PalModSettings.ini may contain WorkshopRootDir=<absolute path> under [PalModSettings].
 - The launch option -workshopdir="<absolute path>" may specify a Workshop directory.
@@ -245,37 +253,43 @@ These are game/server inputs, not instructions for PalGuard to write or execute.
 
 ### 7.4 Server enable, deploy, update, and remove
 
-OFFICIAL_CONFIRMED:
+OFFICIAL_CONFIRMED (Pocketpair Server Guide):
 
 - bGlobalEnableMod must be true to globally enable mods.
 - ActiveModList contains PackageName entries.
 - Multiple ActiveModList lines are allowed.
 - The server must be restarted to apply mods.
-- On restart, Mods/ManagedMods/<PackageName>/InstallManifest.json is created automatically.
+- On restart, the loader creates an `InstallManifest.json` artifact at `Mods/ManagedMods/<PackageName>/InstallManifest.json`.
 - Files are deployed according to the InstallRule in Info.json.
-- When Info.json Version changes, restart automatically uninstalls the old version and redeploys the new one.
 - To disable a mod, remove its PackageName from ActiveModList and restart.
 - The server guide says a Workshop folder may be deleted if needed, then the server must be restarted.
 
-The last item is an operator instruction, not permission for PalGuard. PalGuard must not delete a package without a future ownership proof, transaction, backup, rollback, and explicit user-visible operation model.
+TOOL_REPOSITORY_CONFIRMED (Pocketpair `04-Tech.md`; tool/documentation scope only):
+
+- When Info.json `Version` changes, restart automatically uninstalls the old version and redeploys the new one.
+
+The removal item is an operator instruction, not permission for PalGuard. The documented manifest creation does not establish manifest authority, ownership, uninstall, rollback, or recovery semantics. PalGuard must not delete a package or deployed file without a future ownership proof, transaction, backup, rollback, and explicit user-visible operation model.
 
 ## 8. Steam Workshop Contract
 
 ### 8.1 App ID and item identity
 
-OFFICIAL_CONFIRMED:
+TOOL_REPOSITORY_CONFIRMED (Pocketpair `02-Package.md`; client layout only):
 
 - Palworld's Steam App ID is 1623730.
 - The client Workshop content directory uses the app ID directory 1623730.
-- Steam's Workshop item identity is a PublishedFileId / item ID.
 - Pocketpair's Mod Uploader documentation says a client package folder name matches the Steam item ID.
+
+OFFICIAL_CONFIRMED (Valve Steamworks documentation):
+
+- Steam's Workshop item identity is a PublishedFileId / item ID.
 - Steamworks exposes the item install folder through GetItemInstallInfo rather than requiring an application to infer it from a hard-coded path.
 
 The Workshop item ID and Palworld PackageName are different identifiers. The package folder can identify an item in the documented client layout, while PackageName identifies a loader entry and is not globally unique.
 
 ### 8.2 Download and update state
 
-OFFICIAL_CONFIRMED from Steamworks:
+OFFICIAL_CONFIRMED (Valve Steamworks):
 
 - SubscribeItem causes a Workshop item to be downloaded and installed as soon as possible.
 - UnsubscribeItem removes the item after the game quits.
@@ -295,7 +309,7 @@ Safe default:
 
 ### 8.3 SteamCMD
 
-OFFICIAL_CONFIRMED:
+OFFICIAL_CONFIRMED (Valve Steamworks documentation and Pocketpair Server Guide; source-specific scope):
 
 - SteamCMD can create/update Workshop items for testing through a VDF build configuration.
 - Steamworks documentation states that SteamCMD requires credentials and should be used for testing purposes rather than as a normal customer-facing publishing path.
@@ -313,19 +327,19 @@ Decision: Workshop content is read-only for PalGuard. Package changes must be pe
 
 ### 9.1 Info.json
 
-OFFICIAL_CONFIRMED:
+TOOL_REPOSITORY_CONFIRMED (Pocketpair official Mod Uploader repository; tool/documentation scope only):
 
 - Each package contains one Info.json.
 - The presence of Info.json directly under the package directory is what makes the folder recognizable as a mod directory in the official package guide.
 - Info.json is JSON metadata used to identify the mod and configure installation.
 - The official example includes ModName, PackageName, Thumbnail, Version, DebugMode, MinRevision, Author, Dependencies, Tags, and InstallRule.
-- The official uploader validates readable JSON, non-empty alphanumeric PackageName, and at least one InstallRule with Type and Targets before upload.
+- The official uploader validates readable JSON, non-empty alphanumeric PackageName, and at least one `InstallRule` with Type and Targets before upload.
 
-The official documents do not provide a complete JSON Schema, duplicate-key policy, encoding policy, comment policy, unknown-field policy, maximum size, signing requirement, or canonical serialization rules.
+These tool-repository observations must not be treated as a complete game-runtime JSON schema. The reviewed sources do not provide a complete JSON Schema, duplicate-key policy, encoding policy, comment policy, unknown-field policy, maximum size, signing requirement, or canonical serialization rules.
 
 ### 9.2 PackageName
 
-OFFICIAL_CONFIRMED:
+TOOL_REPOSITORY_CONFIRMED (Pocketpair `03-ModUploader.md` and `04-Tech.md`; tool/documentation scope only):
 
 - PackageName identifies the loader entry.
 - The uploader requires a non-empty value containing only A-Z, a-z, and 0-9.
@@ -338,9 +352,9 @@ Decision: PackageName is not a globally unique ownership key. PalGuard may use i
 
 ### 9.3 InstallRule
 
-The official schema key is **InstallRule** (singular), an array. The server guide sometimes describes the concept in prose as InstallRules; PalGuard must preserve the exact JSON field spelling from Info.json.
+The canonical JSON key in `Info.json` is **`InstallRule`** (singular), and its value is an array. PalGuard adopts `InstallRule` as its internal canonical field name. `InstallRules` is only a document-level plural expression for multiple installation rules; it is not another JSON key and must not be silently accepted as a parser alias.
 
-OFFICIAL_CONFIRMED:
+TOOL_REPOSITORY_CONFIRMED (Pocketpair `02-Package.md`, `03-ModUploader.md`, and `04-Tech.md`; tool/documentation scope only):
 
 - InstallRule is an array of objects.
 - A rule includes Type and Targets.
@@ -357,7 +371,9 @@ OFFICIAL_CONFIRMED:
 | Paks | Pal\Content\Paks\~WorkshopMods |
 
 - The official loader copies package contents from Workshop into the game directory when installing.
-- The server guide states deployment follows InstallRule.
+OFFICIAL_CONFIRMED (Pocketpair Server Guide):
+
+- The server deployment flow states that deployment follows `InstallRule`.
 
 UNKNOWN / SECURITY-RELEVANT:
 
@@ -372,26 +388,26 @@ Decision: InstallRule is not an executable permission for PalGuard. PalGuard mus
 
 ### 9.4 InstallManifest.json
 
-OFFICIAL_CONFIRMED:
+OFFICIAL_CONFIRMED (Pocketpair Server Guide; creation/path/timing only):
 
-- On dedicated-server restart, the loader creates Mods/ManagedMods/<PackageName>/InstallManifest.json.
-- The loader uses it as part of managed deployment state according to the server guide.
+- On dedicated-server restart, the loader creates an `InstallManifest.json` artifact at `Mods/ManagedMods/<PackageName>/InstallManifest.json`.
 
 UNKNOWN:
 
-- Exact JSON schema and field names.
-- Whether the manifest is client-generated, server-generated only, or generated in both contexts.
-- Whether it contains hashes, source paths, destination paths, Version, rule identity, or rollback information.
-- Whether it is authoritative for safe uninstall.
-- Whether a partial deployment leaves a recoverable or transactionally complete manifest.
+- Complete JSON schema, field semantics, and completeness.
+- Whether the artifact is client-generated, server-generated only, or generated in both contexts.
+- Whether it contains hashes, source paths, destination paths, Version, rule identity, or recovery information.
+- Whether it has deployment, ownership, management, deletion, safe-uninstall, rollback, or recovery authority.
+- Whether a partial deployment leaves a recoverable or transactionally complete artifact.
+- Whether PalGuard may generate, edit, delete, or otherwise manage it.
 
-Decision: PalGuard may report the manifest as an observed artifact in a future read-only snapshot, but must not generate, edit, delete, or rely on it as sole ownership proof.
+Decision: `InstallManifest.json` is an official-loader-generated artifact that PalGuard may observe read-only in a future snapshot. Its existence is not ownership proof, rollback information, uninstall authority, recovery authority, or permission for PalGuard to generate, edit, delete, or use it alone to select deletion targets.
 
 ## 10. PalModSettings.ini
 
 ### 10.1 Officially documented shape
 
-OFFICIAL_CONFIRMED:
+OFFICIAL_CONFIRMED (Pocketpair Server Guide for server configuration):
 
 ~~~ini
 [PalModSettings]
@@ -400,6 +416,8 @@ WorkshopRootDir=C:\Program Files (x86)\Steam\steamapps\workshop\content\1623730
 ActiveModList=SuperFastHandiworkQuivern
 ActiveModList=UE4SS
 ~~~
+
+TOOL_REPOSITORY_CONFIRMED (Pocketpair `04-Tech.md` for tool/documentation details; not a complete runtime contract):
 
 Documented fields:
 
@@ -413,7 +431,7 @@ The documented location is Mods\PalModSettings.ini relative to the game/server d
 
 ### 10.2 Safe handling decision
 
-PalModSettings.ini must be treated as an external, game-managed configuration file:
+PalModSettings.ini must be treated as an external official-loader/game-deployment configuration file; `game-managed` here does not establish PalGuard ownership or edit authority:
 
 - PalGuard must not edit it in this Stage.
 - PalGuard must not assume that repeated-key order is meaningful.
@@ -425,11 +443,14 @@ The official sources do not define encoding, newline, comment, duplicate-key, at
 
 ## 11. ActiveModList
 
-OFFICIAL_CONFIRMED:
+OFFICIAL_CONFIRMED (Pocketpair Server Guide for server membership/disable timing):
 
 - ActiveModList contains PackageName entries.
 - Multiple entries are allowed.
 - Removing an entry disables the mod after restart.
+
+TOOL_REPOSITORY_CONFIRMED (Pocketpair `04-Tech.md`; tool/documentation scope only):
+
 - The loader checks Info.json files under WorkshopRootDir and enables entries whose PackageName matches.
 
 UNKNOWN:
@@ -448,7 +469,7 @@ Decision: ActiveModList is an enablement membership list, not a documented load-
 
 ### 12.1 Official Palworld facts
 
-OFFICIAL_CONFIRMED:
+TOOL_REPOSITORY_CONFIRMED (Pocketpair official Mod Uploader repository; package/tool scope):
 
 - Paks are an official loader type for resource replacement.
 - Paks are packaged under the package Paks directory by the official Mod Uploader.
@@ -458,7 +479,7 @@ OFFICIAL_CONFIRMED:
 
 ### 12.2 Generic Unreal facts
 
-OFFICIAL_CONFIRMED:
+OFFICIAL_CONFIRMED (Epic Unreal Engine documentation; generic engine facts only):
 
 - Epic describes .pak as an archive format used to store cooked content.
 - Unreal packaging can use .pak, or IoStore container files .utoc and .ucas instead.
@@ -492,7 +513,7 @@ Decision:
 
 ### 13.1 Dependencies
 
-OFFICIAL_CONFIRMED:
+TOOL_REPOSITORY_CONFIRMED (Pocketpair package documentation) / OFFICIAL_CONFIRMED (Pocketpair Server Guide for the server prerequisite statement):
 
 - Info.json has a Dependencies array of other mod package names.
 - The server guide mentions prerequisite mods.
@@ -513,7 +534,7 @@ Decision: Official metadata alone cannot support a safe resolver. PalGuard may d
 
 ### 13.2 Load order
 
-OFFICIAL_CONFIRMED:
+OFFICIAL_CONFIRMED (Pocketpair Server Guide for documented ActiveModList membership) / TOOL_REPOSITORY_CONFIRMED (Pocketpair technical documentation for PackageName collision behavior):
 
 - The official docs document multiple ActiveModList entries.
 - The docs explicitly state that duplicate PackageName selection order is not guaranteed.
@@ -532,9 +553,12 @@ Decision: PalGuard must not provide load-order editing or a conflict winner mode
 
 ### 14.1 Restart requirement
 
-OFFICIAL_CONFIRMED:
+OFFICIAL_CONFIRMED (Pocketpair Server Guide for dedicated-server restart):
 
 - The dedicated server must be restarted to apply mods.
+
+TOOL_REPOSITORY_CONFIRMED (Pocketpair `04-Tech.md`; tool/documentation scope only):
+
 - The official loader installs at Palworld startup.
 - Version changes are applied on restart.
 - The loader can reinstall DebugMode packages on every launch.
@@ -550,7 +574,7 @@ Safe default: process-running guard is mandatory; if the relevant client/server 
 
 ### 14.2 Steam update race
 
-OFFICIAL_CONFIRMED:
+OFFICIAL_CONFIRMED (Valve Steamworks documentation):
 
 - Steam updates existing Workshop items as part of launch/update processing.
 - Newly subscribed items may download in the background.
@@ -572,7 +596,7 @@ INFERRED PalGuard requirement:
 
 ### 15.1 Manual PAK
 
-OFFICIAL_CONFIRMED: Paks are supported by the official loader when placed in a valid package with Info.json and InstallRule.
+TOOL_REPOSITORY_CONFIRMED (Pocketpair package/tool documentation): Paks are supported by the documented loader when placed in a valid package with Info.json and InstallRule.
 
 UNKNOWN: A manually copied PAK in Pal\Content\Paks is not proven to be an official Workshop package or a PalGuard-owned object.
 
@@ -580,7 +604,7 @@ Decision: Manual PAK remains a separate source type. It may be displayed as owne
 
 ### 15.2 UE4SS
 
-OFFICIAL_CONFIRMED: The official loader supports UE4SS core, Lua through UE4SS, and LogicMods through UE4SS as package types.
+TOOL_REPOSITORY_CONFIRMED (Pocketpair package/tool documentation): The documented loader supports UE4SS core, Lua through UE4SS, and LogicMods through UE4SS as package types.
 
 UNKNOWN: A legacy UE4SS installation outside a valid official package is not proven to use the same manifest, lifecycle, or ownership model.
 
@@ -588,21 +612,21 @@ Decision: Manual UE4SS is external and read-only/unknown for PalGuard.
 
 ### 15.3 Lua
 
-Official Lua support is confirmed only in the official package/InstallRule model. A loose script tree or old UE4SS deployment remains separate and untrusted.
+TOOL_REPOSITORY_CONFIRMED (Pocketpair package/tool documentation): official Lua support is documented only in the official package/InstallRule model. A loose script tree or old UE4SS deployment remains separate and untrusted.
 
 ### 15.4 LogicMods
 
-Official LogicMods support is confirmed for packages, with the documented destination Pal\Content\Paks\LogicMods. Loose files or existing directory contents do not prove package ownership.
+TOOL_REPOSITORY_CONFIRMED (Pocketpair package/tool documentation): LogicMods support is documented for packages, with the documented destination Pal\Content\Paks\LogicMods. Loose files or existing directory contents do not prove package ownership.
 
 ### 15.5 PalSchema
 
-Official documentation identifies PalSchema-dependent packages and requires the PalSchema core PackageName to be PalSchema. The documentation also points to a community PalSchema guide for authoring details.
+TOOL_REPOSITORY_CONFIRMED (Pocketpair package/tool documentation): the official package documentation identifies PalSchema-dependent packages and requires the PalSchema core PackageName to be PalSchema. The documentation also points to a community PalSchema guide for authoring details; that community material is `COMMUNITY_REPORTED` and is not runtime authorization.
 
 Decision: Official package metadata may identify a PalSchema dependency, but a loose PalSchema installation is not an official Workshop ownership proof and must not be co-managed.
 
 ### 15.6 1.0 removal warning
 
-Pocketpair's 1.0 warning explicitly separates disabling from removal and warns that old MOD files/loaders can still load. PalGuard must keep disable, uninstall, residual detection, and quarantine as distinct future states.
+OFFICIAL_CONFIRMED (Pocketpair's 1.0 announcement): disabling is explicitly separate from removal, and old MOD files/loaders can still load. PalGuard must keep disable, uninstall, residual detection, and quarantine as distinct future states.
 
 ## 16. Security Boundaries
 
@@ -648,7 +672,7 @@ Workshop content is not trusted input merely because Steam downloaded it:
 - stale or unsubscribed content can remain;
 - Steam may update or move content;
 - metadata and content can be partially downloaded;
-- the loader may copy content into game-managed directories.
+- the loader may copy content into official-loader/game-deployment destinations.
 
 Safe default: display evidence and state, never execute InstallRule and never change Steam-managed content.
 
@@ -675,6 +699,8 @@ No reviewed official source provides a complete ownership proof for arbitrary fi
 
 - game PAKs are protected by default;
 - official package directories are identified read-only by Info.json and path evidence;
+- `game-managed` means only an official-loader/game-deployment destination; it does not mean PalGuard-owned, MOD-owned, deletable, movable, or renameable;
+- deployment authority, ownership evidence, management authority, and deletion authority are separate axes;
 - deployed files are not automatically PalGuard-owned;
 - an archive's extension or name is insufficient;
 - lack of a conflict is not evidence of a safe or valid archive;
@@ -682,28 +708,28 @@ No reviewed official source provides a complete ownership proof for arbitrary fi
 
 ## 17. Confirmed Facts
 
-The following facts are sufficiently supported for domain design:
+The following facts are sufficiently supported for domain design. Classification remains source-scoped: Pocketpair Server Guide and 1.0 announcement claims are `OFFICIAL_CONFIRMED`; claims taken only from the PalworldModUploader repository are `TOOL_REPOSITORY_CONFIRMED`; Valve and Epic claims are `OFFICIAL_CONFIRMED` only for their own generic contracts. Tool-repository evidence is not a game-runtime guarantee.
 
-1. Palworld has an official loader and Workshop integration introduced with v0.7.
-2. The current official Server Guide is version 1.0.0.
-3. The official loader supports Windows Steam client and Windows dedicated server.
-4. Official loader types are Paks, Lua/UE4SS, LogicMods/UE4SS, UE4SS core, and PalSchema-dependent mods.
-5. The client Workshop app ID directory is 1623730.
-6. Client packages are documented under the Steam Workshop content directory, normally with an item-ID folder.
-7. A package contains Info.json directly under the package directory.
-8. Info.json contains metadata including PackageName, Version, Dependencies, and InstallRule.
-9. The exact uploader validation includes readable JSON, alphanumeric PackageName, and at least one InstallRule with Type and Targets.
-10. PackageName is not globally unique and duplicate selection order is not guaranteed.
-11. InstallRule is an array; Type and Targets are documented; IsServer marks server rules.
-12. Official destinations are documented for UE4SS, Lua, PalSchema, LogicMods, and Paks.
-13. PalModSettings.ini uses bGlobalEnableMod, WorkshopRootDir, and repeated ActiveModList.
-14. ActiveModList values are PackageName entries and multiple entries are allowed.
-15. Dedicated-server mods require restart to apply.
-16. InstallManifest.json is generated under Mods/ManagedMods/<PackageName> after server restart.
-17. Version comparison is a plain-string change check; DebugMode forces reinstall on launch.
-18. Steam requires download/update completion before disk access through the documented UGC flow.
-19. Unreal's PAK and IoStore formats are distinct generic packaging mechanisms.
-20. Pocketpair warns that disabling old MODs is not enough for 1.0 cleanup.
+1. `TOOL_REPOSITORY_CONFIRMED`: Palworld has a documented official loader and Workshop integration introduced with v0.7.
+2. `OFFICIAL_CONFIRMED`: The current official Server Guide is version 1.0.0.
+3. `TOOL_REPOSITORY_CONFIRMED` / `OFFICIAL_CONFIRMED` (target-specific): the documented loader scope is the Windows Steam client and Windows dedicated server.
+4. `TOOL_REPOSITORY_CONFIRMED`: documented loader types are Paks, Lua/UE4SS, LogicMods/UE4SS, UE4SS core, and PalSchema-dependent mods.
+5. `TOOL_REPOSITORY_CONFIRMED`: the client Workshop app ID directory is 1623730.
+6. `TOOL_REPOSITORY_CONFIRMED` (client layout): client packages are documented under the Steam Workshop content directory, normally with an item-ID folder.
+7. `TOOL_REPOSITORY_CONFIRMED` / `OFFICIAL_CONFIRMED` (scope-specific): a package contains Info.json directly under the package directory.
+8. `TOOL_REPOSITORY_CONFIRMED`: Info.json contains metadata including PackageName, Version, Dependencies, and InstallRule.
+9. `TOOL_REPOSITORY_CONFIRMED` (uploader validation): readable JSON, alphanumeric PackageName, and at least one InstallRule with Type and Targets are checked before upload.
+10. `TOOL_REPOSITORY_CONFIRMED`: PackageName is not globally unique and duplicate selection order is not guaranteed.
+11. `TOOL_REPOSITORY_CONFIRMED`: InstallRule is an array; Type and Targets are documented; IsServer marks server rules.
+12. `TOOL_REPOSITORY_CONFIRMED`: documented destinations exist for UE4SS, Lua, PalSchema, LogicMods, and Paks.
+13. `OFFICIAL_CONFIRMED` / `TOOL_REPOSITORY_CONFIRMED` (scope-specific): PalModSettings.ini uses bGlobalEnableMod, WorkshopRootDir, and repeated ActiveModList.
+14. `OFFICIAL_CONFIRMED` (server membership): ActiveModList values are PackageName entries and multiple entries are allowed.
+15. `OFFICIAL_CONFIRMED`: dedicated-server mods require restart to apply.
+16. `OFFICIAL_CONFIRMED` (creation/path/timing only): `InstallManifest.json` is generated under Mods/ManagedMods/<PackageName> after server restart. Its schema, field semantics, completeness, authority, ownership, uninstall, rollback, recovery, and PalGuard management permissions are `UNKNOWN`.
+17. `TOOL_REPOSITORY_CONFIRMED`: version comparison is a plain-string change check; DebugMode forces reinstall on launch.
+18. `OFFICIAL_CONFIRMED` (Valve Steamworks): Steam requires download/update completion before disk access through the documented UGC flow.
+19. `OFFICIAL_CONFIRMED` (Epic generic engine documentation): Unreal's PAK and IoStore formats are distinct generic packaging mechanisms; Palworld IoStore use remains unknown.
+20. `OFFICIAL_CONFIRMED` (Pocketpair's 1.0 announcement): disabling old MODs is not enough for 1.0 cleanup.
 
 ## 18. Unknown or Unconfirmed Specifications
 
@@ -713,7 +739,7 @@ The following remain UNKNOWN and are implementation blockers:
 - encoding, newline, comments, duplicate-key, unknown-field, and malformed-file behavior;
 - InstallRule path grammar and security validation;
 - deletion/overwrite semantics of InstallRule;
-- complete InstallManifest.json schema and authority;
+- complete InstallManifest.json schema, field semantics, completeness, authority, ownership, uninstall, rollback, recovery, and PalGuard management permissions;
 - client generated-file path and exact write timing;
 - ActiveModList ordering semantics;
 - dependency version constraints and failure semantics;
@@ -736,9 +762,9 @@ The following remain UNKNOWN and are implementation blockers:
 | Issue | Evidence | Classification | Safe resolution |
 | --- | --- | --- | --- |
 | Client package directory versus server package folder | Pocketpair tool docs say the client package folder name matches the Steam item ID; the server guide says the default server Mods/Workshop folder may use any folder name | UNRESOLVED_CONTRADICTION (context-specific statements) | Treat client and server path contracts separately. Do not use folder name alone as ownership proof. On the server, folder name is UNKNOWN unless paired with Info.json and external item evidence. |
-| InstallRule versus InstallRules wording | Info.json schema and technical guide use the singular key InstallRule; server prose sometimes uses InstallRules as a concept | TERMINOLOGY_VARIANCE | Parse only the exact schema key InstallRule. Do not invent an InstallRules key. |
+| InstallRule versus InstallRules wording | Info.json schema and technical guide use the singular key InstallRule; server prose sometimes uses InstallRules as a concept | TERMINOLOGY_VARIANCE | `InstallRule` is the canonical JSON key and internal field; `InstallRules` is prose only. Parse only the exact schema key and do not invent an InstallRules key or alias. |
 | PackageName uniqueness | Official technical guide says PackageName need not be unique and duplicate selection order is not guaranteed | No contradiction; safety-critical limitation | Never use PackageName as the sole global identity. |
-| InstallManifest scope | Server guide documents automatic creation under ManagedMods; uploader/package docs do not publish a schema or client contract | DOCUMENTATION_GAP | Treat it as server-generated observed state, not a cross-platform contract. |
+| InstallManifest scope | Server guide documents automatic creation under ManagedMods; uploader/package docs do not publish a schema or client contract | DOCUMENTATION_GAP | Treat it as an official-loader-generated artifact observed read-only at the documented server path; schema, authority, ownership, completeness, uninstall, rollback, recovery, and PalGuard management permissions remain UNKNOWN. |
 
 The client/server context may explain the folder-name difference, but the reviewed sources do not define one generic cross-target folder identity contract. It remains UNRESOLVED_CONTRADICTION for any shared PalGuard abstraction. No unresolved contradiction was resolved in favor of a more permissive write or delete operation.
 
@@ -758,7 +784,7 @@ After Stage 2 contracts are designed and tested, PalGuard may:
 - parse bounded JSON while preserving raw bytes and unknown fields;
 - display PackageName, Version, Dependencies, Tags, InstallRule types, and IsServer declarations as untrusted metadata;
 - report Workshop item ID/path evidence separately from PackageName;
-- report deployed paths as game-managed or ownership-unknown;
+- report deployed paths as an official-loader/game-deployment destination and keep ownership as a separate state; use ownership-unknown unless independently proven;
 - report unsupported PAK/IoStore artifacts without claiming conflict-free;
 - present client/server records as separate targets;
 - show a user-visible evidence level and reason for every classification.
@@ -769,7 +795,9 @@ PalGuard must not:
 
 - write to or move files in Steam Workshop content;
 - execute InstallRule;
-- create or edit InstallManifest.json;
+- create, edit, or delete InstallManifest.json;
+- use InstallManifest.json alone to prove ownership or select deletion targets;
+- use InstallManifest.json as rollback, uninstall, or recovery authority;
 - edit PalModSettings.ini or ActiveModList;
 - toggle PAKs by renaming them;
 - change load order;
@@ -804,7 +832,7 @@ PalGuard must not:
 | 17. Disable versus uninstall | They are separate operations and states | Pocketpair 1.0 warning says disabling old data is insufficient | High | Never call disable a cleanup | Separate lifecycle states |
 | 18. Residual MOD detection | No universal proof is documented | Pocketpair warns of residual files; exact list/manifest semantics are incomplete | Medium | Report residual candidate, never auto-delete | Evidence-based residual detector later |
 | 19. Unsupported MOD handling | Fail closed | PAK/IoStore and malformed metadata behavior is incomplete | High | UNKNOWN/unsupported, not conflict-free | Capability and error states are mandatory |
-| 20. Stage 2 direction | Candidate A: Domain Model and Shared Contract Design | Multiple ownership, target, order, manifest, and rollback unknowns remain | High | No filesystem mutation prototype | Design and tests precede detection |
+| 20. Stage 2 direction | `GO_READ_ONLY_DOMAIN_MODEL`: Domain Model and Shared Contract Design | Multiple ownership, target, order, manifest, and rollback unknowns remain | High | No filesystem mutation prototype | Design and tests precede detection |
 
 ## 21. Proposed Domain Model
 
@@ -872,15 +900,23 @@ interface ModPackageSnapshot {
   infoJsonDigest?: string
   infoJsonRaw?: Uint8Array
   declaredDependencies: string[]
-  installRules: ReadonlyArray<{
-    type: string
-    isServer?: boolean
-    targets: string[]
-    supported: boolean
-  }>
+  installRules?: OfficialInstallRuleSet
   ownership: OwnershipState
   state: PackageState
   evidence: EvidenceLevel
+}
+
+interface UnknownInstallRule {
+  raw: unknown
+}
+
+interface OfficialInstallRuleSet {
+  sourceField: 'InstallRule'
+  provenance:
+    | 'official-runtime-documentation'
+    | 'official-tool-repository'
+    | 'unknown'
+  rules: readonly UnknownInstallRule[]
 }
 ~~~
 
@@ -889,7 +925,8 @@ Design constraints:
 - No Electron, React, filesystem mutation, or Steam side effects in the Domain/Application layer.
 - Paths are evidence values, not renderer authority.
 - Package identity is composite; PackageName is not sufficient.
-- Raw metadata and unknown fields are preserved.
+- Raw metadata, unknown fields, and `InstallRule` source provenance are preserved.
+- The rule model remains opaque/unknown until the complete rule schema is confirmed; it is not narrowed to an executable or complete runtime type.
 - Unsupported and unknown states are first-class.
 - Client/server targets cannot be silently merged.
 
@@ -943,9 +980,33 @@ InstallRule execution is outside this transaction model. It remains the official
 
 ### 24.1 Recommended candidate
 
+**Gate: `GO_READ_ONLY_DOMAIN_MODEL`**
+
 **Stage 2 — PalGuard Domain Model and Shared Contract Design**
 
 This is Candidate A. Candidate B, Official Mod Filesystem Detection Prototype, is premature as an implementation stage because the ownership and update contracts remain incomplete.
+
+Permitted in Stage 2:
+
+- Electron-independent Domain Model;
+- Shared Contract;
+- explicit source provenance model;
+- ownership state and support state;
+- read-only detection result;
+- synthetic fixture and schema validation;
+- first-class unknown/unsupported representation;
+- client/server separation.
+
+Prohibited in Stage 2:
+
+- filesystem mutation or real game-environment scanning;
+- Workshop changes;
+- `InstallRule` execution;
+- `PalModSettings.ini` or `ActiveModList` editing;
+- `InstallManifest.json` generation or editing;
+- PAK or IoStore extraction;
+- MOD enablement, disablement, uninstall, or load-order changes;
+- automatic Steam discovery, SteamCMD execution, or access to save data.
 
 ### 24.2 Required before any filesystem implementation
 
@@ -980,7 +1041,7 @@ The following must be resolved or explicitly represented as UNKNOWN in a reviewe
 
 ## 25. Recommended Next Stage
 
-Proceed to **Stage 2 — PalGuard Domain Model and Shared Contract Design**.
+Proceed under the gate **`GO_READ_ONLY_DOMAIN_MODEL`** to **Stage 2 — PalGuard Domain Model and Shared Contract Design**.
 
 Purpose:
 
@@ -995,21 +1056,21 @@ Do not proceed directly to PAK mutation, configuration editing, Workshop managem
 
 | Claim | Classification | Source title | Source owner | URL | Published date | Updated date | Accessed date | Relevant section | Summary | Confidence | Contradictions |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Official loader introduced with v0.7 and supports five mod types | OFFICIAL_CONFIRMED / TOOL_REPOSITORY_CONFIRMED | 01-General.md | Pocketpair | https://github.com/pocketpairjp/PalworldModUploader/blob/main/PalworldModUploader/docs/en/01-General.md | December 2025 update stated | Not shown | 2026-07-23 | The First Step | Paks, Lua, LogicMods, UE4SS core, PalSchema | High | None |
-| Official platforms are Windows Steam and Windows dedicated server | OFFICIAL_CONFIRMED / TOOL_REPOSITORY_CONFIRMED | 01-General.md | Pocketpair | https://github.com/pocketpairjp/PalworldModUploader/blob/main/PalworldModUploader/docs/en/01-General.md | Not shown | Not shown | 2026-07-23 | Supported Platforms | Two supported platforms listed | High | Server guide narrows server-side mods to Windows |
+| Official loader introduced with v0.7 and supports five mod types | TOOL_REPOSITORY_CONFIRMED | 01-General.md | Pocketpair | https://github.com/pocketpairjp/PalworldModUploader/blob/main/PalworldModUploader/docs/en/01-General.md | December 2025 update stated | Not shown | 2026-07-23 | The First Step | Tool/documentation scope: Paks, Lua, LogicMods, UE4SS core, PalSchema | High | Not a complete runtime contract |
+| Official platforms are Windows Steam and Windows dedicated server | TOOL_REPOSITORY_CONFIRMED | 01-General.md | Pocketpair | https://github.com/pocketpairjp/PalworldModUploader/blob/main/PalworldModUploader/docs/en/01-General.md | Not shown | Not shown | 2026-07-23 | Supported Platforms | Two supported platforms listed in the tool documentation | High | Server guide separately narrows server-side mods to Windows |
 | Server-side mods only work on Windows dedicated server | OFFICIAL_CONFIRMED | Installing Mods on a Server | Pocketpair | https://docs.palworldgame.com/settings-and-operation/mod/ | Version 1.0.0 | Not shown | 2026-07-23 | Opening note | Server guide explicitly limits server-side mods | High | General server docs also list Linux deployment; mod-loader scope remains Windows |
 | Client Workshop path uses app ID 1623730 | TOOL_REPOSITORY_CONFIRMED | 02-Package.md | Pocketpair | https://github.com/pocketpairjp/PalworldModUploader/blob/main/PalworldModUploader/docs/en/02-Package.md | Not shown | Not shown | 2026-07-23 | Workshop Content Directory | Example path ends in workshop/content/1623730 | High | Absolute example path is not universal |
 | Client package folder matches Steam item ID | TOOL_REPOSITORY_CONFIRMED | 02-Package.md | Pocketpair | https://github.com/pocketpairjp/PalworldModUploader/blob/main/PalworldModUploader/docs/en/02-Package.md | Not shown | Not shown | 2026-07-23 | Workshop Content Directory | Package folder name is documented as Steam item ID | High for client layout | Server guide permits any folder name |
 | Server default package can use any folder name with direct Info.json | OFFICIAL_CONFIRMED | Installing Mods on a Server | Pocketpair | https://docs.palworldgame.com/settings-and-operation/mod/ | Version 1.0.0 | Not shown | 2026-07-23 | Placing Workshop Mods | Default layout under Mods/Workshop/[any folder name] | High | Context differs from client layout |
 | Info.json direct presence identifies a package directory | TOOL_REPOSITORY_CONFIRMED | 02-Package.md | Pocketpair | https://github.com/pocketpairjp/PalworldModUploader/blob/main/PalworldModUploader/docs/en/02-Package.md | Not shown | Not shown | 2026-07-23 | Info.json File | One Info.json directly in each package | High | Does not prove Steam ownership |
-| PackageName is a loader key and is not globally unique | OFFICIAL_CONFIRMED | 04-Tech.md | Pocketpair | https://github.com/pocketpairjp/PalworldModUploader/blob/main/PalworldModUploader/docs/en/04-Tech.md | Not shown | Not shown | 2026-07-23 | Package Name | Duplicate PackageName selection is not guaranteed | High | None |
+| PackageName is a loader key and is not globally unique | TOOL_REPOSITORY_CONFIRMED | 04-Tech.md | Pocketpair | https://github.com/pocketpairjp/PalworldModUploader/blob/main/PalworldModUploader/docs/en/04-Tech.md | Not shown | Not shown | 2026-07-23 | Package Name | Duplicate PackageName selection is not guaranteed | High | None |
 | PackageName must be alphanumeric for uploader validation | TOOL_REPOSITORY_CONFIRMED | 03-ModUploader.md | Pocketpair | https://github.com/pocketpairjp/PalworldModUploader/blob/main/PalworldModUploader/docs/en/03-ModUploader.md | Not shown | Not shown | 2026-07-23 | Save Info.json / Upload | A-Z, a-z, 0-9 requirement | High for uploader | Runtime schema completeness unknown |
-| InstallRule is an array with Type and Targets; IsServer marks server | OFFICIAL_CONFIRMED | 04-Tech.md | Pocketpair | https://github.com/pocketpairjp/PalworldModUploader/blob/main/PalworldModUploader/docs/en/04-Tech.md | Not shown | Not shown | 2026-07-23 | Install Rules & Types | Destination type and target examples documented | High | Path security semantics unknown |
-| PAK destination is Pal/Content/Paks/~WorkshopMods | OFFICIAL_CONFIRMED | 04-Tech.md | Pocketpair | https://github.com/pocketpairjp/PalworldModUploader/blob/main/PalworldModUploader/docs/en/04-Tech.md | Not shown | Not shown | 2026-07-23 | Install Rules & Types | Official Paks install path | High | Does not distinguish arbitrary existing PAKs |
-| PalModSettings.ini fields and repeated ActiveModList | OFFICIAL_CONFIRMED | 04-Tech.md | Pocketpair | https://github.com/pocketpairjp/PalworldModUploader/blob/main/PalworldModUploader/docs/en/04-Tech.md | Not shown | Not shown | 2026-07-23 | PalModSettings.ini | Global flag, WorkshopRootDir, repeated PackageName | High | Encoding and order unknown |
+| InstallRule is an array with Type and Targets; IsServer marks server | TOOL_REPOSITORY_CONFIRMED | 04-Tech.md | Pocketpair | https://github.com/pocketpairjp/PalworldModUploader/blob/main/PalworldModUploader/docs/en/04-Tech.md | Not shown | Not shown | 2026-07-23 | Install Rules & Types | Tool/documentation scope: destination type and target examples documented | High | Not a complete runtime schema; path security semantics unknown |
+| PAK destination is Pal/Content/Paks/~WorkshopMods | TOOL_REPOSITORY_CONFIRMED | 04-Tech.md | Pocketpair | https://github.com/pocketpairjp/PalworldModUploader/blob/main/PalworldModUploader/docs/en/04-Tech.md | Not shown | Not shown | 2026-07-23 | Install Rules & Types | Tool/documentation scope: documented Paks install path | High | Not a complete runtime ownership contract; does not distinguish arbitrary existing PAKs |
+| PalModSettings.ini fields and repeated ActiveModList | OFFICIAL_CONFIRMED / TOOL_REPOSITORY_CONFIRMED | 04-Tech.md | Pocketpair | https://github.com/pocketpairjp/PalworldModUploader/blob/main/PalworldModUploader/docs/en/04-Tech.md | Not shown | Not shown | 2026-07-23 | PalModSettings.ini | Server guide/runtime and tool-documentation field descriptions kept separate | High | Encoding and order unknown |
 | Server restart applies and deploys mods | OFFICIAL_CONFIRMED | Installing Mods on a Server | Pocketpair | https://docs.palworldgame.com/settings-and-operation/mod/ | Version 1.0.0 | Not shown | 2026-07-23 | Deploy Mods by Restarting the Server | Restart required; InstallManifest generated | High | Client live reload unknown |
-| InstallManifest is generated under ManagedMods | OFFICIAL_CONFIRMED | Installing Mods on a Server | Pocketpair | https://docs.palworldgame.com/settings-and-operation/mod/ | Version 1.0.0 | Not shown | 2026-07-23 | Deploy Mods by Restarting the Server | Path and creation event documented, schema absent | Medium | Client scope unknown |
-| Version comparison is plain-string and DebugMode reinstalls every launch | OFFICIAL_CONFIRMED | 04-Tech.md | Pocketpair | https://github.com/pocketpairjp/PalworldModUploader/blob/main/PalworldModUploader/docs/en/04-Tech.md | Not shown | Not shown | 2026-07-23 | Updating Mods | Version change triggers reinstall; no semver requirement | High | Partial failure behavior unknown |
+| InstallManifest is generated under ManagedMods | OFFICIAL_CONFIRMED | Installing Mods on a Server | Pocketpair | https://docs.palworldgame.com/settings-and-operation/mod/ | Version 1.0.0 | Not shown | 2026-07-23 | Deploy Mods by Restarting the Server | Creation/path/timing only; schema, authority, ownership, completeness, uninstall, rollback, recovery, and PalGuard permissions unknown | Medium | Client scope unknown |
+| Version comparison is plain-string and DebugMode reinstalls every launch | TOOL_REPOSITORY_CONFIRMED | 04-Tech.md | Pocketpair | https://github.com/pocketpairjp/PalworldModUploader/blob/main/PalworldModUploader/docs/en/04-Tech.md | Not shown | Not shown | 2026-07-23 | Updating Mods | Tool/documentation scope: version change triggers reinstall; no semver requirement | High | Not a complete runtime guarantee; partial failure behavior unknown |
 | Steam requires download completion before disk access | OFFICIAL_CONFIRMED | Steam Workshop Implementation Guide | Valve | https://partner.steamgames.com/doc/features/workshop/implementation | Not shown | Not shown | 2026-07-23 | DownloadItem / Item Installation | Wait for callback before accessing disk | High | Steam state is not PalGuard ownership |
 | GetItemInstallInfo returns installed absolute folder and timestamp | OFFICIAL_CONFIRMED | ISteamUGC Interface | Valve | https://partner.steamgames.com/doc/api/isteamugc?language=english | Not shown | Not shown | 2026-07-23 | GetItemInstallInfo | API exposes path and update timestamp for installed content | High | API not present in current PalGuard |
 | Pocketpair warns that disabling old MODs is insufficient for 1.0 | OFFICIAL_CONFIRMED | Important: About MODs and 1.0! | Pocketpair | https://steamcommunity.com/app/1623730/announcements/detail/1811772772360578 | 2026-07-08 | Not shown | 2026-07-23 | About MODs and 1.0 | Manual removal and verification recommended | High | None |
@@ -1019,7 +1080,9 @@ Do not proceed directly to PAK mutation, configuration editing, Workshop managem
 
 Deletion Allowed is No unless both official permission and a future PalGuard ownership proof exist. This audit found no such combined proof for a PalGuard operation.
 
-| Artifact | Client Path | Server Path | Steam-managed | Game-managed | PalGuard-managed | Read-only | Writable | Deletion Allowed | Evidence |
+In this matrix, `game-managed` is not an ownership class. It means only `official-loader/game-deployment destination`: a location used by the official loader or game deployment flow. Deployment authority, ownership evidence, management authority, and deletion authority are separate axes. A `Yes` in that column never grants PalGuard permission to write, move, rename, or delete.
+
+| Artifact | Client Path | Server Path | Steam-managed | Official-loader/game-deployment destination | PalGuard-managed | Read-only | Writable by external loader/operator | Deletion Allowed | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Workshop content root | Steam library\steamapps\workshop\content\1623730 | Explicit WorkshopRootDir or external path; default server source may be Mods\Workshop | Yes | No | No | Yes | No | No | Pocketpair package docs; Steamworks |
 | Client Workshop item package | Workshop root\<item ID> | Not a client/server-common path | Yes | Loader reads it | No | Yes | No | No | Pocketpair package docs |
@@ -1027,31 +1090,31 @@ Deletion Allowed is No unless both official permission and a future PalGuard own
 | Info.json | Directly under client package | Directly under server package | Source package managed by Steam or operator | Loader-managed input | No | Yes | No | No | Pocketpair package docs |
 | PalModSettings.ini | Mods\PalModSettings.ini; client UI is supported path | Mods\PalModSettings.ini | No | Yes | No | Yes | Game/operator may write | No | Pocketpair technical/server docs |
 | ActiveModList | Inside PalModSettings.ini | Inside PalModSettings.ini | No | Yes | No | Yes | Game/operator may write | No | Pocketpair technical/server docs |
-| InstallManifest.json | UNKNOWN | Mods\ManagedMods\<PackageName>\InstallManifest.json | No | Yes | No | Yes | Loader-generated | No | Server Guide 1.0.0 |
-| Official PAK package artifact | Package source Paks\; installed target documented | Package source Paks\; installed target Pal\Content\Paks\~WorkshopMods | Source Workshop is Steam-managed | Installed destination is game-managed | No | Yes | No | No | Pocketpair technical docs |
-| LogicMods artifact | Package source LogicMods\ | Installed target Pal\Content\Paks\LogicMods | Source may be Steam-managed | Installed destination is game-managed | No | Yes | No | No | Pocketpair technical docs |
+| InstallManifest.json | UNKNOWN | Mods\ManagedMods\<PackageName>\InstallManifest.json | No | Yes; creation/path only, authority unknown | No | Yes | Loader-generated; PalGuard observation only | No | Server Guide 1.0.0 |
+| Official PAK package artifact | Package source Paks\; installed target documented | Package source Paks\; installed target Pal\Content\Paks\~WorkshopMods | Source Workshop is Steam-managed | Installed destination is an official-loader/game-deployment destination; ownership not established | No | Yes | External loader only | No | Pocketpair technical docs |
+| LogicMods artifact | Package source LogicMods\ | Installed target Pal\Content\Paks\LogicMods | Source may be Steam-managed | Installed destination is an official-loader/game-deployment destination; ownership not established | No | Yes | External loader only | No | Pocketpair technical docs |
 | .utoc / .ucas | UNKNOWN | UNKNOWN | UNKNOWN | UNKNOWN | No | Yes | No | No | Palworld-specific contract UNKNOWN; generic Unreal fact only |
 | Manual PAK | User-selected unknown path | User-selected unknown path | No | Possibly | No | Yes | No | No | Repository audit plus official package separation |
 | Legacy UE4SS/Lua/PalSchema | User-selected unknown path | User-selected unknown path | No unless packaged | Possibly | No | Yes | No | No | Official package model does not prove loose-file ownership |
 
 ## Appendix C. Client vs Server Matrix
 
-| Feature | Steam Client | Windows Dedicated Server | Officially Confirmed | Source | PalGuard Handling | Unknowns |
+| Feature | Steam Client | Windows Dedicated Server | Evidence class | Source | PalGuard Handling | Unknowns |
 | --- | --- | --- | --- | --- | --- | --- |
-| Official loader platform | Windows Steam | Windows dedicated server | Yes | 01-General.md; Server Guide | Separate target profiles | Non-Windows loader scope |
-| Workshop app ID | 1623730 | Source may be specified externally | Yes for client path | 02-Package.md | Record separately from PackageName | Multi-library path |
-| Workshop package folder | Item ID in documented client layout | Any folder name allowed in default Mods/Workshop | Yes | 02-Package.md; Server Guide | Folder name is evidence only | Generic server ownership |
-| Info.json | Directly under package | Directly under package | Yes | 02-Package.md; Server Guide | Read-only parse | Complete schema |
-| PackageName | Loader key | Loader key | Yes | 04-Tech.md | Composite identity only | Collisions |
-| bGlobalEnableMod | UI-managed Mod Management path | Direct INI setting | Yes | 04-Tech.md; Server Guide | Do not edit | Client write timing |
-| WorkshopRootDir | Automatically added per official tool docs | Manually set or launch option | Yes | 04-Tech.md; Server Guide | Do not edit | Exact client generation |
-| ActiveModList | UI-managed | Direct INI setting | Yes | 04-Tech.md; Server Guide | Do not reorder/edit | Order semantics |
-| IsServer InstallRule | Client rule may omit | Required for server-designed mod | Yes | 04-Tech.md | Display only | Mixed-rule failure |
-| Apply timing | Palworld startup | Server restart | Yes | 04-Tech.md; Server Guide | Process guard | Live reload |
-| InstallManifest | UNKNOWN | Generated under ManagedMods | Partial | Server Guide | Read-only observation only | Client schema |
-| Dependencies | Declared PackageName array | Same declaration plus server compatibility | Partial | 02-Package.md; Server Guide | Display declarations only | Version/cycle resolution |
-| Client/server synchronization | UNKNOWN | UNKNOWN | No | No reviewed source | Never assume synchronization | Join contract |
-| Steam update race | Background/launch update possible | API/temp cache flow possible | Yes at Steam level | Steamworks | Block while unstable | Palworld integration |
+| Official loader platform | Windows Steam | Windows dedicated server | TOOL_REPOSITORY_CONFIRMED / OFFICIAL_CONFIRMED (target-specific) | 01-General.md; Server Guide | Separate target profiles | Non-Windows loader scope |
+| Workshop app ID | 1623730 | Source may be specified externally | TOOL_REPOSITORY_CONFIRMED for client layout | 02-Package.md | Record separately from PackageName | Multi-library path |
+| Workshop package folder | Item ID in documented client layout | Any folder name allowed in default Mods/Workshop | TOOL_REPOSITORY_CONFIRMED / OFFICIAL_CONFIRMED (context-specific) | 02-Package.md; Server Guide | Folder name is evidence only | Generic server ownership |
+| Info.json | Directly under package | Directly under package | TOOL_REPOSITORY_CONFIRMED / OFFICIAL_CONFIRMED (scope-specific) | 02-Package.md; Server Guide | Read-only parse | Complete schema |
+| PackageName | Loader key | Loader key | TOOL_REPOSITORY_CONFIRMED | 04-Tech.md | Composite identity only | Collisions |
+| bGlobalEnableMod | UI-managed Mod Management path | Direct INI setting | OFFICIAL_CONFIRMED / TOOL_REPOSITORY_CONFIRMED | 04-Tech.md; Server Guide | Do not edit | Client write timing |
+| WorkshopRootDir | Automatically added per official tool docs | Manually set or launch option | OFFICIAL_CONFIRMED / TOOL_REPOSITORY_CONFIRMED | 04-Tech.md; Server Guide | Do not edit | Exact client generation |
+| ActiveModList | UI-managed | Direct INI setting | OFFICIAL_CONFIRMED / TOOL_REPOSITORY_CONFIRMED | 04-Tech.md; Server Guide | Do not reorder/edit | Order semantics |
+| IsServer InstallRule | Client rule may omit | Required for server-designed mod | TOOL_REPOSITORY_CONFIRMED | 04-Tech.md | Display only | Mixed-rule failure |
+| Apply timing | Palworld startup | Server restart | TOOL_REPOSITORY_CONFIRMED / OFFICIAL_CONFIRMED | 04-Tech.md; Server Guide | Process guard | Live reload |
+| InstallManifest | UNKNOWN | Generated under ManagedMods; creation/path/timing only | OFFICIAL_CONFIRMED | Server Guide | Read-only observation only; no authority or ownership proof | Schema, completeness, client scope, uninstall, rollback, recovery |
+| Dependencies | Declared PackageName array | Same declaration plus server compatibility | TOOL_REPOSITORY_CONFIRMED / OFFICIAL_CONFIRMED (scope-specific) | 02-Package.md; Server Guide | Display declarations only | Version/cycle resolution |
+| Client/server synchronization | UNKNOWN | UNKNOWN | UNKNOWN | No reviewed source | Never assume synchronization | Join contract |
+| Steam update race | Background/launch update possible | API/temp cache flow possible | OFFICIAL_CONFIRMED (Valve Steamworks) | Steamworks | Block while unstable | Palworld integration |
 
 ## Appendix D. Terminology
 
@@ -1063,8 +1126,9 @@ Deletion Allowed is No unless both official permission and a future PalGuard own
 | Package | A folder in the official package format containing Info.json and mod payload |
 | Info.json | Package metadata consumed by the official loader |
 | PackageName | Official loader key stored in Info.json; not globally unique |
-| InstallRule | Singular JSON array field describing official installation rules |
-| InstallManifest.json | Server-generated managed-deployment artifact documented by Pocketpair; schema not published in reviewed sources |
+| InstallRule | Canonical singular JSON key in Info.json; its value is an array. PalGuard uses this exact name internally, while the complete rule schema remains unknown |
+| InstallRules | Document-level plural terminology for multiple installation rules; not a JSON key and not a parser alias |
+| InstallManifest.json | Official-loader-generated artifact at the documented server path; schema, field semantics, completeness, authority, ownership, uninstall, rollback, recovery, and PalGuard management permissions are unknown |
 | PalModSettings.ini | INI file holding global mod enablement, WorkshopRootDir, and ActiveModList |
 | ActiveModList | Repeated PackageName entries for enabled mods; load-order semantics unknown |
 | PAK | Unreal archive artifact; official Palworld package type and destination are documented |
@@ -1073,6 +1137,11 @@ Deletion Allowed is No unless both official permission and a future PalGuard own
 | Lua | Official package InstallRule type through UE4SS |
 | LogicMods | Official package InstallRule type with a documented Pal\Content\Paks\LogicMods destination |
 | PalSchema | Official dependency/package category; PalSchema core PackageName is PalSchema |
-| Managed | A future PalGuard ownership state, not a claim that the official loader's deployed files are PalGuard-owned |
+| game-managed | Only an official-loader/game-deployment destination; it does not establish PalGuard ownership, MOD ownership, management authority, or deletion authority |
+| Deployment authority | Authority of the official loader/game deployment flow to use a destination; separate from ownership and PalGuard permission |
+| Ownership evidence | Evidence linking an artifact to a source or owner; a destination, manifest, filename, or PackageName alone is insufficient |
+| Management authority | Permission to inspect or manage an artifact; not implied by deployment destination or manifest presence |
+| Deletion authority | Separate future permission to delete an artifact; unknown ownership means no deletion authority |
+| Managed | A future PalGuard ownership state only when independently evidenced; not a claim that official-loader deployed files are PalGuard-owned |
 | Ownership proof | Evidence sufficient to authorize a specific future PalGuard action; filenames and extensions are insufficient |
 | UNKNOWN | Evidence is insufficient; fail-closed behavior is required |
