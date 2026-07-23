@@ -90,7 +90,27 @@ export const isUtcTimestamp = (value: unknown): value is string =>
   typeof value === 'string' &&
   value.length <= 64 &&
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value) &&
-  !Number.isNaN(Date.parse(value))
+  (() => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{3}))?Z$/.exec(value)
+    if (match === null) return false
+    const year = Number(match[1])
+    const month = Number(match[2])
+    const day = Number(match[3])
+    const hour = Number(match[4])
+    const minute = Number(match[5])
+    const second = Number(match[6])
+    const millisecond = Number(match[7] ?? '0')
+    const parsed = new Date(Date.UTC(year, month - 1, day, hour, minute, second, millisecond))
+    return (
+      parsed.getUTCFullYear() === year &&
+      parsed.getUTCMonth() === month - 1 &&
+      parsed.getUTCDate() === day &&
+      parsed.getUTCHours() === hour &&
+      parsed.getUTCMinutes() === minute &&
+      parsed.getUTCSeconds() === second &&
+      parsed.getUTCMilliseconds() === millisecond
+    )
+  })()
 
 export const isArrayWithin = (
   value: unknown,

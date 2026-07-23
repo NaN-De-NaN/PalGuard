@@ -5,7 +5,12 @@ import { PackageIdentity } from './identity'
 import { FieldPresence, InfoJsonSummary } from './metadata'
 import { InstallRuleObservation } from './installRule'
 import { InstallManifestObservation } from './installManifest'
-import { DiagnosticCode, DiagnosticBlockingEffect, DiagnosticSeverity } from './diagnostics'
+import {
+  DiagnosticCode,
+  DiagnosticBlockingEffect,
+  DiagnosticScope,
+  DiagnosticSeverity
+} from './diagnostics'
 import {
   AvailabilityState,
   LifecycleObservation,
@@ -71,13 +76,10 @@ export interface DetectionDiagnosticDto {
   readonly id: string
   readonly code: DiagnosticCode
   readonly severity: DiagnosticSeverity
-  readonly scope: string
+  readonly scope: DiagnosticScope
   readonly subjectRef: string
   readonly evidenceIds: readonly EvidenceRegistryId[]
   readonly userMessageKey: string
   readonly technicalDetail: string
   readonly blockingEffect: DiagnosticBlockingEffect
 }
-
-export const isDetectionResponseDto = (value: unknown): value is DetectionResponseDto =>
-  typeof value === 'object' && value !== null && 'contract' in value && 'result' in value

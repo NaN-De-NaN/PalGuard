@@ -56,8 +56,17 @@ export type PackageIdentity =
       readonly diagnosticIds: readonly string[]
     }
 
-const isSafeRelativeEvidence = (value: unknown): value is string =>
-  isBoundedString(value, MAX_ID_LENGTH) && !/^(?:[A-Za-z]:[\\/]|[\\/]{1,2})/.test(value)
+const isSafeRelativeEvidence = (value: unknown): value is string => {
+  if (
+    !isBoundedString(value, MAX_ID_LENGTH) ||
+    value.includes('\u0000') ||
+    value.includes('\\') ||
+    /^(?:[A-Za-z]:|\/)/.test(value)
+  )
+    return false
+  const segments = value.split('/')
+  return segments.every((segment) => segment.length > 0 && segment !== '.' && segment !== '..')
+}
 
 const validateComponents = (
   value: unknown
@@ -179,15 +188,35 @@ const validateAnchor = (
 export const createStablePackageKey = (
   candidate: PackageIdentityCandidate
 ): ContractValidationResult<string> => {
-  const components = candidate.components
-  if (candidate.anchor === undefined)
+  const validated = validateCandidate(candidate)
+  if (!validated.ok) return validated
+  const normalized = validated.value
+  const components = normalized.components
+  if (normalized.anchor === undefined)
     return invalid('IDENTITY_ANCHOR_REQUIRED', [], 'Stable identity requires an anchor')
+
+  const encode = (value: string): string => `${value.length}:${value}`
+  const encodeOptional = (value: string | undefined): string =>
+    value === undefined ? '0:' : `1:${encode(value)}`
+  const encodeDigest = (value: Digest): string =>
+    value.kind === 'known' ? `known:${encode(value.value)}` : value.kind
   const anchor =
-    candidate.anchor.kind === 'workshop-item'
-      ? `workshop:${candidate.anchor.workshopAppId}:${candidate.anchor.workshopItemId}`
-      : `content:${candidate.anchor.contentSnapshotDigest.value}:directory:${candidate.anchor.packageDirectoryEvidence}`
-  const key = `palguard-id-v1|target=${components.target}|provenance=${components.provenance}|root=${components.observationRootId}|anchor=${anchor}`
-  return key.length <= MAX_ID_LENGTH * 4
+    normalized.anchor.kind === 'workshop-item'
+      ? `workshop:${encode(normalized.anchor.workshopAppId)}:${encode(normalized.anchor.workshopItemId)}`
+      : `content:${encode(normalized.anchor.contentSnapshotDigest.value)}:directory:${encode(normalized.anchor.packageDirectoryEvidence)}`
+  const key = [
+    'palguard-id-v1',
+    `target=${encode(components.target)}`,
+    `provenance=${encode(components.provenance)}`,
+    `root=${encode(components.observationRootId)}`,
+    `workshopApp=${encodeOptional(components.workshopAppId)}`,
+    `workshopItem=${encodeOptional(components.workshopItemId)}`,
+    `directory=${encodeOptional(components.packageDirectoryEvidence)}`,
+    `name=${encodeOptional(components.declaredPackageName)}`,
+    `infoDigest=${encode(encodeDigest(components.infoJsonDigest))}`,
+    `anchor=${encode(anchor)}`
+  ].join('|')
+  return key.length <= MAX_ID_LENGTH * 8
     ? valid(key)
     : invalid('IDENTITY_KEY_LIMIT_EXCEEDED', [], 'Stable identity key exceeds its bound')
 }
@@ -256,13 +285,18 @@ export const validatePackageIdentity = (
         'Observation-only identity shape is invalid'
       )
     const candidate = validateCandidate(value.candidate)
-    return candidate.ok
-      ? valid({
-          kind: 'observation-only',
-          observationId: value.observationId,
-          candidate: candidate.value
-        })
-      : candidate
+    if (!candidate.ok) return candidate
+    if (candidate.value.anchor !== undefined)
+      return invalid(
+        'IDENTITY_OBSERVATION_ANCHOR_FORBIDDEN',
+        ['candidate', 'anchor'],
+        'Observation-only identity cannot declare a stable anchor'
+      )
+    return valid({
+      kind: 'observation-only',
+      observationId: value.observationId,
+      candidate: candidate.value
+    })
   }
   if (value.kind === 'ambiguous') {
     if (

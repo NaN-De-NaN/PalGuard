@@ -51,6 +51,7 @@ export type DiagnosticScope =
   | 'dependency'
   | 'metadata'
   | 'process'
+  | 'contract'
 
 export interface DetectionDiagnostic {
   readonly id: string
@@ -245,7 +246,8 @@ export const validateDiagnostic = (
     'artifact',
     'dependency',
     'metadata',
-    'process'
+    'process',
+    'contract'
   ]
   if (
     !isBoundedIdentifier(value.id) ||

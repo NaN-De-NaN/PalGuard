@@ -8,21 +8,21 @@ export type DetectionResult =
       readonly context: DetectionContextSummary
       readonly packages: readonly DetectedPackageSnapshot[]
       readonly diagnostics: readonly DetectionDiagnostic[]
-      readonly evidenceRegistry?: readonly EvidenceReference[]
+      readonly evidenceRegistry: readonly EvidenceReference[]
     }
   | {
       readonly kind: 'partial'
       readonly context: DetectionContextSummary
       readonly packages: readonly DetectedPackageSnapshot[]
       readonly diagnostics: readonly DetectionDiagnostic[]
-      readonly evidenceRegistry?: readonly EvidenceReference[]
+      readonly evidenceRegistry: readonly EvidenceReference[]
     }
   | {
       readonly kind: 'fatal'
       readonly context: DetectionContextSummary | null
       readonly packages: readonly []
       readonly diagnostics: readonly DetectionDiagnostic[]
-      readonly evidenceRegistry?: readonly EvidenceReference[]
+      readonly evidenceRegistry: readonly EvidenceReference[]
     }
 
 export interface ReadOnlyDetectionPort {

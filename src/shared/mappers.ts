@@ -4,7 +4,11 @@ import { PackageIdentityCandidate } from './identity'
 import { infoJsonParseResultToSummary } from './metadata'
 import { DetectedPackageDto, DetectionResponseDto } from './dto'
 import { validateDetectedPackageDto, validateDetectionResponseDto } from './dtoValidators'
-import { DetectedPackageSnapshot, validateDetectedPackageSnapshot } from './snapshot'
+import {
+  DetectedPackageSnapshot,
+  SnapshotValidationContext,
+  validateDetectedPackageSnapshot
+} from './snapshot'
 import { ContractValidationResult, invalid, isBoundedString, valid } from './validation'
 import { CONTRACT_NAME, CONTRACT_VERSION } from './contractVersion'
 
@@ -12,6 +16,7 @@ export interface DetectionResultForMapping {
   readonly kind: 'complete' | 'partial' | 'fatal'
   readonly packages: readonly DetectedPackageSnapshot[]
   readonly diagnostics: readonly DetectionDiagnostic[]
+  readonly evidenceRegistry: readonly EvidenceReference[]
 }
 
 const unknownStringPresence = { kind: 'unknown' } as const
@@ -65,9 +70,10 @@ const displayReferenceFor = (snapshot: DetectedPackageSnapshot): string => {
 
 export const mapDetectedPackageToDto = (
   snapshot: unknown,
-  evidenceRegistry: readonly EvidenceReference[] = []
+  evidenceRegistry: readonly EvidenceReference[],
+  context?: SnapshotValidationContext
 ): ContractValidationResult<DetectedPackageDto> => {
-  const source = validateDetectedPackageSnapshot(snapshot, evidenceRegistry)
+  const source = validateDetectedPackageSnapshot(snapshot, evidenceRegistry, context)
   if (!source.ok) return source
   const displayReference = displayReferenceFor(source.value)
   if (!isBoundedString(displayReference, 256))
@@ -122,7 +128,6 @@ const mapDiagnostic = (diagnostic: DetectionDiagnostic): DetectionDiagnostic => 
 
 export const mapDetectionResultToDto = (
   result: DetectionResultForMapping,
-  evidenceRegistry: readonly EvidenceReference[] = [],
   generatedAtUtc = '1970-01-01T00:00:00.000Z'
 ): ContractValidationResult<DetectionResponseDto> => {
   if (result.kind === 'fatal' && result.packages.length !== 0)
@@ -132,11 +137,21 @@ export const mapDetectionResultToDto = (
       'Fatal mapping input cannot contain packages'
     )
   const packages: DetectedPackageDto[] = []
+  const packageObservationIds = result.packages.map(
+    (packageSnapshot) => packageSnapshot.observationId
+  )
+  const diagnosticRegistry = result.diagnostics.map((diagnostic) => ({
+    id: diagnostic.id,
+    code: diagnostic.code
+  }))
   for (let index = 0; index < result.packages.length; index += 1) {
     const source = result.packages[index]
     if (source === undefined)
       return invalid('MAPPER_INPUT_INVALID', ['packages', index], 'Package snapshot is missing')
-    const mapped = mapDetectedPackageToDto(source, evidenceRegistry)
+    const mapped = mapDetectedPackageToDto(source, result.evidenceRegistry, {
+      packageObservationIds,
+      diagnosticRegistry
+    })
     if (!mapped.ok)
       return {
         ok: false,
@@ -152,7 +167,7 @@ export const mapDetectionResultToDto = (
     contract: { name: CONTRACT_NAME, version: CONTRACT_VERSION },
     outcome: result.kind,
     generatedAtUtc,
-    evidenceRegistry,
+    evidenceRegistry: result.evidenceRegistry,
     result:
       result.kind === 'fatal' ? { kind: 'fatal', packages: [] } : { kind: result.kind, packages },
     diagnostics

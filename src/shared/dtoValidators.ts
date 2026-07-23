@@ -145,6 +145,20 @@ const validateInfoJsonSummary = (value: unknown): ContractValidationResult<InfoJ
   const unknownFields = validateUnknownFieldSummary(value.unknownFields)
   if (!packageName.ok || !installRule.ok || !unknownFields.ok)
     return invalid('INFO_JSON_SUMMARY_INVALID', [], 'Info summary nested values are invalid')
+  if (value.parseKind !== 'parsed') {
+    if (packageName.value.kind === 'present' || installRule.value.kind === 'present')
+      return invalid(
+        'INFO_JSON_SUMMARY_SEMANTICS_INVALID',
+        [],
+        'Failed Info.json summaries cannot expose parsed metadata'
+      )
+    if (unknownFields.value.kind === 'observed')
+      return invalid(
+        'INFO_JSON_SUMMARY_SEMANTICS_INVALID',
+        ['unknownFields'],
+        'Failed Info.json summaries cannot expose parsed unknown fields'
+      )
+  }
   return valid({
     kind: 'observed',
     parseKind: value.parseKind as InfoJsonParseKind,
@@ -165,7 +179,7 @@ export const validateInstallManifestSummaryDto = validateInstallManifestSummary
 
 export const validateDetectedPackageDto = (
   value: unknown,
-  registry: readonly EvidenceReference[] = []
+  registry: readonly EvidenceReference[]
 ): ContractValidationResult<DetectedPackageDto> => {
   const expected = [
     'observationId',
@@ -270,6 +284,15 @@ export const validateDetectedPackageDto = (
       'Package diagnostic IDs must be unique'
     )
   if (
+    identity.value.kind === 'ambiguous' &&
+    identity.value.diagnosticIds.some((id) => !diagnosticIds.value.includes(id))
+  )
+    return invalid(
+      'DIAGNOSTIC_REFERENCE_INVALID',
+      ['identity', 'diagnosticIds'],
+      'Ambiguous identity diagnostic IDs must be package diagnostic IDs'
+    )
+  if (
     identity.value.kind === 'stable' &&
     identity.value.candidate.components.target !== target.value
   )
@@ -338,7 +361,7 @@ const validateNonNegativeBoundedCount = (
 
 export const validateDetectionDiagnosticDto = (
   value: unknown,
-  registry: readonly EvidenceReference[] = []
+  registry: readonly EvidenceReference[]
 ): ContractValidationResult<DetectionDiagnosticDto> => {
   const result = validateDiagnostic(value, registry)
   if (!result.ok) return result
@@ -423,6 +446,7 @@ export const validateDetectionResponseDto = (
       'Fatal result cannot contain packages'
     )
   const packages: DetectedPackageDto[] = []
+  const observationIds = new Set<string>()
   const diagnosticIdSet = new Set(diagnosticIds)
   for (let index = 0; index < value.result.packages.length; index += 1) {
     const packageDto = validateDetectedPackageDto(value.result.packages[index], registry.value)
@@ -441,6 +465,13 @@ export const validateDetectionResponseDto = (
           'Package diagnostic ID is dangling'
         )
     }
+    if (observationIds.has(packageDto.value.observationId))
+      return invalid(
+        'PACKAGE_OBSERVATION_ID_DUPLICATE',
+        ['result', 'packages', index, 'observationId'],
+        'Package observation IDs must be unique within a response'
+      )
+    observationIds.add(packageDto.value.observationId)
     packages.push(packageDto.value)
   }
   const result =
@@ -467,3 +498,6 @@ export const validateDetectionResponseDto = (
     return invalid('OBSERVATION_LIMIT_EXCEEDED', [], 'Serialized response exceeds its byte budget')
   return valid(response)
 }
+
+export const isDetectionResponseDto = (value: unknown): value is DetectionResponseDto =>
+  validateDetectionResponseDto(value).ok

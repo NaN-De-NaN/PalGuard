@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  infoJsonParseResultToSummary,
+  validateInfoJsonProjection,
   validateFieldPresence,
   validateInfoJsonParseResult,
   validateUnknownFieldSummary
@@ -53,6 +55,7 @@ test('synthetic parser results distinguish malformed, duplicate, oversized, and 
       fieldNames: ['FutureField'],
       fieldCount: 1,
       preservedValueCount: 1,
+      values: [{ name: 'FutureField', value: { nested: ['value', 1, true] } }],
       truncated: false,
       rawDocumentDigest: { kind: 'unknown' as const }
     }
@@ -79,6 +82,72 @@ test('synthetic parser results distinguish malformed, duplicate, oversized, and 
       preservedValueCount: 1,
       truncated: false,
       rawDocumentDigest: { kind: 'unknown' }
+    }).ok,
+    false
+  )
+  assert.equal(
+    validateInfoJsonProjection({
+      packageName: { kind: 'present', value: 'Example' },
+      installRule: { kind: 'absent' },
+      unknownFieldSummary: {
+        kind: 'observed',
+        fieldNames: ['FutureField', 'FutureField'],
+        fieldCount: 2,
+        preservedValueCount: 2,
+        values: [
+          { name: 'FutureField', value: 'one' },
+          { name: 'FutureField', value: 'two' }
+        ],
+        truncated: false,
+        rawDocumentDigest: { kind: 'unknown' }
+      }
+    }).ok,
+    false
+  )
+  const parsed = validateInfoJsonParseResult({
+    kind: 'parsed',
+    projection
+  })
+  assert.equal(parsed.ok, true)
+  if (parsed.ok) {
+    const summary = infoJsonParseResultToSummary(parsed.value)
+    assert.equal(summary.kind, 'observed')
+    if (summary.kind === 'observed') assert.equal('values' in summary.unknownFields, false)
+  }
+  assert.equal(
+    validateInfoJsonProjection({
+      ...projection,
+      unknownFieldSummary: {
+        ...projection.unknownFieldSummary,
+        values: [{ name: 'FutureField', value: 'x'.repeat(513) }]
+      }
+    }).ok,
+    false
+  )
+  assert.equal(
+    validateInfoJsonProjection({
+      ...projection,
+      unknownFieldSummary: {
+        ...projection.unknownFieldSummary,
+        values: [{ name: 'FutureField', value: { [`k`.repeat(65)]: true } }]
+      }
+    }).ok,
+    false
+  )
+  assert.equal(
+    validateInfoJsonProjection({
+      ...projection,
+      unknownFieldSummary: {
+        ...projection.unknownFieldSummary,
+        values: [
+          {
+            name: 'FutureField',
+            value: Object.fromEntries(
+              Array.from({ length: 65 }, (_, index) => [`key-${index}`, index])
+            )
+          }
+        ]
+      }
     }).ok,
     false
   )

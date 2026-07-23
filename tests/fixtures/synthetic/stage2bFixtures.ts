@@ -14,7 +14,11 @@ import {
   createStablePackageKey
 } from '../../../src/shared/identity'
 import { InstallManifestObservation } from '../../../src/shared/installManifest'
-import { InfoJsonParseResult, InfoJsonProjection } from '../../../src/shared/metadata'
+import {
+  InfoJsonParseResult,
+  InfoJsonProjection,
+  UnknownFieldEntry
+} from '../../../src/shared/metadata'
 import { DetectedPackageSnapshot } from '../../../src/shared/snapshot'
 import { ModTechnology, PackageProvenance, TargetKind } from '../../../src/shared/target'
 import { FieldPresence } from '../../../src/shared/metadataPresence'
@@ -61,6 +65,22 @@ export const syntheticEvidenceRegistry: readonly EvidenceReference[] = [
     detailKey: 'fixture-input'
   },
   {
+    kind: 'runtime-observation',
+    id: 'runtime-f01-workshop',
+    observationKind: 'workshop-item-id',
+    observedAtUtc: '2026-07-23T00:00:00.000Z',
+    sourceRef: 'synthetic-workshop-observation',
+    detailKey: 'f01-workshop-item'
+  },
+  {
+    kind: 'runtime-observation',
+    id: 'runtime-f01-steam',
+    observationKind: 'steam-api-observation',
+    observedAtUtc: '2026-07-23T00:00:00.000Z',
+    sourceRef: 'synthetic-steam-observation',
+    detailKey: 'f01-authority'
+  },
+  {
     kind: 'correlated',
     id: 'corr-stage2b',
     specificationEvidenceId: 'spec-stage2b',
@@ -72,17 +92,38 @@ export const syntheticEvidenceRegistry: readonly EvidenceReference[] = [
 
 const presentString = (value: string): FieldPresence<string> => ({ kind: 'present', value })
 const observedUnknownFields = (
-  fieldNames: readonly string[] = []
+  fieldNames: readonly string[] = [],
+  values: readonly UnknownFieldEntry[] = fieldNames.map((name) => ({
+    name,
+    value: { kind: 'unknown-field-placeholder' }
+  }))
 ): InfoJsonProjection['unknownFieldSummary'] => ({
   kind: 'observed',
   fieldNames,
   fieldCount: fieldNames.length,
-  preservedValueCount: fieldNames.length,
+  preservedValueCount: values.length,
+  values,
   truncated: false,
   rawDocumentDigest: unknownDigest
 })
 
 const baseRule = (): InfoJsonProjection['installRule'] => ({ kind: 'absent' })
+const canonicalRule = {
+  kind: 'present' as const,
+  value: {
+    sourceField: 'InstallRule' as const,
+    ruleCount: 1,
+    provenance: ['REPOSITORY_CONFIRMED' as const],
+    entries: [
+      {
+        type: 'known-type' as const,
+        declaredServerTarget: 'true' as const,
+        targetCount: { kind: 'unknown' as const },
+        rawEntryDigest: unknownDigest
+      }
+    ]
+  }
+}
 const baseProjection = (
   packageName: string,
   installRule = baseRule(),
@@ -271,7 +312,18 @@ const fixture = (
 const f01 = fixture(
   'F-01',
   'valid-looking client Workshop package',
-  [snapshot('obs-f01', 'ClientExample')],
+  [
+    snapshot('obs-f01', 'ClientExample', {
+      authority: {
+        deploymentContext: 'steam-source-destination',
+        ownershipEvidence: 'steam-managed-source-observed',
+        externalManagement: 'steam',
+        externalDeletion: 'steam-or-platform-owner',
+        palguardOperation: 'none'
+      },
+      evidenceIds: ['runtime-stage2b', 'runtime-f01-workshop', 'runtime-f01-steam']
+    })
+  ],
   [],
   'complete',
   ['mutation-authority']
@@ -288,10 +340,26 @@ const f02 = fixture(
           contentDigest: knownDigestB
         })
       ),
-      authority: { ...baseAuthority, deploymentContext: 'official-loader-destination' }
+      packageContentSnapshotDigest: knownDigestB,
+      authority: { ...baseAuthority, deploymentContext: 'official-loader-destination' },
+      installManifest: {
+        kind: 'observed-artifact',
+        schema: 'unknown',
+        manifestAuthorityKnowledge: 'unknown',
+        ownershipProof: 'unknown',
+        uninstallAuthority: 'unknown',
+        rollbackAuthority: 'unknown',
+        recoveryAuthority: 'unknown',
+        digest: unknownDigest,
+        byteSize: { kind: 'present', value: 120 }
+      },
+      diagnosticIds: ['diag-f02-schema', 'diag-f02-authority']
     })
   ],
-  [],
+  [
+    diagnostic('diag-f02-schema', 'INSTALL_MANIFEST_SCHEMA_UNKNOWN', 'obs-f02'),
+    diagnostic('diag-f02-authority', 'INSTALL_MANIFEST_AUTHORITY_UNKNOWN', 'obs-f02')
+  ],
   'complete',
   ['mutation-authority', 'target-inference']
 )
@@ -299,7 +367,20 @@ const f03 = fixture(
   'F-03',
   'duplicate PackageName across different packages',
   [
-    snapshot('obs-f03-a', 'SharedName'),
+    snapshot('obs-f03-a', 'SharedName', {
+      identity: ambiguousIdentity(
+        [
+          candidate('steam-client', 'official-workshop', 'f03-a', 'SharedName', {
+            withWorkshop: true
+          }),
+          candidate('steam-client', 'official-workshop', 'f03-b', 'SharedName', {
+            withWorkshop: true
+          })
+        ],
+        ['diag-f03-name']
+      ),
+      diagnosticIds: ['diag-f03-name']
+    }),
     snapshot('obs-f03-b', 'SharedName', {
       identity: stableIdentity(
         candidate('steam-client', 'official-workshop', 'f03-b', 'SharedName', {
@@ -308,7 +389,7 @@ const f03 = fixture(
       )
     })
   ],
-  [diagnostic('diag-f03-name', 'PACKAGE_NAME_AMBIGUOUS', 'obs-f03')],
+  [diagnostic('diag-f03-name', 'PACKAGE_NAME_AMBIGUOUS', 'obs-f03-a')],
   'partial',
   ['package-name-winner', 'merge', 'deduplication']
 )
@@ -341,24 +422,37 @@ const f05 = fixture(
       infoJson: parsedInfo(
         'UnknownFields',
         baseRule(),
-        observedUnknownFields(['FutureField', 'AnotherFutureField'])
+        observedUnknownFields(
+          ['FutureField', 'AnotherFutureField'],
+          [
+            { name: 'FutureField', value: { nested: ['preserved', 1, true] } },
+            { name: 'AnotherFutureField', value: { enabled: false } }
+          ]
+        )
       )
     })
   ],
   [],
   'complete',
-  ['unknown-field-discard']
+  ['unknown-field-preservation']
 )
 const f06 = fixture(
   'F-06',
   'non-canonical InstallRules field',
   [
     snapshot('obs-f06', 'LegacyRuleField', {
-      infoJson: parsedInfo('LegacyRuleField', baseRule(), observedUnknownFields(['InstallRules'])),
-      diagnosticIds: ['diag-f06-rule']
+      infoJson: parsedInfo(
+        'LegacyRuleField',
+        canonicalRule,
+        observedUnknownFields(['InstallRules'])
+      ),
+      diagnosticIds: ['diag-f06-rule', 'diag-f06-contradiction']
     })
   ],
-  [diagnostic('diag-f06-rule', 'NON_CANONICAL_INSTALL_RULE_FIELD', 'obs-f06')],
+  [
+    diagnostic('diag-f06-rule', 'NON_CANONICAL_INSTALL_RULE_FIELD', 'obs-f06'),
+    diagnostic('diag-f06-contradiction', 'CONTRADICTORY_EVIDENCE', 'obs-f06')
+  ],
   'partial',
   ['InstallRules-alias', 'rule-execution']
 )
@@ -409,7 +503,9 @@ const f08 = fixture(
         }
       ],
       diagnosticIds: ['diag-f08-dependency', 'diag-f08-name']
-    })
+    }),
+    snapshot('obs-core-a', 'Core'),
+    snapshot('obs-core-b', 'Core')
   ],
   [
     diagnostic('diag-f08-dependency', 'DEPENDENCY_AMBIGUOUS', 'obs-f08'),
@@ -458,6 +554,13 @@ const f10 = fixture(
         externalDeletion: 'external-loader-or-operator',
         palguardOperation: 'none'
       },
+      artifacts: [
+        {
+          grouping: 'loose-manual-artifact',
+          memberCount: 1,
+          memberDigests: [knownDigestA]
+        }
+      ],
       diagnosticIds: ['diag-f10-owner', 'diag-f10-artifact']
     })
   ],

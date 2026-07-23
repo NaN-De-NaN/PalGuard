@@ -92,3 +92,73 @@ test('identity rejects PackageName-only, absolute-path-only, unknown digest anch
     false
   )
 })
+
+test('stable key encoding is injective across delimiter-bearing identity components', () => {
+  const left = {
+    ...workshopCandidate,
+    components: {
+      ...workshopCandidate.components,
+      observationRootId: 'root|left',
+      workshopAppId: 'app:item',
+      workshopItemId: 'item|left'
+    },
+    anchor: {
+      kind: 'workshop-item' as const,
+      workshopAppId: 'app:item',
+      workshopItemId: 'item|left'
+    }
+  }
+  const right = {
+    ...workshopCandidate,
+    components: {
+      ...workshopCandidate.components,
+      observationRootId: 'root|left',
+      workshopAppId: 'app',
+      workshopItemId: 'item:item|left'
+    },
+    anchor: {
+      kind: 'workshop-item' as const,
+      workshopAppId: 'app',
+      workshopItemId: 'item:item|left'
+    }
+  }
+  const leftKey = createStablePackageKey(left)
+  const rightKey = createStablePackageKey(right)
+  assert.equal(leftKey.ok, true)
+  assert.equal(rightKey.ok, true)
+  if (leftKey.ok && rightKey.ok) assert.notEqual(leftKey.value, rightKey.value)
+})
+
+test('identity rejects anchors on observation-only candidates and unsafe directory evidence', () => {
+  assert.notEqual(workshopCandidate.anchor, undefined)
+  if (workshopCandidate.anchor === undefined) return
+  assert.equal(
+    validatePackageIdentity({
+      kind: 'observation-only',
+      observationId: 'obs-anchor',
+      candidate: workshopCandidate
+    }).ok,
+    false
+  )
+  for (const directory of [
+    '.',
+    '..',
+    'a/../b',
+    '/absolute',
+    '//unc/share',
+    'C:relative',
+    'C:/absolute',
+    'a\\b',
+    'a//b',
+    'a/\u0000b'
+  ]) {
+    const candidate: PackageIdentityCandidate = {
+      components: {
+        ...workshopCandidate.components,
+        packageDirectoryEvidence: directory
+      },
+      anchor: workshopCandidate.anchor
+    }
+    assert.equal(createStablePackageKey(candidate).ok, false, directory)
+  }
+})
