@@ -1,0 +1,92 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {
+  validateFieldPresence,
+  validateInfoJsonParseResult,
+  validateUnknownFieldSummary
+} from '../../src/shared/metadata'
+
+test('field presence preserves false, zero, and empty string as present values', () => {
+  assert.equal(
+    validateFieldPresence(
+      { kind: 'present', value: false },
+      (value): value is boolean => typeof value === 'boolean'
+    ).ok,
+    true
+  )
+  assert.equal(
+    validateFieldPresence(
+      { kind: 'present', value: 0 },
+      (value): value is number => typeof value === 'number'
+    ).ok,
+    true
+  )
+  assert.equal(
+    validateFieldPresence(
+      { kind: 'present', value: '' },
+      (value): value is string => typeof value === 'string'
+    ).ok,
+    true
+  )
+  assert.equal(
+    validateFieldPresence(
+      { kind: 'unknown', value: 0 },
+      (value): value is number => typeof value === 'number'
+    ).ok,
+    false
+  )
+  assert.equal(
+    validateFieldPresence(
+      { kind: 'present' },
+      (value): value is string => typeof value === 'string'
+    ).ok,
+    false
+  )
+})
+
+test('synthetic parser results distinguish malformed, duplicate, oversized, and not-observed', () => {
+  const projection = {
+    packageName: { kind: 'present' as const, value: 'Example' },
+    installRule: { kind: 'absent' as const },
+    unknownFieldSummary: {
+      kind: 'observed' as const,
+      fieldNames: ['FutureField'],
+      fieldCount: 1,
+      preservedValueCount: 1,
+      truncated: false,
+      rawDocumentDigest: { kind: 'unknown' as const }
+    }
+  }
+  assert.equal(validateInfoJsonParseResult({ kind: 'parsed', projection }).ok, true)
+  assert.equal(
+    validateInfoJsonParseResult({ kind: 'malformed', diagnosticIds: ['diag-malformed'] }).ok,
+    true
+  )
+  assert.equal(
+    validateInfoJsonParseResult({ kind: 'duplicate-key', diagnosticIds: ['diag-duplicate'] }).ok,
+    true
+  )
+  assert.equal(
+    validateInfoJsonParseResult({ kind: 'oversized', diagnosticIds: ['diag-oversized'] }).ok,
+    true
+  )
+  assert.equal(validateInfoJsonParseResult({ kind: 'not-observed' }).ok, true)
+  assert.equal(
+    validateUnknownFieldSummary({
+      kind: 'observed',
+      fieldNames: ['FutureField'],
+      fieldCount: 2,
+      preservedValueCount: 1,
+      truncated: false,
+      rawDocumentDigest: { kind: 'unknown' }
+    }).ok,
+    false
+  )
+  assert.equal(
+    validateInfoJsonParseResult({
+      kind: 'parsed',
+      projection: { ...projection, installRule: { kind: 'absent', value: null } }
+    }).ok,
+    false
+  )
+})
