@@ -1,5 +1,6 @@
 // These are PalGuard Stage 2-B implementation safety budgets, not Palworld limits.
 export const MAX_ID_LENGTH = 128
+export const MAX_STABLE_KEY_LENGTH = 512
 export const MAX_SOURCE_REF_LENGTH = 256
 export const MAX_DETAIL_KEY_LENGTH = 128
 export const MAX_TECHNICAL_DETAIL_LENGTH = 512
@@ -25,6 +26,7 @@ export const MAX_BYTE_SIZE = Number.MAX_SAFE_INTEGER
 
 export const CONTRACT_LIMITS = {
   MAX_ID_LENGTH,
+  MAX_STABLE_KEY_LENGTH,
   MAX_SOURCE_REF_LENGTH,
   MAX_DETAIL_KEY_LENGTH,
   MAX_TECHNICAL_DETAIL_LENGTH,

@@ -3,7 +3,13 @@ import test from 'node:test'
 import { validateEvidenceRegistry } from '../../src/shared/evidence'
 import { validateDetectionResponseDto } from '../../src/shared/dtoValidators'
 import { validateDetectedPackageSnapshot } from '../../src/shared/snapshot'
+import { SnapshotValidationContext } from '../../src/shared/snapshot'
 import { stage2bFixtures } from '../fixtures/synthetic/stage2bFixtures'
+
+const contextFor = (fixture: (typeof stage2bFixtures)[number]): SnapshotValidationContext => ({
+  packageObservationIds: fixture.input.packages.map((item) => item.observationId),
+  diagnosticRegistry: fixture.diagnostics.map((item) => ({ id: item.id, code: item.code }))
+})
 
 test('F-01 through F-16 are present in order', () => {
   assert.equal(stage2bFixtures.length, 16)
@@ -23,6 +29,30 @@ for (const fixture of stage2bFixtures) {
       fixture.diagnostics.map((diagnostic) => diagnostic.code),
       fixture.fixtureId
     )
+    const diagnosticCodeById = new Map(
+      fixture.diagnostics.map((diagnostic) => [diagnostic.id, diagnostic.code])
+    )
+    const observedFacts = fixture.input.packages.map((packageSnapshot) => ({
+      observationId: packageSnapshot.observationId,
+      target: packageSnapshot.target,
+      provenance: packageSnapshot.provenance,
+      technology: packageSnapshot.technology,
+      identityKind: packageSnapshot.identity.kind,
+      authority: packageSnapshot.authority,
+      support: packageSnapshot.support,
+      validation: packageSnapshot.validation,
+      availability: packageSnapshot.availability,
+      lifecycle: packageSnapshot.lifecycle,
+      processRace: packageSnapshot.processRace,
+      infoJsonKind: packageSnapshot.infoJson.kind,
+      artifactGroupings: packageSnapshot.artifacts.map((artifact) => artifact.grouping),
+      diagnosticCodes: packageSnapshot.diagnosticIds.map((id) => {
+        const code = diagnosticCodeById.get(id)
+        if (code === undefined) throw new Error(`Missing diagnostic ${id}`)
+        return code
+      })
+    }))
+    assert.deepEqual(observedFacts, fixture.expectedPackageFacts, fixture.fixtureId)
     const packageObservationIds = fixture.input.packages.map(
       (packageSnapshot) => packageSnapshot.observationId
     )
@@ -127,13 +157,17 @@ test('snapshot identity invariants reject provenance, technology, and anchor dig
   assert.equal(
     validateDetectedPackageSnapshot(
       { ...source, provenance: ['official-workshop', 'official-workshop'] },
-      f02.evidenceRegistry
+      f02.evidenceRegistry,
+      contextFor(f02)
     ).ok,
     false
   )
   assert.equal(
-    validateDetectedPackageSnapshot({ ...source, technology: ['pak', 'pak'] }, f02.evidenceRegistry)
-      .ok,
+    validateDetectedPackageSnapshot(
+      { ...source, technology: ['pak', 'pak'] },
+      f02.evidenceRegistry,
+      contextFor(f02)
+    ).ok,
     false
   )
   assert.equal(
@@ -146,7 +180,8 @@ test('snapshot identity invariants reject provenance, technology, and anchor dig
           value: 'a'.repeat(64)
         }
       },
-      f02.evidenceRegistry
+      f02.evidenceRegistry,
+      contextFor(f02)
     ).ok,
     false
   )
@@ -194,6 +229,77 @@ test('nested diagnostics and dependency candidates must resolve to the result re
       context
     ).ok,
     false
+  )
+})
+
+test('snapshot validation requires a diagnostic registry and resolves package diagnostics', () => {
+  const f02 = stage2bFixtures.find((fixture) => fixture.fixtureId === 'F-02')
+  assert.notEqual(f02, undefined)
+  if (f02 === undefined) return
+  const source = f02.input.packages[0]
+  assert.notEqual(source, undefined)
+  if (source === undefined) return
+  assert.equal(
+    validateDetectedPackageSnapshot(source, f02.evidenceRegistry, {
+      packageObservationIds: f02.input.packages.map((item) => item.observationId),
+      diagnosticRegistry: []
+    }).ok,
+    false
+  )
+})
+
+test('F-06 preserves plural-only InstallRules and rejects canonical/plural contradiction without its diagnostic', () => {
+  const f06 = stage2bFixtures.find((fixture) => fixture.fixtureId === 'F-06')
+  const f14 = stage2bFixtures.find((fixture) => fixture.fixtureId === 'F-14')
+  assert.notEqual(f06, undefined)
+  assert.notEqual(f14, undefined)
+  if (f06 === undefined || f14 === undefined) return
+  const source = f06.input.packages[0]
+  const canonicalSource = f14.input.packages[0]
+  assert.notEqual(source, undefined)
+  assert.notEqual(canonicalSource, undefined)
+  if (source === undefined || canonicalSource === undefined) return
+  assert.equal(source.infoJson.kind, 'parsed')
+  if (source.infoJson.kind !== 'parsed' || canonicalSource.infoJson.kind !== 'parsed') return
+  assert.deepEqual(source.infoJson.projection.installRule, { kind: 'absent' })
+  assert.equal(source.infoJson.projection.unknownFieldSummary.kind, 'observed')
+  if (source.infoJson.projection.unknownFieldSummary.kind !== 'observed') return
+  assert.deepEqual(source.infoJson.projection.unknownFieldSummary.fieldNames, ['InstallRules'])
+  assert.deepEqual(
+    f06.diagnostics.map((diagnostic) => diagnostic.code),
+    ['NON_CANONICAL_INSTALL_RULE_FIELD', 'INSTALL_RULE_SCHEMA_UNKNOWN']
+  )
+
+  const contradiction = {
+    ...source,
+    infoJson: {
+      kind: 'parsed' as const,
+      projection: {
+        ...source.infoJson.projection,
+        installRule: canonicalSource.infoJson.projection.installRule
+      }
+    },
+    diagnosticIds: ['diag-f06-rule', 'diag-f06-schema', 'diag-f06-contradiction']
+  }
+  const context = {
+    packageObservationIds: f06.input.packages.map((item) => item.observationId),
+    diagnosticRegistry: [
+      ...f06.diagnostics.map((diagnostic) => ({ id: diagnostic.id, code: diagnostic.code })),
+      { id: 'diag-f06-contradiction', code: 'CONTRADICTORY_EVIDENCE' as const }
+    ]
+  }
+  assert.equal(
+    validateDetectedPackageSnapshot(contradiction, f06.evidenceRegistry, {
+      ...context,
+      diagnosticRegistry: context.diagnosticRegistry.filter(
+        (diagnostic) => diagnostic.code !== 'CONTRADICTORY_EVIDENCE'
+      )
+    }).ok,
+    false
+  )
+  assert.equal(
+    validateDetectedPackageSnapshot(contradiction, f06.evidenceRegistry, context).ok,
+    true
   )
 })
 

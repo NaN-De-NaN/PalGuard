@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  validateDetectedPackageDto,
   isDetectionResponseDto,
   validateDetectionResponseDto
 } from '../../src/shared/dtoValidators'
 import { mapDetectionResultToDto } from '../../src/shared/mappers'
 import { validateDetectedPackageSnapshot } from '../../src/shared/snapshot'
+import { DetectedPackageDto } from '../../src/shared/dto'
 import { stage2bFixtures } from '../fixtures/synthetic/stage2bFixtures'
 import { utf8ByteLength } from '../../src/shared/validation'
 
@@ -182,6 +184,163 @@ test('malformed DTO summaries cannot retain present metadata', () => {
     validateDetectionResponseDto({
       ...mapped.value,
       result: { kind: 'partial', packages: [invalidSummary] }
+    }).ok,
+    false
+  )
+})
+
+test('DTO collections and identity/provenance summaries reject contradictions', () => {
+  const f01 = stage2bFixtures.find((fixture) => fixture.fixtureId === 'F-01')
+  const f02 = stage2bFixtures.find((fixture) => fixture.fixtureId === 'F-02')
+  const f14 = stage2bFixtures.find((fixture) => fixture.fixtureId === 'F-14')
+  assert.notEqual(f01, undefined)
+  assert.notEqual(f02, undefined)
+  assert.notEqual(f14, undefined)
+  if (f01 === undefined || f02 === undefined || f14 === undefined) return
+  const mapPackage = (fixture: typeof f01): DetectedPackageDto => {
+    const mapped = mapDetectionResultToDto(
+      {
+        kind: fixture.expectedDtoOutcome,
+        packages: fixture.input.packages,
+        diagnostics: fixture.diagnostics,
+        evidenceRegistry: fixture.evidenceRegistry
+      },
+      '2026-07-23T00:00:00.000Z'
+    )
+    assert.equal(mapped.ok, true, fixture.fixtureId)
+    if (!mapped.ok || mapped.value.result.kind === 'fatal') throw new Error('Fixture did not map')
+    const packageDto = mapped.value.result.packages[0]
+    if (packageDto === undefined) throw new Error('Fixture package is missing')
+    return packageDto
+  }
+  const packageDto = mapPackage(f01)
+  const serverPackageDto = mapPackage(f02)
+  const rulePackageDto = mapPackage(f14)
+  const validate = (candidate: unknown): boolean =>
+    validateDetectedPackageDto(candidate, f01.evidenceRegistry).ok
+
+  assert.equal(
+    validate({ ...packageDto, provenance: ['official-workshop', 'official-workshop'] }),
+    false
+  )
+  assert.equal(validate({ ...packageDto, technology: ['pak', 'pak'] }), false)
+  assert.equal(
+    validate({
+      ...packageDto,
+      evidenceIds: [packageDto.evidenceIds[0], packageDto.evidenceIds[0]]
+    }),
+    false
+  )
+  assert.equal(validate({ ...packageDto, diagnosticIds: ['diag-f01', 'diag-f01'] }), false)
+  assert.equal(
+    validate({ ...packageDto, provenance: ['official-workshop', 'manual-install'] }),
+    false
+  )
+  assert.equal(validate({ ...packageDto, provenance: ['manual-install'] }), false)
+  assert.equal(
+    validate({
+      ...packageDto,
+      identitySummary: {
+        ...packageDto.identitySummary,
+        packageName: { kind: 'present', value: 'DifferentName' }
+      }
+    }),
+    false
+  )
+  assert.equal(
+    validate({
+      ...packageDto,
+      identitySummary: {
+        ...packageDto.identitySummary,
+        workshopItemId: { kind: 'present', value: 'different-workshop-item' }
+      }
+    }),
+    false
+  )
+  assert.equal(
+    validate({
+      ...packageDto,
+      identitySummary: { ...packageDto.identitySummary, infoJsonDigest: { kind: 'unknown' } }
+    }),
+    false
+  )
+  assert.equal(
+    validate({
+      ...serverPackageDto,
+      identitySummary: {
+        ...serverPackageDto.identitySummary,
+        packageContentSnapshotDigest: { kind: 'known', algorithm: 'sha-256', value: 'a'.repeat(64) }
+      }
+    }),
+    false
+  )
+  assert.equal(
+    validate({
+      ...packageDto,
+      infoJsonSummary: {
+        ...packageDto.infoJsonSummary,
+        packageName: { kind: 'present', value: 'DifferentName' }
+      }
+    }),
+    false
+  )
+  assert.equal(validate({ ...rulePackageDto, installRuleSummary: { kind: 'absent' } }), false)
+})
+
+test('ambiguous DTOs preserve candidate-specific identity values as unknown', () => {
+  const fixture = stage2bFixtures.find((item) => item.fixtureId === 'F-03')
+  assert.notEqual(fixture, undefined)
+  if (fixture === undefined) return
+  const sourceA = fixture.input.packages[0]
+  const sourceB = fixture.input.packages[1]
+  assert.notEqual(sourceA, undefined)
+  assert.notEqual(sourceB, undefined)
+  if (sourceA === undefined || sourceB === undefined) return
+  if (sourceA.identity.kind !== 'stable' || sourceB.identity.kind !== 'stable') return
+  const mapped = mapDetectionResultToDto(
+    {
+      kind: fixture.expectedDtoOutcome,
+      packages: [
+        {
+          ...sourceA,
+          identity: {
+            kind: 'ambiguous',
+            candidates: [sourceA.identity.candidate, sourceB.identity.candidate],
+            diagnosticIds: ['diag-f03-name-a']
+          },
+          provenance: ['official-workshop'],
+          diagnosticIds: ['diag-f03-name-a']
+        }
+      ],
+      diagnostics: fixture.diagnostics,
+      evidenceRegistry: fixture.evidenceRegistry
+    },
+    '2026-07-23T00:00:00.000Z'
+  )
+  assert.equal(mapped.ok, true)
+  if (!mapped.ok || mapped.value.result.kind === 'fatal') return
+  const packageDto = mapped.value.result.packages[0]
+  assert.notEqual(packageDto, undefined)
+  if (packageDto === undefined) return
+  assert.deepEqual(packageDto.identitySummary.packageName, { kind: 'unknown' })
+  assert.deepEqual(packageDto.identitySummary.workshopItemId, { kind: 'unknown' })
+  assert.deepEqual(packageDto.identitySummary.infoJsonDigest, { kind: 'unknown' })
+  assert.equal(validateDetectionResponseDto(mapped.value).ok, true)
+  assert.equal(
+    validateDetectionResponseDto({
+      ...mapped.value,
+      result: {
+        kind: 'partial',
+        packages: [
+          {
+            ...packageDto,
+            identitySummary: {
+              ...packageDto.identitySummary,
+              packageName: { kind: 'present', value: 'SharedName' }
+            }
+          }
+        ]
+      }
     }).ok,
     false
   )

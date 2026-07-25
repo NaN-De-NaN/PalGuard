@@ -93,9 +93,10 @@ const validateTechnologyList = (
     !Array.isArray(value) ||
     value.length === 0 ||
     value.length > 6 ||
-    value.some((item) => !isModTechnology(item))
+    value.some((item) => !isModTechnology(item)) ||
+    new Set(value).size !== value.length
   )
-    return invalid('TECHNOLOGY_INVALID', [], 'Technology list is invalid')
+    return invalid('TECHNOLOGY_INVALID', [], 'Technology list is invalid or duplicated')
   return valid(value)
 }
 
@@ -106,11 +107,15 @@ const validateProvenanceList = (
     !Array.isArray(value) ||
     value.length === 0 ||
     value.length > 4 ||
-    value.some((item) => !isPackageProvenance(item))
+    value.some((item) => !isPackageProvenance(item)) ||
+    new Set(value).size !== value.length
   )
-    return invalid('PROVENANCE_INVALID', [], 'Provenance list is invalid')
+    return invalid('PROVENANCE_INVALID', [], 'Provenance list is invalid or duplicated')
   return valid(value)
 }
+
+const sameStructuredValue = (left: unknown, right: unknown): boolean =>
+  JSON.stringify(left) === JSON.stringify(right)
 
 const validateInfoJsonSummary = (value: unknown): ContractValidationResult<InfoJsonSummary> => {
   if (!isPlainRecord(value) || typeof value.kind !== 'string')
@@ -292,6 +297,83 @@ export const validateDetectedPackageDto = (
       ['identity', 'diagnosticIds'],
       'Ambiguous identity diagnostic IDs must be package diagnostic IDs'
     )
+  if (identity.value.kind !== 'ambiguous' && provenance.value.length !== 1)
+    return invalid(
+      'IDENTITY_PROVENANCE_AMBIGUOUS',
+      ['identity'],
+      'Stable or observation-only identity requires exactly one provenance'
+    )
+  if (identity.value.kind === 'stable' || identity.value.kind === 'observation-only') {
+    const candidate = identity.value.candidate
+    if (candidate.components.provenance !== provenance.value[0])
+      return invalid(
+        'IDENTITY_PROVENANCE_MISMATCH',
+        ['identity'],
+        'Identity candidate provenance must match the DTO provenance'
+      )
+    if (
+      packageName.value.kind === 'present' &&
+      packageName.value.value !== candidate.components.declaredPackageName
+    )
+      return invalid(
+        'IDENTITY_SUMMARY_PACKAGE_NAME_MISMATCH',
+        ['identitySummary', 'packageName'],
+        'Identity package name must match the candidate'
+      )
+    if (
+      workshopItemId.value.kind === 'present' &&
+      workshopItemId.value.value !== candidate.components.workshopItemId
+    )
+      return invalid(
+        'IDENTITY_SUMMARY_WORKSHOP_ITEM_MISMATCH',
+        ['identitySummary', 'workshopItemId'],
+        'Identity Workshop item ID must match the candidate'
+      )
+    if (!sameStructuredValue(infoJsonDigest.value, candidate.components.infoJsonDigest))
+      return invalid(
+        'IDENTITY_SUMMARY_INFO_DIGEST_MISMATCH',
+        ['identitySummary', 'infoJsonDigest'],
+        'Identity Info.json digest must match the candidate'
+      )
+    if (
+      identity.value.kind === 'stable' &&
+      identity.value.candidate.anchor.kind === 'content-and-directory' &&
+      !sameStructuredValue(
+        contentDigest.value,
+        identity.value.candidate.anchor.contentSnapshotDigest
+      )
+    )
+      return invalid(
+        'IDENTITY_SUMMARY_CONTENT_DIGEST_MISMATCH',
+        ['identitySummary', 'packageContentSnapshotDigest'],
+        'Identity content digest must match the stable content anchor'
+      )
+  }
+  if (identity.value.kind === 'ambiguous') {
+    if (
+      packageName.value.kind === 'present' ||
+      workshopItemId.value.kind === 'present' ||
+      infoJsonDigest.value.kind === 'known'
+    )
+      return invalid(
+        'IDENTITY_SUMMARY_CANDIDATE_VALUE_FORBIDDEN',
+        ['identitySummary'],
+        'Ambiguous identity cannot select candidate-specific summary values'
+      )
+    const candidateProvenance = new Set(
+      identity.value.candidates.map((candidate) => candidate.components.provenance)
+    )
+    const dtoProvenance = new Set(provenance.value)
+    if (
+      candidateProvenance.size !== dtoProvenance.size ||
+      [...candidateProvenance].some((item) => !dtoProvenance.has(item))
+    )
+      return invalid(
+        'IDENTITY_PROVENANCE_MISMATCH',
+        ['identity', 'candidates'],
+        'Ambiguous identity provenance must match the DTO provenance set'
+      )
+  }
   if (
     identity.value.kind === 'stable' &&
     identity.value.candidate.components.target !== target.value
@@ -319,6 +401,23 @@ export const validateDetectedPackageDto = (
       ['identity'],
       'Identity candidates must retain the explicit target'
     )
+  if (infoJsonSummary.value.kind === 'observed') {
+    if (
+      !sameStructuredValue(infoJsonSummary.value.packageName, packageName.value) ||
+      !sameStructuredValue(infoJsonSummary.value.installRule, installRuleSummary.value)
+    )
+      return invalid(
+        'DTO_METADATA_SUMMARY_MISMATCH',
+        ['infoJsonSummary'],
+        'Info.json and DTO metadata summaries must agree'
+      )
+  } else if (installRuleSummary.value.kind === 'present') {
+    return invalid(
+      'DTO_METADATA_SUMMARY_MISMATCH',
+      ['installRuleSummary'],
+      'Non-parsed Info.json cannot expose a present InstallRule summary'
+    )
+  }
   return valid({
     observationId: value.observationId,
     displayReference: value.displayReference,

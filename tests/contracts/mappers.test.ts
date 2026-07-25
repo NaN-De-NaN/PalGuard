@@ -3,12 +3,21 @@ import test from 'node:test'
 import { mapDetectedPackageToDto } from '../../src/shared/mappers'
 import { validateDetectionResponseDto } from '../../src/shared/dtoValidators'
 import { syntheticEvidenceRegistry, stage2bFixtures } from '../fixtures/synthetic/stage2bFixtures'
+import { SnapshotValidationContext } from '../../src/shared/snapshot'
+
+const contextFor = (fixture: (typeof stage2bFixtures)[number]): SnapshotValidationContext => ({
+  packageObservationIds: fixture.input.packages.map((item) => item.observationId),
+  diagnosticRegistry: fixture.diagnostics.map((item) => ({ id: item.id, code: item.code }))
+})
 
 test('mapper preserves authority, identity, evidence, states, and presence variants', () => {
   const source = stage2bFixtures[0]?.input.packages[0]
   assert.notEqual(source, undefined)
   if (source === undefined) return
-  const mapped = mapDetectedPackageToDto(source, syntheticEvidenceRegistry)
+  const fixture = stage2bFixtures[0]
+  assert.notEqual(fixture, undefined)
+  if (fixture === undefined) return
+  const mapped = mapDetectedPackageToDto(source, syntheticEvidenceRegistry, contextFor(fixture))
   assert.equal(mapped.ok, true)
   if (!mapped.ok) return
   assert.equal(mapped.value.authoritySummary.palguardOperation, 'none')
@@ -31,7 +40,10 @@ test('mapper projects bounded unknown values into summary counts without exposin
   assert.equal(source.infoJson.projection.unknownFieldSummary.kind, 'observed')
   if (source.infoJson.projection.unknownFieldSummary.kind !== 'observed') return
   assert.equal(source.infoJson.projection.unknownFieldSummary.values.length, 2)
-  const mapped = mapDetectedPackageToDto(source, syntheticEvidenceRegistry)
+  const fixture = stage2bFixtures.find((item) => item.fixtureId === 'F-05')
+  assert.notEqual(fixture, undefined)
+  if (fixture === undefined) return
+  const mapped = mapDetectedPackageToDto(source, syntheticEvidenceRegistry, contextFor(fixture))
   assert.equal(mapped.ok, true)
   if (!mapped.ok) return
   assert.equal(mapped.value.infoJsonSummary.kind, 'observed')
@@ -50,7 +62,14 @@ test('mapper rejects invalid snapshots instead of manufacturing success', () => 
     ...source,
     authority: { ...source.authority, palguardOperation: 'steam' }
   }
-  const mapped = mapDetectedPackageToDto(invalidSnapshot, syntheticEvidenceRegistry)
+  const fixture = stage2bFixtures[0]
+  assert.notEqual(fixture, undefined)
+  if (fixture === undefined) return
+  const mapped = mapDetectedPackageToDto(
+    invalidSnapshot,
+    syntheticEvidenceRegistry,
+    contextFor(fixture)
+  )
   assert.equal(mapped.ok, false)
   const response = validateDetectionResponseDto({
     contract: { name: 'palguard.read-only-detection', version: 1 },

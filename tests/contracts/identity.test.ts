@@ -129,6 +129,49 @@ test('stable key encoding is injective across delimiter-bearing identity compone
   if (leftKey.ok && rightKey.ok) assert.notEqual(leftKey.value, rightKey.value)
 })
 
+test('stable key constructor and validator share the 512-character bound', () => {
+  const longCandidate: PackageIdentityCandidate = {
+    components: {
+      ...workshopCandidate.components,
+      observationRootId: 'r'.repeat(48)
+    },
+    anchor: {
+      kind: 'workshop-item',
+      workshopAppId: '1623730',
+      workshopItemId: 'item-a'
+    }
+  }
+  const key = createStablePackageKey(longCandidate)
+  assert.equal(key.ok, true)
+  if (!key.ok) return
+  assert.equal(
+    validatePackageIdentity({ kind: 'stable', stableKey: key.value, candidate: longCandidate }).ok,
+    true
+  )
+  assert.equal(
+    validatePackageIdentity({
+      kind: 'stable',
+      stableKey: `${key.value}x`,
+      candidate: longCandidate
+    }).ok,
+    false
+  )
+
+  const overBoundCandidate: PackageIdentityCandidate = {
+    components: {
+      ...longCandidate.components,
+      observationRootId: 'r'.repeat(128),
+      declaredPackageName: 'n'.repeat(128)
+    },
+    anchor: {
+      kind: 'workshop-item',
+      workshopAppId: '1623730',
+      workshopItemId: 'item-a'
+    }
+  }
+  assert.equal(createStablePackageKey(overBoundCandidate).ok, false)
+})
+
 test('identity rejects anchors on observation-only candidates and unsafe directory evidence', () => {
   assert.notEqual(workshopCandidate.anchor, undefined)
   if (workshopCandidate.anchor === undefined) return

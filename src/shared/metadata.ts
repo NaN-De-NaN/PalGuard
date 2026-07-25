@@ -148,6 +148,7 @@ export const validateUnknownFieldSummary = (
     value.preservedValueCount < 0 ||
     value.preservedValueCount > MAX_UNKNOWN_FIELD_VALUES ||
     value.preservedValueCount > value.fieldCount ||
+    value.preservedValueCount > value.fieldNames.length ||
     typeof value.truncated !== 'boolean'
   ) {
     return invalid(
@@ -156,7 +157,9 @@ export const validateUnknownFieldSummary = (
       'Unknown field counts or truncation marker are invalid'
     )
   }
-  if (value.truncated !== value.fieldCount > value.fieldNames.length) {
+  const expectedTruncated =
+    value.fieldCount > value.fieldNames.length || value.fieldCount > value.preservedValueCount
+  if (value.truncated !== expectedTruncated) {
     return invalid(
       'UNKNOWN_FIELD_SUMMARY_TRUNCATION_INVALID',
       ['truncated'],
@@ -219,11 +222,11 @@ const validateUnknownFieldEntries = (
     names.add(entry.name)
     entries.push({ name: entry.name, value: jsonValue.value })
   }
-  if (entries.length > preservedValueCount)
+  if (entries.length !== preservedValueCount || preservedValueCount > fieldNames.length)
     return invalid(
       'UNKNOWN_FIELD_VALUE_COUNT_INVALID',
       ['preservedValueCount'],
-      'Preserved value count is smaller than the preserved entries'
+      'Preserved value count must exactly match preserved entries and names'
     )
   return valid(entries)
 }

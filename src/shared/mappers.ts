@@ -31,7 +31,8 @@ const candidateForSummary = (
 const packageNameFromSnapshot = (
   snapshot: DetectedPackageSnapshot
 ): DetectedPackageDto['identitySummary']['packageName'] => {
-  if (snapshot.infoJson.kind !== 'parsed') return unknownStringPresence
+  if (snapshot.identity.kind === 'ambiguous' || snapshot.infoJson.kind !== 'parsed')
+    return unknownStringPresence
   return snapshot.infoJson.projection.packageName
 }
 
@@ -40,6 +41,14 @@ const installRuleFromSnapshot = (
 ): DetectedPackageDto['installRuleSummary'] => {
   if (snapshot.infoJson.kind !== 'parsed') return unknownStringPresence
   return snapshot.infoJson.projection.installRule
+}
+
+const infoJsonSummaryFromSnapshot = (
+  snapshot: DetectedPackageSnapshot
+): DetectedPackageDto['infoJsonSummary'] => {
+  const summary = infoJsonParseResultToSummary(snapshot.infoJson)
+  if (snapshot.identity.kind !== 'ambiguous' || summary.kind !== 'observed') return summary
+  return { ...summary, packageName: unknownStringPresence }
 }
 
 const candidateDigest = (
@@ -71,7 +80,7 @@ const displayReferenceFor = (snapshot: DetectedPackageSnapshot): string => {
 export const mapDetectedPackageToDto = (
   snapshot: unknown,
   evidenceRegistry: readonly EvidenceReference[],
-  context?: SnapshotValidationContext
+  context: SnapshotValidationContext
 ): ContractValidationResult<DetectedPackageDto> => {
   const source = validateDetectedPackageSnapshot(snapshot, evidenceRegistry, context)
   if (!source.ok) return source
@@ -104,7 +113,7 @@ export const mapDetectedPackageToDto = (
       infoJsonDigest: candidateDigest(source.value.identity),
       packageContentSnapshotDigest: source.value.packageContentSnapshotDigest
     },
-    infoJsonSummary: infoJsonParseResultToSummary(source.value.infoJson),
+    infoJsonSummary: infoJsonSummaryFromSnapshot(source.value),
     installRuleSummary: installRuleFromSnapshot(source.value),
     installManifestSummary: source.value.installManifest,
     artifactGroupCount: source.value.artifacts.length,

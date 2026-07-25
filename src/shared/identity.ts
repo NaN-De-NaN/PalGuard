@@ -1,4 +1,4 @@
-import { MAX_ID_LENGTH } from './contractConstants'
+import { MAX_ID_LENGTH, MAX_STABLE_KEY_LENGTH } from './contractConstants'
 import { Digest, KnownDigest, validateDigest } from './digest'
 import { PackageProvenance, TargetKind, isPackageProvenance, validateTargetKind } from './target'
 import {
@@ -216,7 +216,7 @@ export const createStablePackageKey = (
     `infoDigest=${encode(encodeDigest(components.infoJsonDigest))}`,
     `anchor=${encode(anchor)}`
   ].join('|')
-  return key.length <= MAX_ID_LENGTH * 8
+  return key.length <= MAX_STABLE_KEY_LENGTH
     ? valid(key)
     : invalid('IDENTITY_KEY_LIMIT_EXCEEDED', [], 'Stable identity key exceeds its bound')
 }
@@ -249,7 +249,7 @@ export const validatePackageIdentity = (
       !hasExactKeys(value, ['kind', 'stableKey', 'candidate']) ||
       typeof value.stableKey !== 'string' ||
       value.stableKey.length === 0 ||
-      value.stableKey.length > MAX_ID_LENGTH * 4
+      value.stableKey.length > MAX_STABLE_KEY_LENGTH
     )
       return invalid('IDENTITY_STABLE_SHAPE_INVALID', [], 'Stable identity shape is invalid')
     const candidate = validateCandidate(value.candidate)

@@ -72,8 +72,8 @@ export interface DetectedPackageSnapshot {
 }
 
 export interface SnapshotValidationContext {
-  readonly packageObservationIds?: readonly string[]
-  readonly diagnosticRegistry?: readonly Pick<DetectionDiagnostic, 'id' | 'code'>[]
+  readonly packageObservationIds: readonly string[]
+  readonly diagnosticRegistry: readonly Pick<DetectionDiagnostic, 'id' | 'code'>[]
 }
 
 const validateIds = (
@@ -118,8 +118,19 @@ const validateTechnology = (value: unknown): ContractValidationResult<readonly M
 export const validateDetectedPackageSnapshot = (
   value: unknown,
   registry: readonly EvidenceReference[],
-  context?: SnapshotValidationContext
+  context: SnapshotValidationContext
 ): ContractValidationResult<DetectedPackageSnapshot> => {
+  if (
+    !isPlainRecord(context) ||
+    !Array.isArray(context.packageObservationIds) ||
+    !Array.isArray(context.diagnosticRegistry)
+  )
+    return invalid(
+      'SNAPSHOT_VALIDATION_CONTEXT_REQUIRED',
+      [],
+      'Snapshot validation requires package and diagnostic registries'
+    )
+  const diagnosticRegistry = context.diagnosticRegistry
   if (
     !isPlainRecord(value) ||
     !hasExactKeys(value, [
@@ -156,7 +167,7 @@ export const validateDetectedPackageSnapshot = (
   const provenance = validateProvenance(value.provenance)
   const technology = validateTechnology(value.technology)
   const digest = validateDigest(value.packageContentSnapshotDigest)
-  const infoJson = validateInfoJsonParseResult(value.infoJson, context?.diagnosticRegistry)
+  const infoJson = validateInfoJsonParseResult(value.infoJson, diagnosticRegistry)
   const manifest = validateInstallManifestSummary(value.installManifest)
   const authority = validateAuthoritySummary(value.authority)
   const support = validateSupportState(value.support)
@@ -192,14 +203,17 @@ export const validateDetectedPackageSnapshot = (
       'Package diagnostic IDs must be unique'
     )
   const packageDiagnosticIds = new Set(diagnosticIds.value)
-  const diagnosticRegistry = context?.diagnosticRegistry
   const diagnosticCodeById = new Map(
-    diagnosticRegistry?.map((diagnostic) => [diagnostic.id, diagnostic.code]) ?? []
+    diagnosticRegistry.map((diagnostic) => [diagnostic.id, diagnostic.code])
   )
+  if (diagnosticIds.value.some((id) => !diagnosticCodeById.has(id)))
+    return invalid(
+      'DIAGNOSTIC_REFERENCE_INVALID',
+      ['diagnosticIds'],
+      'Package diagnostic ID must resolve to a top-level diagnostic'
+    )
   const requireDiagnosticCode = (code: DiagnosticCode): boolean =>
-    diagnosticRegistry === undefined
-      ? diagnosticIds.value.length > 0
-      : diagnosticIds.value.some((id) => diagnosticCodeById.get(id) === code)
+    diagnosticIds.value.some((id) => diagnosticCodeById.get(id) === code)
   if (infoJson.value.kind !== 'parsed' && infoJson.value.kind !== 'not-observed') {
     for (const id of infoJson.value.diagnosticIds) {
       if (!packageDiagnosticIds.has(id))
@@ -213,7 +227,8 @@ export const validateDetectedPackageSnapshot = (
   if (
     infoJson.value.kind === 'parsed' &&
     hasNonCanonicalInstallRulesField(infoJson.value.projection) &&
-    !requireDiagnosticCode('NON_CANONICAL_INSTALL_RULE_FIELD')
+    (!requireDiagnosticCode('NON_CANONICAL_INSTALL_RULE_FIELD') ||
+      !requireDiagnosticCode('INSTALL_RULE_SCHEMA_UNKNOWN'))
   )
     return invalid(
       'INFO_JSON_DIAGNOSTIC_INVALID',
@@ -263,15 +278,13 @@ export const validateDetectedPackageSnapshot = (
           'Dependency diagnostic ID must resolve to a top-level diagnostic'
         )
     }
-    if (context?.packageObservationIds !== undefined) {
-      const observationIds = new Set(context.packageObservationIds)
-      if (dependency.candidateObservationIds.some((id) => !observationIds.has(id)))
-        return invalid(
-          'DEPENDENCY_CANDIDATE_REFERENCE_INVALID',
-          ['dependencies', index, 'candidateObservationIds'],
-          'Dependency candidate observation ID must resolve to a result package'
-        )
-    }
+    const observationIds = new Set(context.packageObservationIds)
+    if (dependency.candidateObservationIds.some((id) => !observationIds.has(id)))
+      return invalid(
+        'DEPENDENCY_CANDIDATE_REFERENCE_INVALID',
+        ['dependencies', index, 'candidateObservationIds'],
+        'Dependency candidate observation ID must resolve to a result package'
+      )
   }
   if (
     identity.value.kind === 'stable' &&

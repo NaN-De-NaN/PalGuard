@@ -5,6 +5,7 @@ import {
   validateInfoJsonProjection,
   validateFieldPresence,
   validateInfoJsonParseResult,
+  validateUnknownFieldObservation,
   validateUnknownFieldSummary
 } from '../../src/shared/metadata'
 
@@ -158,4 +159,43 @@ test('synthetic parser results distinguish malformed, duplicate, oversized, and 
     }).ok,
     false
   )
+})
+
+test('unknown-field observation accounting rejects mismatched preservation and truncation markers', () => {
+  const base = {
+    kind: 'observed' as const,
+    fieldNames: ['FutureField', 'AnotherFutureField'],
+    fieldCount: 2,
+    preservedValueCount: 2,
+    values: [
+      { name: 'FutureField', value: 'one' },
+      { name: 'AnotherFutureField', value: 'two' }
+    ],
+    truncated: false,
+    rawDocumentDigest: { kind: 'unknown' as const }
+  }
+  assert.equal(validateUnknownFieldObservation(base).ok, true)
+  assert.equal(validateUnknownFieldObservation({ ...base, preservedValueCount: 3 }).ok, false)
+  assert.equal(
+    validateUnknownFieldObservation({ ...base, preservedValueCount: 1, truncated: true }).ok,
+    false
+  )
+  assert.equal(validateUnknownFieldObservation({ ...base, values: [base.values[0]] }).ok, false)
+  assert.equal(
+    validateUnknownFieldObservation({
+      ...base,
+      fieldCount: 3,
+      truncated: false
+    }).ok,
+    false
+  )
+  assert.equal(
+    validateUnknownFieldObservation({
+      ...base,
+      fieldNames: ['FutureField'],
+      truncated: false
+    }).ok,
+    false
+  )
+  assert.equal(validateUnknownFieldObservation({ ...base, truncated: true }).ok, false)
 })

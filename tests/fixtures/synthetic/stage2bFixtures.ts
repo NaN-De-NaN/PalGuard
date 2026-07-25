@@ -1,4 +1,4 @@
-import { ArtifactGroupObservation } from '../../../src/shared/artifacts'
+import { ArtifactGroupObservation, ArtifactGroupingState } from '../../../src/shared/artifacts'
 import { AuthoritySummary } from '../../../src/shared/authority'
 import { DependencyObservation } from '../../../src/shared/dependencies'
 import {
@@ -20,12 +20,36 @@ import {
   UnknownFieldEntry
 } from '../../../src/shared/metadata'
 import { DetectedPackageSnapshot } from '../../../src/shared/snapshot'
+import {
+  AvailabilityState,
+  LifecycleObservation,
+  ProcessRaceState,
+  SupportState,
+  ValidationState
+} from '../../../src/shared/state'
 import { ModTechnology, PackageProvenance, TargetKind } from '../../../src/shared/target'
 import { FieldPresence } from '../../../src/shared/metadataPresence'
 
 export interface SyntheticFixtureInput {
   readonly parserResults: readonly InfoJsonParseResult[]
   readonly packages: readonly DetectedPackageSnapshot[]
+}
+
+export interface ExpectedPackageFacts {
+  readonly observationId: string
+  readonly target: TargetKind
+  readonly provenance: readonly PackageProvenance[]
+  readonly technology: readonly ModTechnology[]
+  readonly identityKind: PackageIdentity['kind']
+  readonly authority: AuthoritySummary
+  readonly support: SupportState
+  readonly validation: ValidationState
+  readonly availability: AvailabilityState
+  readonly lifecycle: LifecycleObservation
+  readonly processRace: ProcessRaceState
+  readonly infoJsonKind: InfoJsonParseResult['kind']
+  readonly artifactGroupings: readonly ArtifactGroupingState[]
+  readonly diagnosticCodes: readonly DiagnosticCode[]
 }
 
 export interface SyntheticFixture {
@@ -37,6 +61,7 @@ export interface SyntheticFixture {
   readonly expectedDtoOutcome: 'complete' | 'partial' | 'fatal'
   readonly expectedDiagnosticCodes: readonly DiagnosticCode[]
   readonly expectedBlockedFacts: readonly string[]
+  readonly expectedPackageFacts: readonly ExpectedPackageFacts[]
 }
 
 const digest = (character: string): KnownDigest => ({
@@ -108,22 +133,6 @@ const observedUnknownFields = (
 })
 
 const baseRule = (): InfoJsonProjection['installRule'] => ({ kind: 'absent' })
-const canonicalRule = {
-  kind: 'present' as const,
-  value: {
-    sourceField: 'InstallRule' as const,
-    ruleCount: 1,
-    provenance: ['REPOSITORY_CONFIRMED' as const],
-    entries: [
-      {
-        type: 'known-type' as const,
-        declaredServerTarget: 'true' as const,
-        targetCount: { kind: 'unknown' as const },
-        rawEntryDigest: unknownDigest
-      }
-    ]
-  }
-}
 const baseProjection = (
   packageName: string,
   installRule = baseRule(),
@@ -298,7 +307,7 @@ const fixture = (
   diagnostics: readonly DetectionDiagnostic[],
   expectedDtoOutcome: SyntheticFixture['expectedDtoOutcome'],
   expectedBlockedFacts: readonly string[]
-): SyntheticFixture => ({
+): Omit<SyntheticFixture, 'expectedPackageFacts'> => ({
   fixtureId,
   description,
   input: { parserResults: packages.map((item) => item.infoJson), packages },
@@ -368,28 +377,26 @@ const f03 = fixture(
   'duplicate PackageName across different packages',
   [
     snapshot('obs-f03-a', 'SharedName', {
-      identity: ambiguousIdentity(
-        [
-          candidate('steam-client', 'official-workshop', 'f03-a', 'SharedName', {
-            withWorkshop: true
-          }),
-          candidate('steam-client', 'official-workshop', 'f03-b', 'SharedName', {
-            withWorkshop: true
-          })
-        ],
-        ['diag-f03-name']
+      identity: stableIdentity(
+        candidate('steam-client', 'official-workshop', 'f03-a', 'SharedName', {
+          withWorkshop: true
+        })
       ),
-      diagnosticIds: ['diag-f03-name']
+      diagnosticIds: ['diag-f03-name-a']
     }),
     snapshot('obs-f03-b', 'SharedName', {
       identity: stableIdentity(
         candidate('steam-client', 'official-workshop', 'f03-b', 'SharedName', {
           withWorkshop: true
         })
-      )
+      ),
+      diagnosticIds: ['diag-f03-name-b']
     })
   ],
-  [diagnostic('diag-f03-name', 'PACKAGE_NAME_AMBIGUOUS', 'obs-f03-a')],
+  [
+    diagnostic('diag-f03-name-a', 'PACKAGE_NAME_AMBIGUOUS', 'obs-f03-a'),
+    diagnostic('diag-f03-name-b', 'PACKAGE_NAME_AMBIGUOUS', 'obs-f03-b')
+  ],
   'partial',
   ['package-name-winner', 'merge', 'deduplication']
 )
@@ -441,17 +448,13 @@ const f06 = fixture(
   'non-canonical InstallRules field',
   [
     snapshot('obs-f06', 'LegacyRuleField', {
-      infoJson: parsedInfo(
-        'LegacyRuleField',
-        canonicalRule,
-        observedUnknownFields(['InstallRules'])
-      ),
-      diagnosticIds: ['diag-f06-rule', 'diag-f06-contradiction']
+      infoJson: parsedInfo('LegacyRuleField', baseRule(), observedUnknownFields(['InstallRules'])),
+      diagnosticIds: ['diag-f06-rule', 'diag-f06-schema']
     })
   ],
   [
     diagnostic('diag-f06-rule', 'NON_CANONICAL_INSTALL_RULE_FIELD', 'obs-f06'),
-    diagnostic('diag-f06-contradiction', 'CONTRADICTORY_EVIDENCE', 'obs-f06')
+    diagnostic('diag-f06-schema', 'INSTALL_RULE_SCHEMA_UNKNOWN', 'obs-f06')
   ],
   'partial',
   ['InstallRules-alias', 'rule-execution']
@@ -735,7 +738,406 @@ const f16 = fixture(
   ['stable-key', 'metadata-classification', 'ownership', 'all-mutation']
 )
 
-export const stage2bFixtures: readonly SyntheticFixture[] = [
+const expectedFacts = (
+  observationId: string,
+  target: TargetKind,
+  provenance: readonly PackageProvenance[],
+  technology: readonly ModTechnology[],
+  identityKind: PackageIdentity['kind'],
+  authority: AuthoritySummary,
+  support: SupportState,
+  validation: ValidationState,
+  availability: AvailabilityState,
+  lifecycle: LifecycleObservation,
+  processRace: ProcessRaceState,
+  infoJsonKind: InfoJsonParseResult['kind'],
+  artifactGroupings: readonly ArtifactGroupingState[],
+  diagnosticCodes: readonly DiagnosticCode[]
+): ExpectedPackageFacts => ({
+  observationId,
+  target,
+  provenance,
+  technology,
+  identityKind,
+  authority,
+  support,
+  validation,
+  availability,
+  lifecycle,
+  processRace,
+  infoJsonKind,
+  artifactGroupings,
+  diagnosticCodes
+})
+
+const expectedPackageFactsByFixture: Readonly<Record<string, readonly ExpectedPackageFacts[]>> = {
+  'F-01': [
+    expectedFacts(
+      'obs-f01',
+      'steam-client',
+      ['official-workshop'],
+      ['pak'],
+      'stable',
+      {
+        deploymentContext: 'steam-source-destination',
+        ownershipEvidence: 'steam-managed-source-observed',
+        externalManagement: 'steam',
+        externalDeletion: 'steam-or-platform-owner',
+        palguardOperation: 'none'
+      },
+      'supported',
+      'valid-looking',
+      'available',
+      'subscribed',
+      'stable',
+      'parsed',
+      ['package-associated-opaque-artifact'],
+      []
+    )
+  ],
+  'F-02': [
+    expectedFacts(
+      'obs-f02',
+      'windows-dedicated-server',
+      ['official-workshop'],
+      ['pak'],
+      'stable',
+      { ...baseAuthority, deploymentContext: 'official-loader-destination' },
+      'supported',
+      'valid-looking',
+      'available',
+      'subscribed',
+      'stable',
+      'parsed',
+      ['package-associated-opaque-artifact'],
+      ['INSTALL_MANIFEST_SCHEMA_UNKNOWN', 'INSTALL_MANIFEST_AUTHORITY_UNKNOWN']
+    )
+  ],
+  'F-03': [
+    expectedFacts(
+      'obs-f03-a',
+      'steam-client',
+      ['official-workshop'],
+      ['pak'],
+      'stable',
+      baseAuthority,
+      'supported',
+      'valid-looking',
+      'available',
+      'subscribed',
+      'stable',
+      'parsed',
+      ['package-associated-opaque-artifact'],
+      ['PACKAGE_NAME_AMBIGUOUS']
+    ),
+    expectedFacts(
+      'obs-f03-b',
+      'steam-client',
+      ['official-workshop'],
+      ['pak'],
+      'stable',
+      baseAuthority,
+      'supported',
+      'valid-looking',
+      'available',
+      'subscribed',
+      'stable',
+      'parsed',
+      ['package-associated-opaque-artifact'],
+      ['PACKAGE_NAME_AMBIGUOUS']
+    )
+  ],
+  'F-04': [
+    expectedFacts(
+      'obs-f04-malformed',
+      'steam-client',
+      ['official-workshop'],
+      ['pak'],
+      'stable',
+      baseAuthority,
+      'supported',
+      'malformed',
+      'available',
+      'subscribed',
+      'stable',
+      'malformed',
+      ['package-associated-opaque-artifact'],
+      ['MALFORMED_INFO_JSON']
+    ),
+    expectedFacts(
+      'obs-f04-duplicate',
+      'steam-client',
+      ['official-workshop'],
+      ['pak'],
+      'stable',
+      baseAuthority,
+      'supported',
+      'malformed',
+      'available',
+      'subscribed',
+      'stable',
+      'duplicate-key',
+      ['package-associated-opaque-artifact'],
+      ['DUPLICATE_JSON_KEY']
+    )
+  ],
+  'F-05': [
+    expectedFacts(
+      'obs-f05',
+      'steam-client',
+      ['official-workshop'],
+      ['pak'],
+      'stable',
+      baseAuthority,
+      'supported',
+      'valid-looking',
+      'available',
+      'subscribed',
+      'stable',
+      'parsed',
+      ['package-associated-opaque-artifact'],
+      []
+    )
+  ],
+  'F-06': [
+    expectedFacts(
+      'obs-f06',
+      'steam-client',
+      ['official-workshop'],
+      ['pak'],
+      'stable',
+      baseAuthority,
+      'supported',
+      'valid-looking',
+      'available',
+      'subscribed',
+      'stable',
+      'parsed',
+      ['package-associated-opaque-artifact'],
+      ['NON_CANONICAL_INSTALL_RULE_FIELD', 'INSTALL_RULE_SCHEMA_UNKNOWN']
+    )
+  ],
+  'F-07': [
+    expectedFacts(
+      'obs-f07',
+      'windows-dedicated-server',
+      ['official-workshop'],
+      ['pak'],
+      'stable',
+      baseAuthority,
+      'supported',
+      'valid-looking',
+      'available',
+      'subscribed',
+      'stable',
+      'parsed',
+      ['package-associated-opaque-artifact'],
+      ['INSTALL_RULE_UNSUPPORTED', 'INSTALL_RULE_SCHEMA_UNKNOWN']
+    )
+  ],
+  'F-08': [
+    expectedFacts(
+      'obs-f08',
+      'steam-client',
+      ['official-workshop'],
+      ['pak'],
+      'stable',
+      baseAuthority,
+      'supported',
+      'valid-looking',
+      'available',
+      'subscribed',
+      'stable',
+      'parsed',
+      ['package-associated-opaque-artifact'],
+      ['DEPENDENCY_AMBIGUOUS', 'PACKAGE_NAME_AMBIGUOUS']
+    ),
+    expectedFacts(
+      'obs-core-a',
+      'steam-client',
+      ['official-workshop'],
+      ['pak'],
+      'stable',
+      baseAuthority,
+      'supported',
+      'valid-looking',
+      'available',
+      'subscribed',
+      'stable',
+      'parsed',
+      ['package-associated-opaque-artifact'],
+      []
+    ),
+    expectedFacts(
+      'obs-core-b',
+      'steam-client',
+      ['official-workshop'],
+      ['pak'],
+      'stable',
+      baseAuthority,
+      'supported',
+      'valid-looking',
+      'available',
+      'subscribed',
+      'stable',
+      'parsed',
+      ['package-associated-opaque-artifact'],
+      []
+    )
+  ],
+  'F-09': [
+    expectedFacts(
+      'obs-f09',
+      'steam-client',
+      ['official-workshop'],
+      ['unknown'],
+      'stable',
+      baseAuthority,
+      'supported',
+      'valid-looking',
+      'available',
+      'subscribed',
+      'stable',
+      'parsed',
+      ['unsupported-container-group'],
+      ['UNSUPPORTED_ARTIFACT']
+    )
+  ],
+  'F-10': [
+    expectedFacts(
+      'obs-f10',
+      'steam-client',
+      ['manual-install'],
+      ['pak'],
+      'observation-only',
+      {
+        deploymentContext: 'unknown',
+        ownershipEvidence: 'user-supplied-root-only',
+        externalManagement: 'external-loader',
+        externalDeletion: 'external-loader-or-operator',
+        palguardOperation: 'none'
+      },
+      'supported',
+      'valid-looking',
+      'available',
+      'subscribed',
+      'stable',
+      'parsed',
+      ['loose-manual-artifact'],
+      ['OWNERSHIP_UNKNOWN', 'UNSUPPORTED_ARTIFACT']
+    )
+  ],
+  'F-11': [
+    expectedFacts(
+      'obs-f11',
+      'windows-dedicated-server',
+      ['official-workshop'],
+      ['pak'],
+      'stable',
+      { ...baseAuthority, deploymentContext: 'official-loader-destination' },
+      'supported',
+      'valid-looking',
+      'available',
+      'subscribed',
+      'stable',
+      'parsed',
+      ['package-associated-opaque-artifact'],
+      ['INSTALL_MANIFEST_SCHEMA_UNKNOWN', 'INSTALL_MANIFEST_AUTHORITY_UNKNOWN']
+    )
+  ],
+  'F-12': [
+    expectedFacts(
+      'obs-f12',
+      'steam-client',
+      ['official-workshop', 'unknown'],
+      ['pak'],
+      'ambiguous',
+      { ...baseAuthority, ownershipEvidence: 'conflicting' },
+      'supported',
+      'valid-looking',
+      'available',
+      'unsubscribed-residual',
+      'stable',
+      'parsed',
+      ['package-associated-opaque-artifact'],
+      ['OWNERSHIP_UNKNOWN']
+    )
+  ],
+  'F-13': [
+    expectedFacts(
+      'obs-f13',
+      'steam-client',
+      ['official-workshop'],
+      ['pak'],
+      'stable',
+      baseAuthority,
+      'supported',
+      'valid-looking',
+      'downloading',
+      'subscribed',
+      'update-in-progress',
+      'parsed',
+      ['package-associated-opaque-artifact'],
+      ['PACKAGE_STATE_UNSTABLE']
+    )
+  ],
+  'F-14': [
+    expectedFacts(
+      'obs-f14',
+      'steam-client',
+      ['official-workshop'],
+      ['pak'],
+      'stable',
+      baseAuthority,
+      'supported',
+      'valid-looking',
+      'available',
+      'subscribed',
+      'stable',
+      'parsed',
+      ['package-associated-opaque-artifact'],
+      ['TARGET_MISMATCH']
+    )
+  ],
+  'F-15': [
+    expectedFacts(
+      'obs-f15',
+      'steam-client',
+      ['official-workshop', 'manual-install'],
+      ['pak'],
+      'ambiguous',
+      { ...baseAuthority, ownershipEvidence: 'conflicting' },
+      'supported',
+      'valid-looking',
+      'available',
+      'subscribed',
+      'stable',
+      'parsed',
+      ['package-associated-opaque-artifact'],
+      ['CONTRADICTORY_EVIDENCE', 'PACKAGE_IDENTITY_COLLISION']
+    )
+  ],
+  'F-16': [
+    expectedFacts(
+      'obs-f16',
+      'windows-dedicated-server',
+      ['unknown'],
+      ['unknown'],
+      'observation-only',
+      baseAuthority,
+      'unknown',
+      'not-observed',
+      'unknown',
+      'not-observed',
+      'unknown',
+      'not-observed',
+      ['ownership-unknown-artifact'],
+      ['UNSUPPORTED_ARTIFACT', 'OWNERSHIP_UNKNOWN']
+    )
+  ]
+}
+
+const rawStage2bFixtures: readonly Omit<SyntheticFixture, 'expectedPackageFacts'>[] = [
   f01,
   f02,
   f03,
@@ -753,3 +1155,9 @@ export const stage2bFixtures: readonly SyntheticFixture[] = [
   f15,
   f16
 ]
+
+export const stage2bFixtures: readonly SyntheticFixture[] = rawStage2bFixtures.map((item) => {
+  const facts = expectedPackageFactsByFixture[item.fixtureId]
+  if (facts === undefined) throw new Error(`Missing expected package facts for ${item.fixtureId}`)
+  return { ...item, expectedPackageFacts: facts }
+})
