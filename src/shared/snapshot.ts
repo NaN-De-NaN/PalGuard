@@ -1,16 +1,21 @@
-import { MAX_ARRAY_ITEMS, MAX_EVIDENCE_IDS_PER_SUBJECT } from './contractConstants'
+import {
+  MAX_ARRAY_ITEMS,
+  MAX_DIAGNOSTICS,
+  MAX_EVIDENCE_IDS_PER_SUBJECT,
+  MAX_PACKAGES
+} from './contractConstants'
 import { validateArtifactGroups, ArtifactGroupObservation } from './artifacts'
 import { validateAuthoritySummary, AuthoritySummary } from './authority'
 import { validateDependencies, DependencyObservation } from './dependencies'
 import { validateEvidenceIds, EvidenceRegistryId, EvidenceReference } from './evidence'
 import { validatePackageIdentity, PackageIdentity } from './identity'
+import { validateInfoJsonParseResult, InfoJsonParseResult } from './metadata'
 import {
-  hasInstallRuleFieldContradiction,
-  hasNonCanonicalInstallRulesField,
-  validateInfoJsonParseResult,
-  InfoJsonParseResult
-} from './metadata'
-import { DiagnosticCode, DetectionDiagnostic } from './diagnostics'
+  DiagnosticCode,
+  DetectionDiagnostic,
+  isDiagnosticCode,
+  requiredDiagnosticCodesForSnapshot
+} from './diagnostics'
 import { validateInstallManifestSummary, InstallManifestObservation } from './installManifest'
 import { Digest, validateDigest } from './digest'
 import {
@@ -76,6 +81,83 @@ export interface SnapshotValidationContext {
   readonly diagnosticRegistry: readonly Pick<DetectionDiagnostic, 'id' | 'code'>[]
 }
 
+export const validateSnapshotValidationContext = (
+  value: unknown,
+  currentObservationId: string
+): ContractValidationResult<SnapshotValidationContext> => {
+  if (!isBoundedIdentifier(currentObservationId))
+    return invalid(
+      'SNAPSHOT_CURRENT_OBSERVATION_ID_INVALID',
+      [],
+      'Current snapshot observation ID is invalid'
+    )
+  if (
+    !isPlainRecord(value) ||
+    !hasExactKeys(value, ['packageObservationIds', 'diagnosticRegistry'])
+  )
+    return invalid(
+      'SNAPSHOT_VALIDATION_CONTEXT_SHAPE_INVALID',
+      [],
+      'Snapshot validation context has an unexpected field'
+    )
+  if (
+    !Array.isArray(value.packageObservationIds) ||
+    value.packageObservationIds.length > MAX_PACKAGES ||
+    value.packageObservationIds.some((id) => !isBoundedIdentifier(id))
+  )
+    return invalid(
+      'SNAPSHOT_PACKAGE_REGISTRY_INVALID',
+      ['packageObservationIds'],
+      'Package observation IDs are invalid or exceed their bound'
+    )
+  if (new Set(value.packageObservationIds).size !== value.packageObservationIds.length)
+    return invalid(
+      'SNAPSHOT_PACKAGE_ID_DUPLICATE',
+      ['packageObservationIds'],
+      'Package observation IDs must be unique'
+    )
+  if (!value.packageObservationIds.includes(currentObservationId))
+    return invalid(
+      'SNAPSHOT_CURRENT_OBSERVATION_MISSING',
+      ['packageObservationIds'],
+      'Current snapshot observation ID must be present in the package registry'
+    )
+  if (!Array.isArray(value.diagnosticRegistry) || value.diagnosticRegistry.length > MAX_DIAGNOSTICS)
+    return invalid(
+      'SNAPSHOT_DIAGNOSTIC_REGISTRY_INVALID',
+      ['diagnosticRegistry'],
+      'Diagnostic registry is invalid or exceeds its bound'
+    )
+  const diagnosticRegistry: Array<Pick<DetectionDiagnostic, 'id' | 'code'>> = []
+  const diagnosticIds = new Set<string>()
+  for (let index = 0; index < value.diagnosticRegistry.length; index += 1) {
+    const entry = value.diagnosticRegistry[index]
+    if (
+      !isPlainRecord(entry) ||
+      !hasExactKeys(entry, ['id', 'code']) ||
+      !isBoundedIdentifier(entry.id) ||
+      !isDiagnosticCode(entry.code)
+    )
+      return invalid(
+        'SNAPSHOT_DIAGNOSTIC_REGISTRY_ENTRY_INVALID',
+        ['diagnosticRegistry', index],
+        'Diagnostic registry entry must contain a bounded ID and known code'
+      )
+    if (diagnosticIds.has(entry.id))
+      return invalid(
+        'SNAPSHOT_DIAGNOSTIC_ID_DUPLICATE',
+        ['diagnosticRegistry', index, 'id'],
+        'Diagnostic registry IDs must be unique'
+      )
+    diagnosticIds.add(entry.id)
+    diagnosticRegistry.push({ id: entry.id, code: entry.code })
+  }
+  return valid({
+    packageObservationIds: [...value.packageObservationIds],
+    diagnosticRegistry
+  })
+}
+
 const validateIds = (
   value: unknown,
   path: readonly (string | number)[]
@@ -121,17 +203,6 @@ export const validateDetectedPackageSnapshot = (
   context: SnapshotValidationContext
 ): ContractValidationResult<DetectedPackageSnapshot> => {
   if (
-    !isPlainRecord(context) ||
-    !Array.isArray(context.packageObservationIds) ||
-    !Array.isArray(context.diagnosticRegistry)
-  )
-    return invalid(
-      'SNAPSHOT_VALIDATION_CONTEXT_REQUIRED',
-      [],
-      'Snapshot validation requires package and diagnostic registries'
-    )
-  const diagnosticRegistry = context.diagnosticRegistry
-  if (
     !isPlainRecord(value) ||
     !hasExactKeys(value, [
       'observationId',
@@ -162,6 +233,10 @@ export const validateDetectedPackageSnapshot = (
   }
   if (!isBoundedIdentifier(value.observationId))
     return invalid('SNAPSHOT_ID_INVALID', ['observationId'], 'Observation ID is invalid')
+  const validatedContext = validateSnapshotValidationContext(context, value.observationId)
+  if (!validatedContext.ok) return validatedContext
+  const packageObservationIds = new Set(validatedContext.value.packageObservationIds)
+  const diagnosticRegistry = validatedContext.value.diagnosticRegistry
   const identity = validatePackageIdentity(value.identity)
   const target = validateTargetKind(value.target)
   const provenance = validateProvenance(value.provenance)
@@ -224,27 +299,34 @@ export const validateDetectedPackageSnapshot = (
         )
     }
   }
-  if (
-    infoJson.value.kind === 'parsed' &&
-    hasNonCanonicalInstallRulesField(infoJson.value.projection) &&
-    (!requireDiagnosticCode('NON_CANONICAL_INSTALL_RULE_FIELD') ||
-      !requireDiagnosticCode('INSTALL_RULE_SCHEMA_UNKNOWN'))
-  )
-    return invalid(
-      'INFO_JSON_DIAGNOSTIC_INVALID',
-      ['diagnosticIds'],
-      'Non-canonical InstallRules requires its diagnostic'
-    )
-  if (
-    infoJson.value.kind === 'parsed' &&
-    hasInstallRuleFieldContradiction(infoJson.value.projection) &&
-    !requireDiagnosticCode('CONTRADICTORY_EVIDENCE')
-  )
-    return invalid(
-      'INFO_JSON_DIAGNOSTIC_INVALID',
-      ['diagnosticIds'],
-      'Contradictory InstallRule fields require a diagnostic'
-    )
+  const snapshot: DetectedPackageSnapshot = {
+    observationId: value.observationId,
+    identity: identity.value,
+    target: target.value,
+    provenance: provenance.value,
+    technology: technology.value,
+    packageContentSnapshotDigest: digest.value,
+    infoJson: infoJson.value,
+    installManifest: manifest.value,
+    authority: authority.value,
+    support: support.value,
+    validation: validation.value,
+    availability: availability.value,
+    lifecycle: lifecycle.value,
+    processRace: processRace.value,
+    artifacts: artifacts.value,
+    dependencies: dependencies.value,
+    evidenceIds: evidenceIds.value,
+    diagnosticIds: diagnosticIds.value
+  }
+  for (const code of requiredDiagnosticCodesForSnapshot(snapshot)) {
+    if (!requireDiagnosticCode(code))
+      return invalid(
+        'SNAPSHOT_REQUIRED_DIAGNOSTIC_INVALID',
+        ['diagnosticIds'],
+        `Snapshot fact requires diagnostic code ${code}`
+      )
+  }
   if (identity.value.kind === 'ambiguous') {
     for (const id of identity.value.diagnosticIds) {
       if (!packageDiagnosticIds.has(id))
@@ -278,8 +360,7 @@ export const validateDetectedPackageSnapshot = (
           'Dependency diagnostic ID must resolve to a top-level diagnostic'
         )
     }
-    const observationIds = new Set(context.packageObservationIds)
-    if (dependency.candidateObservationIds.some((id) => !observationIds.has(id)))
+    if (dependency.candidateObservationIds.some((id) => !packageObservationIds.has(id)))
       return invalid(
         'DEPENDENCY_CANDIDATE_REFERENCE_INVALID',
         ['dependencies', index, 'candidateObservationIds'],
@@ -362,26 +443,7 @@ export const validateDetectedPackageSnapshot = (
       ['identity', 'candidates'],
       'Identity candidates exceed the bound'
     )
-  return valid({
-    observationId: value.observationId,
-    identity: identity.value,
-    target: target.value,
-    provenance: provenance.value,
-    technology: technology.value,
-    packageContentSnapshotDigest: digest.value,
-    infoJson: infoJson.value,
-    installManifest: manifest.value,
-    authority: authority.value,
-    support: support.value,
-    validation: validation.value,
-    availability: availability.value,
-    lifecycle: lifecycle.value,
-    processRace: processRace.value,
-    artifacts: artifacts.value,
-    dependencies: dependencies.value,
-    evidenceIds: evidenceIds.value,
-    diagnosticIds: diagnosticIds.value
-  })
+  return valid(snapshot)
 }
 
 export const validateDetectionContextSummary = (

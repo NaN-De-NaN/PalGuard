@@ -14,7 +14,7 @@ import { validateEvidenceIds, validateEvidenceRegistry, EvidenceReference } from
 import { validatePackageIdentity } from './identity'
 import { validateInstallManifestSummary } from './installManifest'
 import { validateInstallRulePresence, validateUnknownFieldSummary } from './metadata'
-import { validateDiagnostic } from './diagnostics'
+import { requiredDiagnosticCodesForDto, validateDiagnostic } from './diagnostics'
 import { DetectedPackageDto, DetectionDiagnosticDto, DetectionResponseDto } from './dto'
 import {
   validateAvailabilityState,
@@ -547,6 +547,7 @@ export const validateDetectionResponseDto = (
   const packages: DetectedPackageDto[] = []
   const observationIds = new Set<string>()
   const diagnosticIdSet = new Set(diagnosticIds)
+  const diagnosticById = new Map(diagnostics.map((diagnostic) => [diagnostic.id, diagnostic]))
   for (let index = 0; index < value.result.packages.length; index += 1) {
     const packageDto = validateDetectedPackageDto(value.result.packages[index], registry.value)
     if (!packageDto.ok)
@@ -562,6 +563,18 @@ export const validateDetectionResponseDto = (
           'DIAGNOSTIC_REFERENCE_INVALID',
           ['result', 'packages', index, 'diagnosticIds'],
           'Package diagnostic ID is dangling'
+        )
+    }
+    for (const code of requiredDiagnosticCodesForDto(packageDto.value)) {
+      const resolved = packageDto.value.diagnosticIds.some((diagnosticId) => {
+        const diagnostic = diagnosticById.get(diagnosticId)
+        return diagnostic?.code === code && diagnostic.subjectRef === packageDto.value.observationId
+      })
+      if (!resolved)
+        return invalid(
+          'DTO_REQUIRED_DIAGNOSTIC_INVALID',
+          ['result', 'packages', index, 'diagnosticIds'],
+          `Package fact requires diagnostic code ${code} with its observation as subject`
         )
     }
     if (observationIds.has(packageDto.value.observationId))

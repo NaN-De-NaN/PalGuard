@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mapDetectedPackageToDto } from '../../src/shared/mappers'
+import { mapDetectedPackageToDto, mapDetectionResultToDto } from '../../src/shared/mappers'
 import { validateDetectionResponseDto } from '../../src/shared/dtoValidators'
 import { syntheticEvidenceRegistry, stage2bFixtures } from '../fixtures/synthetic/stage2bFixtures'
 import { SnapshotValidationContext } from '../../src/shared/snapshot'
@@ -80,4 +80,22 @@ test('mapper rejects invalid snapshots instead of manufacturing success', () => 
     diagnostics: []
   })
   assert.equal(response.ok, true)
+})
+
+test('mapper rejects F-07 and F-11 when their required diagnostics are removed', () => {
+  for (const fixtureId of ['F-07', 'F-11'] as const) {
+    const fixture = stage2bFixtures.find((item) => item.fixtureId === fixtureId)
+    assert.notEqual(fixture, undefined, fixtureId)
+    if (fixture === undefined) continue
+    const mapped = mapDetectionResultToDto(
+      {
+        kind: fixture.expectedDtoOutcome,
+        packages: fixture.input.packages,
+        diagnostics: [],
+        evidenceRegistry: fixture.evidenceRegistry
+      },
+      '2026-07-23T00:00:00.000Z'
+    )
+    assert.equal(mapped.ok, false, fixtureId)
+  }
 })

@@ -7,9 +7,24 @@ import {
 } from '../../src/shared/dtoValidators'
 import { mapDetectionResultToDto } from '../../src/shared/mappers'
 import { validateDetectedPackageSnapshot } from '../../src/shared/snapshot'
-import { DetectedPackageDto } from '../../src/shared/dto'
+import { DetectedPackageDto, DetectionResponseDto } from '../../src/shared/dto'
 import { stage2bFixtures } from '../fixtures/synthetic/stage2bFixtures'
 import { utf8ByteLength } from '../../src/shared/validation'
+
+const responseFor = (fixture: (typeof stage2bFixtures)[number]): DetectionResponseDto => {
+  const mapped = mapDetectionResultToDto(
+    {
+      kind: fixture.expectedDtoOutcome,
+      packages: fixture.input.packages,
+      diagnostics: fixture.diagnostics,
+      evidenceRegistry: fixture.evidenceRegistry
+    },
+    '2026-07-23T00:00:00.000Z'
+  )
+  assert.equal(mapped.ok, true, fixture.fixtureId)
+  if (!mapped.ok) throw new Error(`Fixture ${fixture.fixtureId} did not map`)
+  return mapped.value
+}
 
 test('DTO envelope rejects outcome mismatch, fatal packages, unsupported version, and extra fields', () => {
   const base = {
@@ -150,6 +165,106 @@ test('failed Info.json diagnostics require the matching top-level code', () => {
   )
   assert.equal(wrongCode.ok, false)
   assert.equal(validateDetectedPackageSnapshot(source, fixture.evidenceRegistry, context).ok, true)
+})
+
+test('DTO required diagnostics resolve by package ID, code, and subject', () => {
+  const f04 = stage2bFixtures.find((fixture) => fixture.fixtureId === 'F-04')
+  const f06 = stage2bFixtures.find((fixture) => fixture.fixtureId === 'F-06')
+  const f07 = stage2bFixtures.find((fixture) => fixture.fixtureId === 'F-07')
+  const f11 = stage2bFixtures.find((fixture) => fixture.fixtureId === 'F-11')
+  assert.notEqual(f04, undefined)
+  assert.notEqual(f06, undefined)
+  assert.notEqual(f07, undefined)
+  assert.notEqual(f11, undefined)
+  if (f04 === undefined || f06 === undefined || f07 === undefined || f11 === undefined) return
+
+  const malformedResponse = responseFor(f04)
+  if (malformedResponse.result.kind !== 'partial') return
+  const malformedPackage = malformedResponse.result.packages[0]
+  assert.notEqual(malformedPackage, undefined)
+  if (malformedPackage === undefined) return
+  assert.equal(
+    validateDetectionResponseDto({
+      ...malformedResponse,
+      result: {
+        kind: 'partial',
+        packages: [
+          {
+            ...malformedPackage,
+            diagnosticIds: ['diag-f04-duplicate']
+          },
+          malformedResponse.result.packages[1]
+        ]
+      }
+    }).ok,
+    false,
+    'malformed Info.json cannot be satisfied by a different diagnostic code'
+  )
+  assert.equal(
+    validateDetectionResponseDto({
+      ...malformedResponse,
+      diagnostics: malformedResponse.diagnostics.map((diagnostic) =>
+        diagnostic.id === 'diag-f04-malformed'
+          ? { ...diagnostic, subjectRef: 'obs-f04-duplicate' }
+          : diagnostic
+      )
+    }).ok,
+    false,
+    'required diagnostics must point to the package observation'
+  )
+  assert.equal(
+    validateDetectionResponseDto({
+      ...malformedResponse,
+      result: {
+        kind: 'partial',
+        packages: [{ ...malformedPackage, diagnosticIds: [] }, malformedResponse.result.packages[1]]
+      }
+    }).ok,
+    false,
+    'malformed Info.json requires a diagnostic'
+  )
+
+  const installRulesResponse = responseFor(f06)
+  if (installRulesResponse.result.kind !== 'partial') return
+  assert.equal(
+    validateDetectionResponseDto({
+      ...installRulesResponse,
+      result: {
+        kind: 'partial',
+        packages: [{ ...installRulesResponse.result.packages[0], diagnosticIds: [] }]
+      }
+    }).ok,
+    false,
+    'non-canonical InstallRules requires diagnostics'
+  )
+
+  const unknownRuleResponse = responseFor(f07)
+  if (unknownRuleResponse.result.kind !== 'partial') return
+  assert.equal(
+    validateDetectionResponseDto({
+      ...unknownRuleResponse,
+      result: {
+        kind: 'partial',
+        packages: [{ ...unknownRuleResponse.result.packages[0], diagnosticIds: [] }]
+      }
+    }).ok,
+    false,
+    'unknown InstallRule type requires diagnostics'
+  )
+
+  const manifestResponse = responseFor(f11)
+  if (manifestResponse.result.kind !== 'partial') return
+  assert.equal(
+    validateDetectionResponseDto({
+      ...manifestResponse,
+      result: {
+        kind: 'partial',
+        packages: [{ ...manifestResponse.result.packages[0], diagnosticIds: [] }]
+      }
+    }).ok,
+    false,
+    'observed manifest requires diagnostics'
+  )
 })
 
 test('malformed DTO summaries cannot retain present metadata', () => {

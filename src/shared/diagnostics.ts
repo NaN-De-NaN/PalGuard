@@ -1,5 +1,9 @@
 import { MAX_EVIDENCE_IDS_PER_SUBJECT, MAX_TECHNICAL_DETAIL_LENGTH } from './contractConstants'
 import { EvidenceRegistryId, validateEvidenceIds } from './evidence'
+import { installRuleHasUnsupportedEntry } from './installRule'
+import { hasInstallRuleFieldContradiction, hasNonCanonicalInstallRulesField } from './metadata'
+import type { DetectedPackageDto } from './dto'
+import type { DetectedPackageSnapshot } from './snapshot'
 import {
   ContractValidationResult,
   hasExactKeys,
@@ -205,6 +209,80 @@ export const DIAGNOSTIC_DEFINITIONS: Readonly<Record<DiagnosticCode, DiagnosticD
 }
 
 export const diagnosticCodes = Object.keys(DIAGNOSTIC_DEFINITIONS) as DiagnosticCode[]
+
+export const isDiagnosticCode = (value: unknown): value is DiagnosticCode =>
+  typeof value === 'string' && diagnosticCodes.includes(value as DiagnosticCode)
+
+const appendRequiredCode = (codes: DiagnosticCode[], code: DiagnosticCode): void => {
+  if (!codes.includes(code)) codes.push(code)
+}
+
+export const requiredDiagnosticCodesForSnapshot = (
+  snapshot: Pick<DetectedPackageSnapshot, 'infoJson' | 'installManifest'>
+): readonly DiagnosticCode[] => {
+  const codes: DiagnosticCode[] = []
+  if (snapshot.infoJson.kind === 'malformed') appendRequiredCode(codes, 'MALFORMED_INFO_JSON')
+  if (snapshot.infoJson.kind === 'duplicate-key') appendRequiredCode(codes, 'DUPLICATE_JSON_KEY')
+  if (snapshot.infoJson.kind === 'oversized') appendRequiredCode(codes, 'INFO_JSON_OVERSIZED')
+  if (snapshot.infoJson.kind === 'parsed') {
+    if (hasNonCanonicalInstallRulesField(snapshot.infoJson.projection)) {
+      appendRequiredCode(codes, 'NON_CANONICAL_INSTALL_RULE_FIELD')
+      appendRequiredCode(codes, 'INSTALL_RULE_SCHEMA_UNKNOWN')
+    }
+    if (hasInstallRuleFieldContradiction(snapshot.infoJson.projection)) {
+      appendRequiredCode(codes, 'CONTRADICTORY_EVIDENCE')
+    }
+    if (
+      snapshot.infoJson.projection.installRule.kind === 'present' &&
+      installRuleHasUnsupportedEntry(snapshot.infoJson.projection.installRule.value)
+    ) {
+      appendRequiredCode(codes, 'INSTALL_RULE_UNSUPPORTED')
+      appendRequiredCode(codes, 'INSTALL_RULE_SCHEMA_UNKNOWN')
+    }
+  }
+  if (snapshot.installManifest.kind === 'observed-artifact') {
+    appendRequiredCode(codes, 'INSTALL_MANIFEST_SCHEMA_UNKNOWN')
+    appendRequiredCode(codes, 'INSTALL_MANIFEST_AUTHORITY_UNKNOWN')
+  }
+  return codes
+}
+
+export const requiredDiagnosticCodesForDto = (
+  packageDto: Pick<
+    DetectedPackageDto,
+    'infoJsonSummary' | 'installRuleSummary' | 'installManifestSummary'
+  >
+): readonly DiagnosticCode[] => {
+  const codes: DiagnosticCode[] = []
+  const infoJson = packageDto.infoJsonSummary
+  if (infoJson.kind === 'observed') {
+    if (infoJson.parseKind === 'malformed') appendRequiredCode(codes, 'MALFORMED_INFO_JSON')
+    if (infoJson.parseKind === 'duplicate-key') appendRequiredCode(codes, 'DUPLICATE_JSON_KEY')
+    if (infoJson.parseKind === 'oversized') appendRequiredCode(codes, 'INFO_JSON_OVERSIZED')
+    if (
+      infoJson.parseKind === 'parsed' &&
+      infoJson.unknownFields.kind === 'observed' &&
+      infoJson.unknownFields.fieldNames.includes('InstallRules')
+    ) {
+      appendRequiredCode(codes, 'NON_CANONICAL_INSTALL_RULE_FIELD')
+      appendRequiredCode(codes, 'INSTALL_RULE_SCHEMA_UNKNOWN')
+      if (packageDto.installRuleSummary.kind === 'present')
+        appendRequiredCode(codes, 'CONTRADICTORY_EVIDENCE')
+    }
+  }
+  if (
+    packageDto.installRuleSummary.kind === 'present' &&
+    installRuleHasUnsupportedEntry(packageDto.installRuleSummary.value)
+  ) {
+    appendRequiredCode(codes, 'INSTALL_RULE_UNSUPPORTED')
+    appendRequiredCode(codes, 'INSTALL_RULE_SCHEMA_UNKNOWN')
+  }
+  if (packageDto.installManifestSummary.kind === 'observed-artifact') {
+    appendRequiredCode(codes, 'INSTALL_MANIFEST_SCHEMA_UNKNOWN')
+    appendRequiredCode(codes, 'INSTALL_MANIFEST_AUTHORITY_UNKNOWN')
+  }
+  return codes
+}
 
 export const validateDiagnostic = (
   value: unknown,

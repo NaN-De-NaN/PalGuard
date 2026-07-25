@@ -2,13 +2,71 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { validateEvidenceRegistry } from '../../src/shared/evidence'
 import { validateDetectionResponseDto } from '../../src/shared/dtoValidators'
-import { validateDetectedPackageSnapshot } from '../../src/shared/snapshot'
+import {
+  validateDetectedPackageSnapshot,
+  validateSnapshotValidationContext
+} from '../../src/shared/snapshot'
 import { SnapshotValidationContext } from '../../src/shared/snapshot'
 import { stage2bFixtures } from '../fixtures/synthetic/stage2bFixtures'
 
 const contextFor = (fixture: (typeof stage2bFixtures)[number]): SnapshotValidationContext => ({
   packageObservationIds: fixture.input.packages.map((item) => item.observationId),
   diagnosticRegistry: fixture.diagnostics.map((item) => ({ id: item.id, code: item.code }))
+})
+
+test('SnapshotValidationContext rejects duplicate, unknown, overwritten, and unbounded entries', () => {
+  const base = {
+    packageObservationIds: ['obs-context'],
+    diagnosticRegistry: [{ id: 'diag-context', code: 'MALFORMED_INFO_JSON' }]
+  }
+  assert.equal(
+    validateSnapshotValidationContext(
+      {
+        ...base,
+        diagnosticRegistry: [
+          { id: 'diag-context', code: 'MALFORMED_INFO_JSON' },
+          { id: 'diag-context', code: 'DUPLICATE_JSON_KEY' }
+        ]
+      },
+      'obs-context'
+    ).ok,
+    false,
+    'duplicate diagnostic IDs cannot be overwritten by array order'
+  )
+  assert.equal(
+    validateSnapshotValidationContext(
+      { ...base, diagnosticRegistry: [{ id: 'diag-context', code: 'UNKNOWN_CODE' }] },
+      'obs-context'
+    ).ok,
+    false,
+    'unknown diagnostic codes are rejected'
+  )
+  assert.equal(
+    validateSnapshotValidationContext(
+      { ...base, packageObservationIds: ['obs-context', 'obs-context'] },
+      'obs-context'
+    ).ok,
+    false,
+    'duplicate package observation IDs are rejected'
+  )
+  assert.equal(
+    validateSnapshotValidationContext(
+      { ...base, diagnosticRegistry: [{ id: 'a'.repeat(129), code: 'MALFORMED_INFO_JSON' }] },
+      'obs-context'
+    ).ok,
+    false,
+    'diagnostic IDs are bounded'
+  )
+  assert.equal(
+    validateSnapshotValidationContext(base, 'missing-observation').ok,
+    false,
+    'current observation must be present in the context'
+  )
+  assert.equal(
+    validateSnapshotValidationContext({ ...base, extra: true }, 'obs-context').ok,
+    false,
+    'context extra fields are rejected'
+  )
 })
 
 test('F-01 through F-16 are present in order', () => {
