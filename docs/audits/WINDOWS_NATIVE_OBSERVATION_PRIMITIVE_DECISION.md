@@ -43,15 +43,31 @@ is revalidated: Node's documented standard-library surface does not expose the
 required reparse-tag classification, explicit Win32 share/open policy,
 handle-relative no-follow traversal, or `FILE_ID_INFO` identity contract.
 
-The required primitive is concrete. A defensible design would:
+The required primitive set is bounded but not yet selected. A defensible design
+would:
 
-1. open a directory or object without following the final reparse point;
-2. inspect attributes and reparse tag on the opened handle;
-3. open one child component relative to an already validated directory handle;
-4. retain and compare volume plus 128-bit file identity;
-5. read only through validated handles under fixed bounds; and
-6. fail closed on unsupported filesystems, identity gaps, races, or native
-   unavailability.
+1. lexically classify a restricted drive-absolute candidate into one drive
+   identifier and bounded single components;
+2. classify the drive/DOS-device/volume mapping and establish a trusted local
+   drive/volume root handle through a separately proved security step;
+3. inspect root volume, filesystem, type, tag, and identity;
+4. open every candidate component relative to its validated parent handle with
+   no-follow semantics, rejecting every reparse component;
+5. enumerate directories from retained directory handles and treat entries only
+   as names/observations to be reopened and validated relative to the parent;
+6. retain and compare volume plus 128-bit file identity;
+7. classify filesystem and per-directory case sensitivity;
+8. read only through validated handles under fixed bounds; and
+9. fail closed on unsupported/unknown mapping, filesystem, identity, race, or
+   native conditions.
+
+An absolute final `CreateFileW` open with
+`FILE_FLAG_OPEN_REPARSE_POINT` does not validate intermediate ancestors and
+cannot replace component-wise bootstrap. The drive/volume root establishment
+primitive, handle-bound directory enumeration primitive, and complete support
+classification primitive remain evidence-closure decisions. Until synthetic
+validation proves the composed bootstrap, its end-to-end guarantee is
+`INFERRED` or `UNKNOWN`, never implementation-ready.
 
 That requirement does not by itself prove that a route is ready for adoption.
 No candidate currently satisfies every New System Gate criterion with
@@ -174,14 +190,19 @@ boundary.
 
 | Capability | Requirement | Failure policy | Classification |
 | --- | --- | --- | --- |
-| root open | existing directory, no create/truncate/write | reject | `PROPOSED` |
+| lexical root classification | restricted drive-absolute form; split drive identifier and bounded single components without traversing | reject UNC, device, relative, empty/dot, alternate-stream, or otherwise unsupported forms | `PROPOSED` |
+| drive/volume root bootstrap | classify drive, DOS-device mapping, network/subst/mount state, then establish a trusted local drive/volume root handle without trusting the candidate path | reject if the mapping or root-establishment primitive is unavailable or ambiguous | `INFERRED`, `UNKNOWN` |
+| root inspection | inspect opened root volume, filesystem, type, tag, and identity before descent | reject reparse, unsupported, or incomplete evidence | `PROPOSED` |
 | no-follow inspection | open final component as reparse object | reject if unavailable | `OFFICIAL_DOCUMENTED`, `PROPOSED` |
 | reparse classification | attributes plus tag from open handle | reject every reparse root/child initially | `OFFICIAL_DOCUMENTED`, `PROPOSED` |
 | relative child open | one component relative to validated parent handle | reject if unavailable | `OFFICIAL_DOCUMENTED`, `INFERRED` |
+| handle-bound directory enumeration | enumerate from a retained directory handle; use each entry only as a bounded single-component name/observation | reject unavailable/unbounded enumeration; reopen and validate every child | `OFFICIAL_DOCUMENTED`, `PROPOSED` |
 | directory/file kind | inspect open handle | reject mismatch | `PROPOSED` |
 | identity | volume serial plus `FILE_ID_128` | reject absent/partial identity | `OFFICIAL_DOCUMENTED`, `PROPOSED` |
 | final path | evidence from open handle | diagnostic only; never sole authority | `OFFICIAL_DOCUMENTED`, `PROPOSED` |
-| filesystem capability | filesystem name/flags from handle | accept only approved local NTFS scope | `OFFICIAL_DOCUMENTED`, `PROPOSED` |
+| drive/DOS-device/volume classification | combine path-based drive/mount observations with handle-derived volume evidence | reject network, `subst`, mount ambiguity, mismatch, or unavailable classification | `OFFICIAL_DOCUMENTED`, `PROPOSED`, `UNKNOWN` |
+| filesystem capability | filesystem name/flags from handle | no filesystem is accepted until evidence closure; reject unsupported/unknown | `OFFICIAL_DOCUMENTED`, `REQUIRES_EVIDENCE_CLOSURE` |
+| case sensitivity | query the retained directory handle with `FileCaseSensitiveInfo` | reject enabled, unavailable, unsupported, or unknown | `OFFICIAL_DOCUMENTED`, `REQUIRES_EVIDENCE_CLOSURE` |
 | bounded read | read from validated handle with byte cap | stop on size/type/identity change | `PROPOSED` |
 | cleanup | deterministic close, cancellation, shutdown cleanup | disable observation on failure | `PROPOSED` |
 
@@ -189,27 +210,63 @@ boundary.
 
 | Primitive | Documented role | Stage treatment |
 | --- | --- | --- |
-| `CreateFileW` | opens file/directory; exposes access, share, disposition, and flags | candidate initial root open |
+| `CreateFileW` | opens file/directory; exposes access, share, disposition, and flags | may participate in a separately proved drive/volume-root bootstrap; an absolute candidate-path open is not trusted-root establishment |
 | `FILE_FLAG_BACKUP_SEMANTICS` | permits opening a directory handle; may interact with backup privileges | directory-open mechanism, not safety proof |
-| `FILE_FLAG_OPEN_REPARSE_POINT` | opens final reparse point rather than normal target processing | required on root/final component |
+| `FILE_FLAG_OPEN_REPARSE_POINT` | opens the final reparse point rather than normal target processing | no-follow evidence for that final open only; does not validate intermediate ancestors |
 | `NtCreateFile` | opens file/directory and accepts a `RootDirectory` handle | required candidate for relative child open |
 | `OBJECT_ATTRIBUTES.RootDirectory` | scopes relative `ObjectName` to an existing directory handle | required for component-wise traversal |
 | `FILE_OPEN_REPARSE_POINT` | bypasses normal reparse processing for the opened object | required for relative component inspection |
 | `FILE_OPEN_FOR_BACKUP_INTENT` | changes backup-intent access checking | not required by default; never a no-follow guarantee |
 | `GetFileInformationByHandleEx` | retrieves information classes for an open handle | required metadata primitive |
+| `FileIdBothDirectoryInfo` / `FileIdBothDirectoryRestartInfo` | enumerates entries from a directory handle and supports continuation/restart | handle-bound enumeration candidate; returned 64-bit ID is observation only |
+| `FileIdExtdDirectoryInfo` / `FileIdExtdDirectoryRestartInfo` | enumerates entries from a directory handle with reparse tag and `FILE_ID_128` fields | handle-bound enumeration candidate; entry metadata/ID is not final authority |
+| `NtQueryDirectoryFile` | enumerates a directory represented by a handle with explicit buffer, entry, filter, and restart controls | lower-level candidate; filesystem-specific statuses and user-mode binding/support require evidence |
 | `FILE_ATTRIBUTE_TAG_INFO` | attributes plus reparse tag | required classification evidence |
 | `FILE_ID_INFO` | volume serial plus 128-bit file identifier | required point-in-time identity |
 | `BY_HANDLE_FILE_INFORMATION` | legacy attributes, link count, volume and 64-bit index | compatibility/diagnostic only; not ReFS identity authority |
 | `GetFinalPathNameByHandleW` | final/opened path form from a handle | evidence and redacted diagnostics only |
-| `GetVolumeInformationByHandleW` | filesystem name and capability flags for a handle | support-policy evidence; SMB unsupported |
+| `GetDriveTypeW` | path-based drive classification including fixed, removable, and remote | preliminary classification only; race/namespace-sensitive and insufficient to detect `subst` alone |
+| `QueryDosDeviceW` | path-based query of the DOS-device mapping for a drive identifier | required candidate for mapped DOS-device/`subst` evidence; namespace/context and mapping races remain |
+| `GetVolumePathNameW` | path-based lookup of the volume mount point for a path | mount observation only; may resolve through namespace components and is not root authority |
+| `GetVolumeNameForVolumeMountPointW` | path-based conversion of a drive/mounted-folder root to a volume GUID path | volume-mapping evidence only; unsupported cases and mapping races fail closed |
+| `GetVolumeInformationByHandleW` | handle-based filesystem name, serial, component length, and capability flags | root-handle support evidence; SMB volume management unsupported |
+| `GetFileInformationByHandleEx(FileCaseSensitiveInfo)` | queries case-sensitive-directory state from a retained directory handle | required case-sensitivity candidate; unsupported/unavailable result fails closed |
 
 Microsoft documents directory opening, share modes, and reparse behavior in
 [`CreateFileW`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew).
 Microsoft documents `RootDirectory`, relative `ObjectName`, and
 `FILE_OPEN_REPARSE_POINT` in
 [`NtCreateFile`](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntcreatefile).
+The handle information classes and their continuation/restart behavior are
+documented in
+[`FILE_INFO_BY_HANDLE_CLASS`](https://learn.microsoft.com/en-us/windows/win32/api/minwinbase/ne-minwinbase-file_info_by_handle_class),
+with entry layouts in
+[`FILE_ID_BOTH_DIR_INFO`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_both_dir_info)
+and
+[`FILE_ID_EXTD_DIR_INFO`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_extd_dir_info).
+The lower-level handle, buffer, restart, filesystem-specific status, and
+concurrent-change semantics are documented for
+[`NtQueryDirectoryFile`](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-ntquerydirectoryfile);
+its exact user-mode integration remains unselected.
 These API descriptions are `OFFICIAL_DOCUMENTED`; their selection as the
 PalGuard policy is `PROPOSED`.
+
+The directory-enumeration choice remains `PROPOSED`. Both
+`GetFileInformationByHandleEx` information-class families and
+`NtQueryDirectoryFile` start from a directory handle, but they differ in
+metadata shape, restart behavior, supported Windows/filesystem surface, status
+mapping, and binding complexity. Regardless of selection, enumeration entries
+are names and observations, not capabilities: the entry name must be validated
+as one bounded component, opened with `NtCreateFile` relative to the retained
+parent using `FILE_OPEN_REPARSE_POINT`, and the resulting child handle must be
+checked for type, tag, and identity. Enumeration IDs never replace
+`FILE_ID_INFO` from the actually opened child handle.
+
+Enumeration must bound buffer size, decoded entry count, total entries,
+restart attempts, cancellation latency, and error/status mapping. Directory
+changes concurrent with enumeration can make the view incomplete; replacement
+or rename between enumeration and child open is an unstable observation, not a
+safe match or a complete scan.
 
 `NtCreateFile` is not rejected merely because it is lower level. It is an
 officially documented user-mode Native API in `winternl.h`
@@ -227,40 +284,65 @@ and test supported Windows versions and map native failures deliberately
 ### Candidate sequence
 
 ```text
-lexically reject unsupported root forms
-  -> CreateFileW(root, OPEN_EXISTING,
-       FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-  -> inspect root attributes/tag/type/volume/identity
-  -> reject root if reparse or unsupported
-  -> enumerate through the validated root handle
+lexically classify restricted drive-absolute candidate
+  -> split into drive identifier and bounded single components
+  -> classify drive/DOS-device/volume mapping
+  -> establish a trusted local drive/volume root handle
+  -> inspect root volume/filesystem/type/tag/identity
+  -> reject root if reparse, unsupported, unknown, or mapping-mismatched
+  -> NtCreateFile(each single component,
+       RootDirectory = validated parent handle,
+       FILE_OPEN_REPARSE_POINT)
+  -> inspect every opened component's attributes/tag/type/identity
+  -> reject every reparse component
+  -> enumerate only through a retained validated directory handle
+  -> treat each entry as a bounded single-component name/observation
   -> NtCreateFile(single child name,
        RootDirectory = validated parent handle,
        FILE_OPEN_REPARSE_POINT)
-  -> inspect child handle before using it
+  -> inspect the actually opened child handle before using it
   -> retain/read that handle
   -> verify identity and close
+  -> promote only the final retained handle to NativeObservationSession
 ```
 
 `RootDirectory` makes the child name relative to the already opened directory.
 Opening exactly one component at a time and rejecting every reparse attribute
 before descending is the narrowest documented building block found.
 
-The end-to-end claim remains `INFERRED`, not a Microsoft guarantee that an
-arbitrary multi-call traversal is race-free. The design reduces the
-absolute-path re-resolution window and binds subsequent work to handles. It
-does not eliminate concurrent compatible opens, filesystem-filter behavior,
-identity reuse over long periods, or every namespace mutation.
+The exact security primitive for establishing the initial trusted local
+drive/volume root handle is a separate evidence-closure step. It must reconcile
+the drive root's DOS-device mapping, network status, `subst` possibility,
+volume mount/GUID identity, and the identity/filesystem observed from the
+opened root handle. `CreateFileW` on the complete absolute candidate path is
+not that proof.
+
+The composed bootstrap guarantee remains `INFERRED` where the documented
+pieces are clear and `UNKNOWN` end to end until synthetic validation. If a
+sufficient trusted drive/volume starting handle cannot be established, the
+candidate is rejected fail closed. An absolute final open with
+`FILE_FLAG_OPEN_REPARSE_POINT` validates only the final object reached by that
+open; it does not replace component-wise validation of the intermediate
+ancestor chain.
+
+The design reduces the absolute-path re-resolution window and binds subsequent
+work to handles. It does not eliminate concurrent compatible opens,
+filesystem-filter behavior, identity reuse over long periods, incomplete
+enumeration during concurrent tree changes, or every namespace mutation.
 
 Repeated absolute-path `CreateFileW` is rejected as the complete traversal
 strategy. It can inspect the final component, but every repeated path open
 re-resolves ancestors and cannot prove that the ancestor chain is the validated
-chain.
+chain. Absolute-path repeated traversal remains rejected after bootstrap.
 
 Directory enumeration and child open must be joined by name plus opened-handle
 metadata. An enumeration record is not a capability. If an entry is replaced
 between enumeration and open, the opened object must be inspected as the actual
 subject; mismatching identity/type/tag yields an unstable result. This joining
-and failure policy is `PROPOSED`.
+and failure policy is `PROPOSED`. Enumeration does not guarantee a complete
+snapshot while the tree changes; bounded restart may retry, but exhaustion,
+cancellation, overflow, malformed entry layout, or ambiguous status fails
+closed.
 
 ## 8. Reparse Point Classification Analysis
 
@@ -655,33 +737,61 @@ session/token separation is `PROPOSED`.
 
 ## 18. Windows and Filesystem Support Policy
 
-The first implementation acceptance scope, if a later gate approves one, must
-be intentionally narrow:
+No Windows/filesystem support scope is implementation-ready. If a later gate
+approves evidence closure, its acceptance scope must be intentionally narrow:
 
 | Environment | Policy | Classification |
 | --- | --- | --- |
 | supported Windows client version | not yet selected; must be in supported Microsoft/Electron line | `UNKNOWN` |
 | x64 | first candidate architecture | `PROPOSED` |
 | arm64 | separate artifact and validation | `REQUIRES_SYNTHETIC_VALIDATION` |
-| local fixed NTFS | only initial filesystem candidate | `REQUIRES_SYNTHETIC_VALIDATION` |
+| local fixed NTFS | only initial filesystem candidate, contingent on drive/DOS-device/volume and case-sensitivity classification | `REQUIRES_EVIDENCE_CLOSURE` |
 | ReFS | reject initially; identity semantics need dedicated proof | `REJECTED` |
 | FAT32 | reject initially | `REJECTED` |
 | exFAT | reject initially | `REJECTED` |
 | removable drive | reject initially | `REJECTED` |
 | UNC / SMB | reject initially | `REJECTED` |
-| mapped network drive | reject after drive-type/volume check | `REJECTED` |
-| `subst` drive | reject initially | `REJECTED` |
-| volume mount point | reject as reparse root/component | `REJECTED` |
+| mapped network drive | reject only after a proved classifier identifies it; otherwise fail closed | `REJECTED_BECAUSE_CLASSIFICATION_UNAVAILABLE` |
+| `subst` drive | reject only after DOS-device mapping is proved; otherwise fail closed | `REJECTED_BECAUSE_CLASSIFICATION_UNAVAILABLE` |
+| volume mount point | reject after component/root mapping classification; ambiguity fails closed | `REQUIRES_EVIDENCE_CLOSURE` |
 | cloud-synced/reparse folder | reject on reparse evidence; non-reparse provider behavior remains unsupported | `REJECTED` |
-| case-sensitive directory | reject until synthetic policy is proved | `REJECTED` |
+| case-sensitive directory | reject after handle-bound classification; unavailable/unknown classification fails closed | `REQUIRES_EVIDENCE_CLOSURE` |
 | unknown filesystem | reject | `REJECTED` |
 
 Microsoft's filesystem comparison documents material feature differences among
 NTFS, exFAT, and FAT32
 ([File System Functionality Comparison](https://learn.microsoft.com/en-us/windows/win32/fileio/filesystem-functionality-comparison)).
 `GetVolumeInformationByHandleW` is not supported for SMB volume management.
+The evaluated drive, DOS-device, mount, volume, and case information surfaces
+are documented in
+[`GetDriveTypeW`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getdrivetypew),
+[`QueryDosDeviceW`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-querydosdevicew),
+[`GetVolumePathNameW`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getvolumepathnamew),
+[`GetVolumeNameForVolumeMountPointW`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getvolumenameforvolumemountpointw),
+[`GetVolumeInformationByHandleW`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getvolumeinformationbyhandlew),
+and
+[`FILE_INFO_BY_HANDLE_CLASS`](https://learn.microsoft.com/en-us/windows/win32/api/minwinbase/ne-minwinbase-file_info_by_handle_class).
 
-The support table is a proposed fail-closed policy, not runtime evidence.
+Primitive evaluation:
+
+| Primitive | Binding and classification value | Race/namespace limits and fail-closed use |
+| --- | --- | --- |
+| `GetDriveTypeW` | path-based; can distinguish fixed/removable/remote root types and is a candidate local-fixed/network signal | does not bind the answer to the retained root handle and does not by itself distinguish a fixed-looking `subst` mapping; `DRIVE_UNKNOWN`, invalid root, disagreement, or later identity mismatch rejects |
+| `QueryDosDeviceW` | drive-identifier/path-namespace based; exposes the DOS-device junction target and is the candidate for identifying non-volume mappings such as `subst` | namespace is context-sensitive and can change between query and open; unexpected, multiple, changing, or unrecognized target forms reject |
+| `GetVolumePathNameW` | path-based; identifies the volume mount point associated with a path and can reveal mounted-folder/drive-root resolution | it resolves a supplied path through the namespace and is observation, not capability; failure, unexpected mount root, or mismatch with retained-handle evidence rejects |
+| `GetVolumeNameForVolumeMountPointW` | path-based; maps a drive or mounted-folder root to a volume GUID path and can correlate mount/volume identity | not supported for every filesystem/remote case and mapping can race; failure, missing GUID identity, or mismatch rejects |
+| `GetVolumeInformationByHandleW` | handle-based; reports filesystem name, serial, component limit, and filesystem flags for the retained root | does not alone prove drive-letter origin, local-fixed status, absence of `subst`, or absence of an ancestor mount; unsupported call, unapproved filesystem, or disagreement rejects |
+| `GetFileInformationByHandleEx(FileCaseSensitiveInfo)` | handle-based; candidate for per-directory case-sensitive state on every retained directory handle | filesystem/Windows support and composed policy are unproved; enabled, unavailable, unsupported, inconsistent, or unknown state rejects |
+
+No one path-based call is root authority. A future classifier must correlate
+the lexical drive identifier, `GetDriveTypeW`, `QueryDosDeviceW`,
+`GetVolumePathNameW`, `GetVolumeNameForVolumeMountPointW`, and
+handle-derived `GetVolumeInformationByHandleW`/identity observations. It must
+recheck material relationships at the bounded points defined by the eventual
+contract. Local fixed drive, mapped network drive, `subst`, mounted volume,
+filesystem, and case-sensitive-directory decisions remain
+`REQUIRES_EVIDENCE_CLOSURE`; when classification is unavailable or
+contradictory, the result is `REJECTED_BECAUSE_CLASSIFICATION_UNAVAILABLE`.
 
 ## 19. Synthetic Validation Requirements
 
@@ -692,10 +802,24 @@ configuration.
 Required cases:
 
 - ordinary local fixed NTFS directory;
+- restricted drive-absolute lexical split and rejection of UNC, device,
+  relative, alternate-stream, empty/dot, and over-limit components;
+- trusted drive/volume root-handle establishment, including mapping changes
+  between classification and open;
+- local fixed, removable, mapped network, `subst`, mounted-folder, volume-GUID,
+  filesystem-name/flag, and case-sensitive-directory classification;
 - symlink root, junction root, mount point, cloud placeholder where feasible,
   and unknown reparse tag;
+- reparse components at every ancestor depth, proving that an absolute final
+  no-follow open is not accepted as ancestor-chain validation;
 - child junction/reparse replacement;
 - root and child rename/replacement;
+- both `GetFileInformationByHandleEx` directory-information families and
+  `NtQueryDirectoryFile` candidates, including continuation/restart behavior;
+- enumeration buffer/entry/total/restart bounds, malformed offsets/names,
+  cancellation, error mapping, and concurrent-tree incompleteness;
+- enumeration-entry replacement before relative open, with the actually opened
+  child handle treated as authority;
 - volume and 128-bit file-ID comparison;
 - hard link and alternate data stream rejection/handling;
 - trailing dot/space, reserved device name, long path, case variant;
@@ -714,7 +838,9 @@ separate manual Windows lane. CI must record skipped capability-dependent cases
 as unsupported, never as pass.
 
 No synthetic fixture was created or executed in this Stage.
-The matrix is `PROPOSED`; runtime results are `UNKNOWN`.
+The matrix is `PROPOSED`; root-bootstrap, enumeration-selection, and support
+classification results are `UNKNOWN`. Until these cases pass, no drive,
+volume, filesystem, or case-sensitivity policy is implementation-ready.
 
 ## 20. Rollback and Removal Plan
 
@@ -751,6 +877,10 @@ removal behavior is `PROPOSED` and unexercised.
 | required by current boundary | pass | Stage 2-C and this audit |
 | Node standard API insufficient | pass | specific primitive gaps |
 | missing primitives concrete | pass | Sections 5–10 |
+| trusted drive/volume root bootstrap selected | fail | candidate sequence exists; starting-handle primitive and mapping proof are unselected |
+| handle-bound directory enumeration selected | fail | candidate APIs compared; exact API and bounded error/restart contract are unselected |
+| drive/DOS-device/volume classification selected | fail | required correlation exists only as a proposal |
+| case-sensitivity classification validated | fail | handle-bound candidate identified; support and policy untested |
 | Main-only isolation possible | conditional | proposed, not implemented |
 | fixed operation surface possible | conditional | proposed |
 | no arbitrary FFI/Win32 exposure | pass only for custom routes | generic routes rejected |
@@ -832,6 +962,14 @@ crash-isolation/protocol review before implementation.
   policy are unproved;
 - x64 is not artifact-verified and arm64 is not planned;
 - no route-specific crash/corruption/cancellation implementation exists;
+- no trusted drive/volume starting-handle establishment method is selected or
+  synthetically validated;
+- no exact handle-bound directory enumeration API, bounded restart/cancellation
+  contract, or concurrent-tree completeness behavior is selected;
+- no correlated drive/DOS-device/volume classifier has proved local fixed,
+  mapped network, `subst`, or mounted-volume outcomes;
+- no handle-bound case-sensitivity classification policy is synthetically
+  validated;
 - no synthetic reparse/identity/race evidence exists;
 - SMB, ReFS, FAT/exFAT, filters, cloud providers, case-sensitive directories,
   `subst`, mount points, and removable media remain unsupported/unverified;
@@ -846,11 +984,23 @@ Selected Route: `NONE`
 
 Required Win32 primitives, if the gate is revisited:
 
-- `CreateFileW`;
+- component-wise root bootstrap primitive, including a separately proved
+  trusted drive/volume root-handle establishment step;
+- `CreateFileW` only where that bootstrap design proves its use; never as a
+  complete absolute candidate-path validation;
 - `NtCreateFile` with `OBJECT_ATTRIBUTES.RootDirectory`;
 - `FILE_FLAG_OPEN_REPARSE_POINT` / `FILE_OPEN_REPARSE_POINT`;
 - directory-open semantics without mutation;
 - `GetFileInformationByHandleEx` with `FileAttributeTagInfo` and `FileIdInfo`;
+- handle-bound directory enumeration primitive selected from
+  `GetFileInformationByHandleEx` with `FileIdBothDirectoryInfo` /
+  `FileIdBothDirectoryRestartInfo`, `FileIdExtdDirectoryInfo` /
+  `FileIdExtdDirectoryRestartInfo`, or `NtQueryDirectoryFile`;
+- drive/DOS-device/volume classification primitive using the evidence-closure
+  candidates `GetDriveTypeW`, `QueryDosDeviceW`, `GetVolumePathNameW`,
+  `GetVolumeNameForVolumeMountPointW`, and retained-handle identity;
+- case-sensitivity classification primitive using
+  `GetFileInformationByHandleEx(FileCaseSensitiveInfo)`;
 - `GetFinalPathNameByHandleW` as evidence only;
 - `GetVolumeInformationByHandleW` for support-policy evidence; and
 - explicit access/share/disposition policy.
