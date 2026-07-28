@@ -13,9 +13,11 @@
 ## 1. Current Decision
 
 ```text
-Stage: Stage 2-CNE-A — Official Windows API Contract Closure
-Research Authorization: OFFICIAL_DOCUMENTATION_ONLY
-Stage Decision: GO_SYNTHETIC_LAB_SPECIFICATION
+Stage: Stage 2-CNE-B — Synthetic Windows Filesystem Lab Specification
+Stage Status: COMPLETED
+Planning Decision: GO_LAB_SPECIFICATION_ONLY
+Stage Decision: GO_ISOLATED_PRIMITIVE_PROTOTYPE_PLANNING
+Lab Execution Authorization: NOT GRANTED
 Native Route Decision: NONE
 Overall Decision: NO_GO_EVIDENCE_INSUFFICIENT
 Static Containment: ACTIVE
@@ -25,9 +27,9 @@ Implementation Authorization: NOT GRANTED
 Last confirmed Stage reference:
 
 ```text
-Branch: audit/stage2cne-a-official-windows-api-contract
-Stage Base: dabd7ef11c62a7fef8673d5a85a6b242da89308d
-Primary Document: docs/audits/OFFICIAL_WINDOWS_API_CONTRACT_CLOSURE.md
+Branch: audit/stage2cne-b-synthetic-windows-lab-spec
+Stage Base: c26dfb8cea2b1a5a07191f1c1be36afdc1ec931f
+Primary Document: docs/audits/SYNTHETIC_WINDOWS_FILESYSTEM_LAB_SPEC.md
 ```
 
 The branch and commit above are historical confirmation values, not a substitute
@@ -80,6 +82,10 @@ Not authorized:
 - Stage 2-CNE-A confirmed enough Microsoft official API contract to specify a
   synthetic Windows filesystem lab, while leaving every runtime-dependent
   Windows evidence item open or partial.
+- Stage 2-CNE-B specified an isolated synthetic Windows filesystem lab,
+  including privilege lanes, deterministic mutation checkpoints, cleanup,
+  leftover detection, evidence artifacts, and fail-closed future Gates. It did
+  not create fixtures or execute the lab.
 
 ### Current blocker
 
@@ -100,7 +106,7 @@ Blocking evidence areas include:
 - Synthetic Windows filesystem lab results
 - Final supported, unsupported, and unverified environment matrix
 
-## 4. Safety Record for Stage 2-CNE-A
+## 4. Safety Record for Stage 2-CNE-B
 
 ```text
 Save data touched: NO
@@ -118,17 +124,19 @@ Mutation added: NO
 
 ## 5. Next Gate
 
-There is no automatic implementation step after Stage 2-CNE-A.
+There is no automatic implementation or lab-execution step after Stage 2-CNE-B.
 
-The sole next Stage candidate is:
+The sole next Stage candidate is a planning Stage:
 
 ```text
-Stage 2-CNE-B — Synthetic Windows Filesystem Lab Specification
+Isolated Windows Primitive Feasibility Prototype Planning
 ```
 
-That candidate is a specification Stage only. It does not authorize fixture
-creation, native prototype work, real filesystem operations, route selection,
-or Palworld access. It requires separate approval.
+That candidate may plan only a minimal disposable prototype and executable lab
+manifests for the specified `WIN-*` evidence. It does not authorize prototype
+implementation, fixture creation, privileged setup, lab execution, native
+dependency addition, route selection, Electron integration, or Palworld access.
+Every later Stage requires separate approval.
 
 ## 6. Stop Condition
 
