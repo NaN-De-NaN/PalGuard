@@ -2,7 +2,7 @@
 
 - Repository: `NaN-De-NaN/PalGuard`
 - State type: Dynamic repository source of truth
-- Last evidence confirmation: 2026-07-26 (Asia/Tokyo)
+- Last evidence confirmation: 2026-07-28 (Asia/Tokyo)
 - Live Git verification required: Yes
 - Update trigger: Stage, Gate, authorization, or containment change
 
@@ -13,20 +13,21 @@
 ## 1. Current Decision
 
 ```text
-Stage: Stage 2-CNE — Native Evidence Closure Planning
-Planning Decision: GO_EVIDENCE_PLANNING_ONLY
+Stage: Stage 2-CNE-A — Official Windows API Contract Closure
+Research Authorization: OFFICIAL_DOCUMENTATION_ONLY
+Stage Decision: GO_SYNTHETIC_LAB_SPECIFICATION
 Native Route Decision: NONE
 Overall Decision: NO_GO_EVIDENCE_INSUFFICIENT
 Static Containment: ACTIVE
 Implementation Authorization: NOT GRANTED
 ```
 
-Last confirmed planning reference:
+Last confirmed Stage reference:
 
 ```text
-Branch: audit/stage2cne-native-evidence-closure-plan
-Planning Base: 3c753f2d508f81bd4bc3153f93d5f1ce35e662bc
-Primary Document: docs/audits/NATIVE_EVIDENCE_CLOSURE_PLAN.md
+Branch: audit/stage2cne-a-official-windows-api-contract
+Stage Base: dabd7ef11c62a7fef8673d5a85a6b242da89308d
+Primary Document: docs/audits/OFFICIAL_WINDOWS_API_CONTRACT_CLOSURE.md
 ```
 
 The branch and commit above are historical confirmation values, not a substitute
@@ -76,6 +77,9 @@ Not authorized:
 - Stage 2-CN did not select a native route because evidence remained
   insufficient.
 - Stage 2-CNE produced an evidence-closure plan only.
+- Stage 2-CNE-A confirmed enough Microsoft official API contract to specify a
+  synthetic Windows filesystem lab, while leaving every runtime-dependent
+  Windows evidence item open or partial.
 
 ### Current blocker
 
@@ -96,7 +100,7 @@ Blocking evidence areas include:
 - Synthetic Windows filesystem lab results
 - Final supported, unsupported, and unverified environment matrix
 
-## 4. Safety Record for Stage 2-CNE
+## 4. Safety Record for Stage 2-CNE-A
 
 ```text
 Save data touched: NO
@@ -114,20 +118,17 @@ Mutation added: NO
 
 ## 5. Next Gate
 
-There is no automatic implementation step after Stage 2-CNE.
+There is no automatic implementation step after Stage 2-CNE-A.
 
-Any next work package must be separately approved and must keep one clear
-problem per Stage. Candidate future packages may cover:
+The sole next Stage candidate is:
 
-- Official Windows API contract closure
-- Exact Electron and Windows support-tuple closure
-- Isolated native feasibility prototype
-- Synthetic Windows filesystem laboratory
-- Build, signing, and update evidence
-- Final route and support-matrix decision
+```text
+Stage 2-CNE-B — Synthetic Windows Filesystem Lab Specification
+```
 
-A candidate package is not authorized merely because it appears in the
-evidence-closure plan.
+That candidate is a specification Stage only. It does not authorize fixture
+creation, native prototype work, real filesystem operations, route selection,
+or Palworld access. It requires separate approval.
 
 ## 6. Stop Condition
 
