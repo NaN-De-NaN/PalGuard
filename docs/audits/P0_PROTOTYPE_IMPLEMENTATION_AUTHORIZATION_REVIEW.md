@@ -133,8 +133,12 @@ Read-only observation on 2026-07-28:
 | Windows SDK | 10.0.26100.0 |
 | x64 `kernel32.lib` / `ntdll.lib` | present / present |
 | CMake | not found; not required |
+| Latest official stable observed | Visual Studio 2026 18.7.4 |
+| Latest official stable release date | 2026-07-14 |
+| Installed frozen tuple | Build Tools 2026 18.5.0 |
+| Update performed | NO |
 
-The edition label is recorded exactly and not normalized into another marketing name.
+The edition label is recorded exactly and not normalized into another marketing name. `Latest official stable` identifies Microsoft's current stable release at review time. `Installed stable tuple` means only that the observed 18.5.0 installation is on the stable channel and is not Preview/Insiders; it does not mean latest. `Frozen reproducible tuple` is the exact installed 18.5.0/MSVC/SDK/MSBuild combination authorized for the later source/build Stage.
 
 ## Official Toolchain Baseline
 
@@ -149,12 +153,17 @@ Microsoft material rechecked on 2026-07-28:
 - [`/utf-8`](https://learn.microsoft.com/en-us/cpp/build/reference/utf-8-set-source-and-executable-character-sets-to-utf-8)
 - [linker `/WX`](https://learn.microsoft.com/en-us/cpp/build/reference/wx-treat-linker-warnings-as-errors)
 
-Build Tools are covered by the Visual Studio 2026 lifecycle; MSBuild is the native C++ project system; installed command files select the host/target/toolset/SDK environment. The observed channel is stable, not Preview/Insiders. A newer version is not automatically required; any update changes the tuple and requires review.
+Build Tools are covered by the Visual Studio 2026 lifecycle; MSBuild is the native C++ project system; installed command files select the host/target/toolset/SDK environment. Microsoft release notes identify 18.7.4, released 2026-07-14, as the latest official stable observed on 2026-07-28. The installed 18.5.0 tuple is older but is a complete non-preview stable-channel installation.
+
+This review does not claim that 18.5.0 is latest or generally preferred. It remains accepted only as the already-installed frozen reproducible tuple for one locally authored, exact-allowlist, offline `.vcxproj`. The project contract prohibits `InitialTargets`, pre-build, pre-link, post-build, custom-build, package restore, nonstandard imports, and executable launch. Project provenance and those prohibitions must be statically verified before MSBuild consumes the file. If that provenance or restriction cannot be proved, or if the frozen components differ, the decision becomes `HOLD_P0_AUTHORIZATION_GAPS`; no update is performed automatically.
 
 ## Toolchain Decision
 
 ```text
 Toolchain Decision: ACCEPT_INSTALLED_STABLE_TUPLE
+Latest official stable observed: Visual Studio 2026 18.7.4 (2026-07-14)
+Installed frozen tuple: Build Tools 2026 18.5.0
+Update performed: NO
 Install / update / repair: NOT REQUIRED
 Network/package download: NOT REQUIRED
 Generator: MSBuild 18.5.4.18101
@@ -174,7 +183,7 @@ Stop if any frozen value is absent or different.
 
 ## Build Contract
 
-Only `Release|x64` is evidence-authoritative. Fix `Application`, `v145`, `14.50.35717`, SDK `10.0.26100.0`, `stdcpp20`, conformance mode, `/MT`, `/W4`, compiler and linker `/WX`, SDL checks, Unicode, `/utf-8`, Console subsystem, and x64 target machine. No pre-build, pre-link, post-build, custom-build, restore, or run target is allowed. `OutDir`/`IntDir` stay below the ignored build root.
+Only `Release|x64` is evidence-authoritative. Fix `Application`, `v145`, `14.50.35717`, SDK `10.0.26100.0`, `stdcpp20`, conformance mode, `/MT`, `/W4`, compiler and linker `/WX`, SDL checks, Unicode, `/utf-8`, Console subsystem, and x64 target machine. `InitialTargets` must be absent, and imports are limited to the standard Microsoft C++ `.props`/`.targets` resolved from the frozen `VCTargetsPath`. No pre-build, pre-link, post-build, custom-build, restore, nonstandard import, or run target is allowed. `OutDir`/`IntDir` stay below the ignored build root.
 
 Future build command:
 
@@ -194,23 +203,109 @@ Permitted: project evaluation, configure, compile, link, warning review, symbol/
 
 ## Windows API Allowlist
 
-Official pages rechecked on 2026-07-28: [`CreateFileW`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew), [`NtCreateFile`](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntcreatefile), [`GetFileInformationByHandleEx`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getfileinformationbyhandleex), [`FILE_ID_INFO`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_info), [`RtlNtStatusToDosError`](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-rtlntstatustodoserror), and [`CloseHandle`](https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-closehandle).
+Official pages rechecked on 2026-07-28: [`CreateFileW`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew), [`NtCreateFile`](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntcreatefile), [`GetFileInformationByHandleEx`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getfileinformationbyhandleex), [`FILE_ID_INFO`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_info), [`RtlNtStatusToDosError`](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-rtlntstatustodoserror), [`CloseHandle`](https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-closehandle), and the individually linked BCrypt APIs below.
 
-| API / primitive | Evidence ID | Purpose | Header | Import library | Documented user-mode availability / minimum OS | Input authority | Returned identity fields | Raw error source | Fallback / unsupported behavior | Handle cleanup |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `CreateFileW` | `WIN-ROOT-01`; support I/O | bounded manifest read; fixed root bootstrap; create-new evidence output | `fileapi.h` | `Kernel32.lib` | desktop API; Windows XP+ | only paths derived from the literal lab boundary and validated `runId`; never arbitrary CLI/environment/CWD | none; returned root handle is queried separately | immediate `GetLastError` | no root-open fallback; manifest/output failure is explicit; exact provider behavior remains unverified | `CloseHandle` for every successful open |
-| `GetFileSizeEx`, `ReadFile` | support I/O | reject oversized input and read the capped manifest | `fileapi.h` | `Kernel32.lib` | supported on frozen Windows tuple | already validated manifest handle | none | immediate `GetLastError` | no unbounded or alternate parser input path; failure=`FAILED` | manifest handle owned by wrapper |
-| `NtCreateFile` + `OBJECT_ATTRIBUTES.RootDirectory` | `WIN-OPEN-01` | open exactly one validated child with `FILE_READ_ATTRIBUTES \| SYNCHRONIZE`, full sharing, `FILE_OPEN`, `FILE_OPEN_REPARSE_POINT \| FILE_SYNCHRONOUS_IO_NONALERT`, `OBJ_CASE_INSENSITIVE`; compile `OBJ_DONT_REPARSE` candidate exactly | `winternl.h` | `ntdll.lib` | Microsoft documents user-mode API and root-relative form; target Windows; exact option/profile support is runtime-unverified | retained validated parent handle plus one manifested component | returned child handle; identity queried separately | returned `NTSTATUS` and `IO_STATUS_BLOCK.Status`, both retained before mapping | no `CreateFileW`, absolute/path, retry, or option-removal fallback; known absence=`UNSUPPORTED`; unknown=`UNVERIFIED`/`FAILED` | `CloseHandle` on every returned handle |
-| `GetFileInformationByHandleEx(FileAttributeTagInfo)` | `WIN-ROOT-01`, `WIN-OPEN-01` | classify actual root/child type and reparse tag | `winbase.h` | `Kernel32.lib` | function documented for Vista+; exact filesystem behavior unverified | retained root/child handle | attributes and reparse tag, not object identity | immediate `GetLastError` | no path-attribute fallback; unknown/mismatch fails closed | no new handle |
-| `GetFileInformationByHandleEx(FileIdInfo)` / `FILE_ID_INFO` | `WIN-ID-01` | capture complete same-contract identity twice per retained handle | `winbase.h` | `Kernel32.lib` | function Vista+; `FILE_ID_INFO` page lists no supported client and Server 2012+, so client behavior remains runtime-unverified | retained root/child handle | `VolumeSerialNumber` + `FILE_ID_128` | immediate `GetLastError` | no legacy ID, path equality, or cross-API serial fallback; absence=`UNSUPPORTED` or `UNVERIFIED` | no new handle |
-| `RtlNtStatusToDosError` | `WIN-OPEN-01` | add an optional Win32 presentation code after preserving original status | `winternl.h` | `ntdll.lib` | Windows XP / Server 2003+ desktop | stored `NTSTATUS` only | none | function return; preserve `ERROR_MR_MID_NOT_FOUND` | mapping never replaces original `NTSTATUS`; no reverse/invented mapping | none |
-| `GetLastError` | all | capture Win32 failure immediately at call boundary | `errhandlingapi.h` | `Kernel32.lib` | supported on frozen tuple | immediately preceding failed Win32 call | none | returned raw Win32 value | delayed recapture prohibited; unknown error=`FAILED` | none |
-| `CloseHandle` | all | deterministic reverse-order lifetime cleanup | `handleapi.h` | `Kernel32.lib` | Windows 2000+ | owned valid file/provider handle only | close result only | immediate `GetLastError` on failure | close failure=`FAILED`, never success | terminal cleanup action |
-| `WriteFile`, `FlushFileBuffers` | support I/O | write capped UTF-8 JSON/JSONL to create-new evidence handles | `fileapi.h` | `Kernel32.lib` | supported on frozen tuple | prederived fixed evidence sink handle | none | immediate `GetLastError` | partial/flush failure=`FAILED`; no replace/append fallback | output handle explicitly closed |
-| `GetSystemTimePreciseAsFileTime`, `QueryPerformanceCounter` | support metadata | UTC timestamp and monotonic ordering | `sysinfoapi.h`, `profileapi.h` | `Kernel32.lib` | supported on frozen tuple | no path authority | timestamp/sequence only | API-specific return plus immediate error where defined | missing data=`UNVERIFIED`/`FAILED`; no fabricated clock | none |
-| BCrypt SHA-256 lifecycle | support evidence | hash source and artifacts using SHA-256 | `bcrypt.h` | `Bcrypt.lib` | Windows Vista+ | bounded in-memory bytes only | digest only | original BCrypt `NTSTATUS` | no third-party or weak-hash fallback; failure=`FAILED` | destroy hash and close provider |
+### CreateFileW Operation Profiles
 
-`OBJ_DONT_REPARSE` is compiled only as the fixed candidate and may not be silently removed; its runtime behavior remains `UNVERIFIED`. No enumeration, mapping, volume, reparse-control, mutation, process, network, registry, privilege, ACL, Electron, dynamic-alternate, or package API is allowed. `GetFinalPathNameByHandleW` is excluded because path strings are not identity authority.
+`CreateFileW` is not a general filesystem primitive. Exactly three call sites/profiles are allowed. Their constants must be separate named constants and a call site may not select or combine profiles dynamically.
+
+| Profile | `dwDesiredAccess` | `dwShareMode` | `lpSecurityAttributes` | `dwCreationDisposition` | `dwFlagsAndAttributes` | `hTemplateFile` | Size bound | Error capture and ownership |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `P0_MANIFEST_READ_V1` | `GENERIC_READ` | `FILE_SHARE_READ` | `nullptr` | `OPEN_EXISTING` | `FILE_FLAG_OPEN_REPARSE_POINT` | `nullptr` | exactly 1,048,576 bytes maximum | On `INVALID_HANDLE_VALUE`, call `GetLastError` immediately before logging, allocation, conversion, or another API. A successful handle is exclusively owned by the manifest reader and closed once by the handle wrapper. |
+| `P0_ROOT_BOOTSTRAP_V1` | `FILE_READ_ATTRIBUTES \| FILE_TRAVERSE \| SYNCHRONIZE` | `FILE_SHARE_READ \| FILE_SHARE_WRITE \| FILE_SHARE_DELETE` | `nullptr` | `OPEN_EXISTING` | `FILE_FLAG_BACKUP_SEMANTICS \| FILE_FLAG_OPEN_REPARSE_POINT` | `nullptr` | not a content-read profile | On `INVALID_HANDLE_VALUE`, capture `GetLastError` immediately. A successful root handle is exclusively owned by the root wrapper and remains open through child open and both identity queries, then closes once. |
+| `P0_EVIDENCE_CREATE_NEW_V1` | `GENERIC_WRITE` | `0` | `nullptr` | `CREATE_NEW` | `FILE_ATTRIBUTE_NORMAL` | `nullptr` | 8,388,608 bytes per artifact and 67,108,864 bytes per run | On `INVALID_HANDLE_VALUE`, capture `GetLastError` immediately. A successful handle is exclusively owned by the artifact writer, flushed once after complete writes, and closed once. |
+
+#### Manifest Read
+
+The manifest path is derived only from the literal lab parent plus the validated 32-character lowercase hexadecimal `runId`. Arbitrary paths, current working directory, environment variables, registry discovery, user-profile discovery, path fallback, and alternate API fallback are prohibited.
+
+After open and before `GetFileSizeEx` or `ReadFile`, query `FileAttributeTagInfo`. The manifest must be an ordinary non-directory, non-reparse file. A reparse point, directory, unknown type, query failure, zero-length file, or size above 1,048,576 bytes stops before parsing. `GetFileSizeEx` and every `ReadFile` failure capture `GetLastError` immediately. The reader uses a pre-sized bounded buffer and rejects short/inconsistent EOF; it does not switch to streaming, another location, or another API.
+
+#### Root Bootstrap
+
+Microsoft documents `OPEN_EXISTING` for opening an existing directory, `FILE_FLAG_BACKUP_SEMANTICS` for obtaining a directory handle, and `FILE_FLAG_OPEN_REPARSE_POINT` for opening the final reparse object rather than following its target. No access bit, share bit, or flag may be added or removed at runtime.
+
+Immediately after the root open and before any child open, query in this order:
+
+1. `GetFileInformationByHandleEx(FileAttributeTagInfo)`;
+2. `GetFileInformationByHandleEx(FileIdInfo)`;
+3. repeat `GetFileInformationByHandleEx(FileIdInfo)` on the same retained handle.
+
+The root is accepted only when `FILE_ATTRIBUTE_DIRECTORY` is set, `FILE_ATTRIBUTE_REPARSE_POINT` is clear, the reparse tag is zero, both complete `VolumeSerialNumber + FILE_ID_128` observations agree, and the complete identity equals the controller manifest's expected root identity. Otherwise stop with raw error/status evidence. Path-string equality cannot substitute for identity.
+
+Flag-removal fallback, alternate API fallback, path-identity substitution, reparse-target following, and acceptance of an unknown object are prohibited. This final-component no-follow bootstrap does not prove that the entire ancestor chain is reparse-safe; P0 records that limitation and cannot promote `WIN-ROOT-01` beyond the exact observed tuple.
+
+#### Evidence Create-New
+
+Only the prederived evidence sink and exact mandatory artifact names are accepted. Existing artifacts are never opened for write. `CREATE_NEW` failure with `ERROR_FILE_EXISTS` is `FAILED`; overwrite, truncate, append, rename, replace, alternate-directory, or alternate-API fallback is prohibited.
+
+Serialize each artifact into a bounded in-memory UTF-8 buffer before opening it. Write fixed chunks of at most 65,536 bytes. Every synchronous `WriteFile` must return success and `bytesWritten == requestedBytes`; a short successful write is `FAILED` immediately and is not retried as an append. Each failed `WriteFile` captures `GetLastError` immediately. After all full writes, call `FlushFileBuffers` exactly once; failure captures `GetLastError` immediately and is `FAILED`. Close follows flush; close failure is separately retained and prevents success. A partial artifact is never treated as evidence and is never replaced during the run.
+
+### Remaining Windows API Allowlist
+
+| API / primitive | Evidence ID | Fixed purpose | Input authority | Raw error and fallback | Cleanup |
+| --- | --- | --- | --- | --- | --- |
+| `GetFileSizeEx`, `ReadFile` | support I/O | bounded manifest read under `P0_MANIFEST_READ_V1` only | validated manifest handle | immediate `GetLastError`; no alternate input path/API | manifest wrapper |
+| `NtCreateFile` + `OBJECT_ATTRIBUTES.RootDirectory` | `WIN-OPEN-01` | exactly one validated child; `FILE_READ_ATTRIBUTES \| SYNCHRONIZE`, full sharing, `FILE_OPEN`, `FILE_OPEN_REPARSE_POINT \| FILE_SYNCHRONOUS_IO_NONALERT`, `OBJ_CASE_INSENSITIVE`; `OBJ_DONT_REPARSE` fixed candidate | retained validated root plus one manifested component | retain returned `NTSTATUS` and `IO_STATUS_BLOCK.Status`; no path/API/option fallback | child wrapper |
+| `GetFileInformationByHandleEx(FileAttributeTagInfo)` | `WIN-ROOT-01`, `WIN-OPEN-01` | classify actual manifest/root/child handle | retained handle | immediate `GetLastError`; no path fallback | no new handle |
+| `GetFileInformationByHandleEx(FileIdInfo)` / `FILE_ID_INFO` | `WIN-ID-01` | complete identity twice per root/child handle | retained handle | immediate `GetLastError`; no legacy/path/cross-API fallback | no new handle |
+| `RtlNtStatusToDosError` | `WIN-OPEN-01` | optional presentation after original status storage | stored `NTSTATUS` | preserve original and `ERROR_MR_MID_NOT_FOUND`; no reverse mapping | none |
+| `GetLastError` | all Win32 calls | immediate Win32 failure capture | immediately preceding failed call | delayed recapture prohibited | none |
+| `CloseHandle` | all Win32 handles | deterministic reverse-order close | exclusively owned valid handle | immediate close error; failure=`FAILED` | terminal action |
+| `WriteFile`, `FlushFileBuffers` | support I/O | `P0_EVIDENCE_CREATE_NEW_V1` only | fixed evidence handle | immediate error, no replace/append fallback | output wrapper |
+| `GetSystemTimePreciseAsFileTime`, `QueryPerformanceCounter` | support metadata | timestamp and monotonic order | no path authority | missing data=`UNVERIFIED`/`FAILED` | none |
+
+`OBJ_DONT_REPARSE` runtime behavior remains `UNVERIFIED`. No enumeration, mapping, volume, reparse-control, mutation, process, network, registry, privilege, ACL, Electron, dynamic-alternate, or package API is allowed. `GetFinalPathNameByHandleW` is excluded because path strings are not identity authority.
+
+### BCrypt SHA-256 Contract
+
+The only authorized hash design is the explicit provider/hash-object lifecycle below. [`BCryptHash`](https://learn.microsoft.com/en-us/windows/win32/api/bcrypt/nf-bcrypt-bcrypthash) one-shot hashing, CNG pseudo-handles, reusable hashes, the default-provider search (`pszImplementation = nullptr`), third-party crypto, and runtime fallback between designs are prohibited.
+
+Fixed lifecycle:
+
+```text
+BCryptOpenAlgorithmProvider
+-> BCryptGetProperty(BCRYPT_OBJECT_LENGTH)
+-> BCryptGetProperty(BCRYPT_HASH_LENGTH)
+-> allocate bounded caller-owned hash-object buffer and fixed 32-byte digest
+-> BCryptCreateHash
+-> zero or more BCryptHashData calls
+-> BCryptFinishHash
+-> BCryptDestroyHash
+-> zero and release hash-object buffer
+-> BCryptCloseAlgorithmProvider
+```
+
+Fixed policy:
+
+```text
+algorithm: BCRYPT_SHA256_ALGORITHM
+provider: MS_PRIMITIVE_PROVIDER
+provider open flags: 0
+pseudo-handle: NOT USED
+reusable hash: NOT USED
+BCRYPT_HASH_REUSABLE_FLAG: NOT SET
+one-shot BCryptHash: NOT USED
+BCRYPT_OBJECT_LENGTH: required; 1..1,048,576 bytes
+BCRYPT_HASH_LENGTH: required; must equal 32 bytes
+hash-object allocation: caller-owned zero-initialized bounded byte buffer
+provider/internal hash-object allocation: NOT USED
+hash input chunk: at most 1,048,576 bytes per BCryptHashData call
+```
+
+Every BCrypt call returns an `NTSTATUS`. The original numeric value is captured immediately and retained in `rawNtStatus`, including cleanup failures. It may inform `supportState`, but is never replaced by a Win32 error, text message, or generic `FAILED`. `STATUS_NOT_SUPPORTED`/`STATUS_NOT_FOUND` becomes `UNSUPPORTED` only for the exact call/profile; all unexpected statuses are `FAILED` with raw value. No call falls back to another provider, algorithm, flags, pseudo-handle, one-shot API, or library.
+
+| API | Purpose | Header / import | Fixed algorithm/property/flags and input authority | Raw `NTSTATUS` / unsupported / fallback | Ownership and cleanup order |
+| --- | --- | --- | --- | --- | --- |
+| [`BCryptOpenAlgorithmProvider`](https://learn.microsoft.com/en-us/windows/win32/api/bcrypt/nf-bcrypt-bcryptopenalgorithmprovider) | open the single SHA-256 provider | `bcrypt.h` / `Bcrypt.lib` | `pszAlgId=BCRYPT_SHA256_ALGORITHM`; `pszImplementation=MS_PRIMITIVE_PROVIDER`; `dwFlags=0`; no user/provider input | capture return immediately; `STATUS_NOT_FOUND`/`STATUS_NOT_SUPPORTED`=`UNSUPPORTED`; no default-provider/pseudo-handle fallback | owns `BCRYPT_ALG_HANDLE`; close last after all hashes/buffers |
+| [`BCryptGetProperty`](https://learn.microsoft.com/en-us/windows/win32/api/bcrypt/nf-bcrypt-bcryptgetproperty) | query object and digest sizes | `bcrypt.h` / `Bcrypt.lib` | exactly two calls on algorithm handle: `BCRYPT_OBJECT_LENGTH`, then `BCRYPT_HASH_LENGTH`; `pbOutput` points to `ULONG`; `cbOutput=sizeof(ULONG)`; `pcbResult` required and must equal `sizeof(ULONG)`; `dwFlags=0` | capture each return; unsupported property=`UNSUPPORTED`; no guessed/default size | no new handle; validate before allocation |
+| [`BCryptCreateHash`](https://learn.microsoft.com/en-us/windows/win32/api/bcrypt/nf-bcrypt-bcryptcreatehash) | create one non-reusable SHA-256 hash object | `bcrypt.h` / `Bcrypt.lib` | caller-owned buffer sized by validated `BCRYPT_OBJECT_LENGTH`; `pbSecret=nullptr`; `cbSecret=0`; `dwFlags=0` | capture return; provider/hash-interface absence=`UNSUPPORTED`; no internal-allocation/reusable fallback | owns `BCRYPT_HASH_HANDLE`; destroy before buffer/provider |
+| [`BCryptHashData`](https://learn.microsoft.com/en-us/windows/win32/api/bcrypt/nf-bcrypt-bcrypthashdata) | append bounded artifact bytes | `bcrypt.h` / `Bcrypt.lib` | capped serialized artifact bytes already in memory before create-new output; chunks <=1,048,576; `dwFlags=0`; empty input uses zero calls; build-stage source hashes are external validation and are not read by P0 runtime | capture every return; any failure=`FAILED`; no alternate hash path | hash handle remains owned; no new allocation/handle |
+| [`BCryptFinishHash`](https://learn.microsoft.com/en-us/windows/win32/api/bcrypt/nf-bcrypt-bcryptfinishhash) | emit SHA-256 digest | `bcrypt.h` / `Bcrypt.lib` | fixed 32-byte output buffer; `cbOutput=32`; `dwFlags=0` | capture return; wrong/unsupported output behavior=`FAILED`; no retry with another size/API | hash becomes finished and cannot be reused |
+| [`BCryptDestroyHash`](https://learn.microsoft.com/en-us/windows/win32/api/bcrypt/nf-bcrypt-bcryptdestroyhash) | destroy hash on success or failure after creation | `bcrypt.h` / `Bcrypt.lib` | exact owned hash handle only | capture cleanup status; failure=`FAILED`; never discard or overwrite primary status | first cleanup action; then zero/release object buffer |
+| [`BCryptCloseAlgorithmProvider`](https://learn.microsoft.com/en-us/windows/win32/api/bcrypt/nf-bcrypt-bcryptclosealgorithmprovider) | close explicitly opened provider | `bcrypt.h` / `Bcrypt.lib` | exact owned non-pseudo algorithm handle; `dwFlags=0` | capture cleanup status; failure=`FAILED`; no pseudo-handle substitution | final cleanup after all hashes destroyed and buffers released |
+
+Digest computation is performed once per required bounded input using a fresh non-reusable hash handle. Cleanup is attempted on every failure path for resources already acquired, in the fixed order above. Cleanup `NTSTATUS` values are separate evidence and never overwrite the original operational failure.
 
 ## Input Manifest Contract
 
