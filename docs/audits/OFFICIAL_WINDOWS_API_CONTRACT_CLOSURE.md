@@ -17,6 +17,7 @@ Stage: Stage 2-CNE-A — Official Windows API Contract Closure
 Research Authorization: OFFICIAL_DOCUMENTATION_ONLY
 Stage Decision: GO_SYNTHETIC_LAB_SPECIFICATION
 Native Route Decision: NONE
+Overall Decision: NO_GO_EVIDENCE_INSUFFICIENT
 Implementation Authorization: NOT GRANTED
 Static Containment: ACTIVE
 ```
@@ -27,7 +28,7 @@ fixtures, a native prototype, filesystem operations, route selection, or any
 Palworld access.
 
 The official contract supports a proposed design based on retained handles,
-parent-relative opens, no-follow/reparse rejection, handle-bound enumeration,
+parent-relative opens, candidate no-follow/reparse rejection, handle-bound enumeration,
 and handle identity. It does **not** prove runtime feasibility, a race-free
 snapshot, packaged Electron behavior, or uniform behavior across filesystems.
 The exact open-option profile, error corpus, case-sensitivity query, mapping
@@ -35,10 +36,13 @@ correlation, and concurrency behavior still require synthetic validation.
 
 ## 2. Scope, Method, and Evidence Language
 
-This Stage reviewed only Microsoft official documentation, Microsoft Open
-Specifications, and the installed Windows SDK 10.0.26100.0 headers. No repository
-source code, test, dependency, build configuration, native code, fixture, mapping, link,
-mount, filesystem object, or real environment was accessed or changed.
+This Stage reviewed Microsoft official documentation, Microsoft Open
+Specifications, and the installed Windows SDK 10.0.26100.0 headers. Repository
+source, tests, dependencies, and build configuration were referenced read-only by
+verification commands and were not changed. Installed Windows SDK headers were
+referenced read-only for official-contract research and were not changed. No real
+Palworld environment, mod, setting, or save data was read or written. No native
+code, fixture, mapping, link, mount, or filesystem object was created or changed.
 
 Contract status values in this document are limited to:
 
@@ -59,9 +63,10 @@ row.
 
 | Source ID | API / Structure | Official URL | Publisher | Confirmation Date | Applicable Platform / Minimum Version | Header / Library / DLL | Documentation Status | Relevant Contract | Limitations |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `MS-NTCREATE-UM` | `NtCreateFile` | [Learn](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntcreatefile) | Microsoft | 2026-07-28 | Windows; no client floor stated | `winternl.h` / `ntdll.lib` / `ntdll.dll` | Win32 apps page | User-mode native open; `RootDirectory`; access, share, disposition, options, `NTSTATUS` | Low-level native surface; no client floor; exact option combinations need validation |
+| `MS-NTCREATE-UM` | `NtCreateFile` | [Learn](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntcreatefile) | Microsoft | 2026-07-28 | Windows; no client floor stated | `winternl.h` / `ntdll.lib` / `ntdll.dll` | Win32 apps page | User-mode native open; `RootDirectory`; `Attributes` is documented as zero or `OBJ_CASE_INSENSITIVE`; access, share, disposition, options, `NTSTATUS` | Does not list `OBJ_DONT_REPARSE` as an allowed user-mode attribute; exact option combinations need validation |
 | `MS-NTOPEN-UM` | `NtOpenFile` | [Learn](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntopenfile) | Microsoft | 2026-07-28 | Windows; no client floor stated | `winternl.h` / `ntdll.lib` / `ntdll.dll` | Win32 apps page | Open-existing subset of native create/open | Page retains driver-oriented wording |
-| `MS-OBJATTR` | `OBJECT_ATTRIBUTES` | [Learn](https://learn.microsoft.com/en-us/windows/win32/api/ntdef/ns-ntdef-_object_attributes) | Microsoft | 2026-07-28 | Windows; no client floor stated | `ntdef.h` | Win32 structure page | Non-null `RootDirectory` makes `ObjectName` relative; `OBJ_DONT_REPARSE` contract | Generic object contract; exact filesystem/open profile remains to test |
+| `MS-OBJATTR` | `OBJECT_ATTRIBUTES` | [Learn](https://learn.microsoft.com/en-us/windows/win32/api/ntdef/ns-ntdef-_object_attributes) | Microsoft | 2026-07-28 | Windows; no client floor stated | `ntdef.h` | Win32 structure page | Non-null `RootDirectory` makes `ObjectName` relative; generic `OBJ_DONT_REPARSE` rejects reparse encounters with `STATUS_REPARSE_POINT_ENCOUNTERED` | Generic object contract does not establish `OBJ_DONT_REPARSE` as allowed by user-mode `NtCreateFile` |
+| `MS-OBJATTR-CASE` | `OBJECT_ATTRIBUTES.Attributes` / `OBJ_CASE_INSENSITIVE` | [Learn](https://learn.microsoft.com/en-us/windows/win32/api/ntdef/ns-ntdef-_object_attributes) | Microsoft | 2026-07-28 | Windows; no client floor stated | `ntdef.h` | Win32 structure page | When specified, matching `ObjectName` against existing names ignores case | Interaction with per-directory case-sensitive state, filesystems, OS versions, and case-only duplicate entries is not documented |
 | `MS-UNICODE` | `UNICODE_STRING` | [Learn](https://learn.microsoft.com/en-us/windows/win32/api/ntdef/ns-ntdef-_unicode_string) | Microsoft | 2026-07-28 | Windows; no client floor stated | `ntdef.h` | Win32 structure page | Counted UTF-16 string; byte lengths; terminator excluded from `Length` | Does not validate PalGuard component grammar |
 | `MS-NTCREATE-DDI` | `NtCreateFile` option/access detail | [Learn](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-ntcreatefile) | Microsoft | 2026-07-28 | Windows 2000; Universal | `ntifs.h` / `NtosKrnl.lib` / `NtosKrnl.exe` | WDK DDI page | Relative path, share compatibility, directory rights, `FILE_OPEN_REPARSE_POINT` | Requirements are kernel DDI values; use as semantic reference, not user-mode linkage |
 | `MS-RTLSTATUS` | `RtlNtStatusToDosError` | [Learn](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-rtlntstatustodoserror) | Microsoft | 2026-07-28 | Windows XP / Server 2003 | `winternl.h` / `ntdll.lib` / `ntdll.dll` | Win32 apps page | `NTSTATUS` to system error conversion | Lossy; unmapped status becomes `ERROR_MR_MID_NOT_FOUND`; no inverse |
@@ -78,7 +83,7 @@ row.
 | `MS-FILEIDBOTH` | `FILE_ID_BOTH_DIR_INFO` | [Learn](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_both_dir_info) | Microsoft | 2026-07-28 | Vista / Server 2008 | `winbase.h` | Win32 structure page | Batched enumeration and legacy ID | 64-bit ID has filesystem/time limitations |
 | `MS-NTQUERYDIR` | `NtQueryDirectoryFile` | [Learn](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-ntquerydirectoryfile) | Microsoft | 2026-07-28 | Windows XP | `ntifs.h` / `NtosKrnl.lib` / `NtosKrnl.exe` | WDK DDI page | Cursor, restart, partial buffer, end, concurrent mutation | Error set and mutation visibility are filesystem dependent |
 | `MS-NTQUERYDIREX` | `NtQueryDirectoryFileEx` | [Learn](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-ntquerydirectoryfileex) | Microsoft | 2026-07-28 | Windows 10 1709 | `ntifs.h` / `NtosKrnl.lib` / `NtosKrnl.exe` | WDK DDI page | Query flags, continuation, buffer/errors, concurrent mutation | Not a documented Win32 application import surface |
-| `MS-FILEIDINFO` | `FILE_ID_INFO` | [Learn](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_info) | Microsoft | 2026-07-28 | Client listed as none; Server 2012 desktop | `winbase.h` | Win32 structure page | Volume serial + `FILE_ID_128` compares two open handles | Requirements table requires capability probing; no temporal guarantee |
+| `MS-FILEIDINFO` | `FILE_ID_INFO` | [Learn](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_info) | Microsoft | 2026-07-28 | Client listed as none; Server 2012 desktop | `winbase.h` | Win32 structure page | `ULONGLONG VolumeSerialNumber` + `FILE_ID_128` compares two open handles | Requirements table requires capability probing; no temporal guarantee or equality contract with another API serial |
 | `MS-BHFI` | `BY_HANDLE_FILE_INFORMATION` | [Learn](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/ns-fileapi-by_handle_file_information) | Microsoft | 2026-07-28 | XP / Server 2003 | `fileapi.h` / `Kernel32.lib` / `Kernel32.dll` | Win32 structure page | Legacy volume serial + file index | IDs can change or be reused; 64-bit ReFS ID not guaranteed unique |
 | `MS-GFPH` | `GetFinalPathNameByHandleW` | [Learn](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfinalpathnamebyhandlew) | Microsoft | 2026-07-28 | Vista / Server 2008 | `fileapi.h` / `Kernel32.lib` / `Kernel32.dll` | Win32 apps page | Final/opened path representations for a handle | Path is not identity; SMB and Mount Manager limitations |
 | `MS-DRIVETYPE` | `GetDriveTypeW` | [Learn](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getdrivetypew) | Microsoft | 2026-07-28 | XP / Server 2003 | `fileapi.h` / `Kernel32.lib` / `Kernel32.dll` | Win32 apps page | Fixed/removable/remote/unknown classification | Fixed does not mean trusted; SMB volume management unsupported |
@@ -86,7 +91,7 @@ row.
 | `MS-GVPN` | `GetVolumePathNameW` | [Learn](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getvolumepathnamew) | Microsoft | 2026-07-28 | XP / Server 2003 | `fileapi.h` / `Kernel32.lib` / `Kernel32.dll` | Win32 apps page | Path to containing volume mount point | Follows junctions; invalid trailing elements can still succeed |
 | `MS-GVNMP` | `GetVolumeNameForVolumeMountPointW` | [Learn](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getvolumenameforvolumemountpointw) | Microsoft | 2026-07-28 | XP / Server 2003 | `fileapi.h` / `Kernel32.lib` / `Kernel32.dll` | Win32 apps page | Mount point to volume GUID path | First cached GUID only; SMB unsupported; ReFS mount points unsupported |
 | `MS-GVPNVN` | `GetVolumePathNamesForVolumeNameW` | [Learn](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getvolumepathnamesforvolumenamew) | Microsoft | 2026-07-28 | XP / Server 2003 | `fileapi.h` / `Kernel32.lib` / `Kernel32.dll` | Win32 apps page | GUID volume to drive letters/mounted folders | SMB unsupported; variable multi-string buffer |
-| `MS-GVIBH` | `GetVolumeInformationByHandleW` | [Learn](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getvolumeinformationbyhandlew) | Microsoft | 2026-07-28 | Vista / Server 2008 | `fileapi.h` / `Kernel32.lib` / `Kernel32.dll` | Win32 apps page | Handle-bound filesystem name, serial, capabilities | SMB volume management unsupported |
+| `MS-GVIBH` | `GetVolumeInformationByHandleW` | [Learn](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getvolumeinformationbyhandlew) | Microsoft | 2026-07-28 | Vista / Server 2008 | `fileapi.h` / `Kernel32.lib` / `Kernel32.dll` | Win32 apps page | Handle-bound filesystem name, capabilities, and format-assigned `DWORD` volume serial | SMB volume management unsupported; no documented equality with `FILE_ID_INFO.VolumeSerialNumber` |
 | `MS-GVI` | `GetVolumeInformationW` | [Learn](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getvolumeinformationw) | Microsoft | 2026-07-28 | XP / Server 2003 | `fileapi.h` / `Kernel32.lib` / `Kernel32.dll` | Win32 apps page | Path-bound filesystem/volume information | Symbolic links return target volume; not authority |
 | `MS-CASE-CONCEPT` | Per-directory case sensitivity | [Learn](https://learn.microsoft.com/en-us/windows/wsl/case-sensitivity) | Microsoft | 2026-07-28 | Windows 10 build 17107+; NTFS | Windows feature contract | Microsoft conceptual page | Per-directory flag and inheritance behavior | WSL 1 inheritance exception; conceptual page is not API call contract |
 | `MS-SDK-26100` | `FILE_CASE_SENSITIVE_INFO`, `FILE_CS_FLAG_CASE_SENSITIVE_DIR` | [Windows SDK](https://developer.microsoft.com/en-us/windows/downloads/windows-sdk/) | Microsoft | 2026-07-28 | Installed SDK 10.0.26100.0 | `WinBase.h`, `winnt.h`, `minwinbase.h` | Official SDK headers | Structure/flag and enum exist | Headers do not supply runtime/error/support semantics |
@@ -105,21 +110,23 @@ All three files are under `C:\Program Files (x86)\Windows Kits\10\Include\10.0.2
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `C-ROOT-REL` | `WIN-ROOT-01`, `WIN-OPEN-01` | `NtCreateFile` / `NtOpenFile`, `OBJECT_ATTRIBUTES.RootDirectory` | Existing directory handle; relative `UNICODE_STRING` | Handle to named object relative to root handle | Non-null `RootDirectory` makes `ObjectName` relative to that directory | API accepts relative paths, not only one component | Single-component containment and safe root bootstrap | `NTSTATUS` + `IO_STATUS_BLOCK` | Native API and filesystem behavior | Ordinary access checks | Retain parent authority and open one PalGuard-validated component | Reject separators, dot names, absolute/device syntax, ADS, empty/oversized components | `CONFIRMED_OFFICIAL` | `MS-NTCREATE-UM`, `MS-NTOPEN-UM`, `MS-OBJATTR`, `MS-UNICODE` |
 | `C-ROOT-BOOT` | `WIN-ROOT-01` | Absolute native open + drive/volume correlation | Lexically restricted drive root; separately correlated mapping | Initial directory handle and mapping evidence | Absolute open can return a directory/volume handle | Absolute open can traverse existing name reparses; mapping can change | A universally safe one-call root bootstrap | Bounded native/Win32 failures | DOS namespace, mount manager, filesystem | No backup privilege required by contract | Treat bootstrap as provisional until mapping and handle evidence agree | Any reparse encounter, mapping disagreement, unsupported result, or unknown error rejects | `PARTIALLY_CONFIRMED` | `MS-NTCREATE-UM`, `MS-OBJATTR`, `MS-DRIVETYPE`, `MS-QDD`, `MS-GVIBH` |
-| `C-NOFOLLOW` | `WIN-OPEN-01`, `WIN-REPARSE-01` | `FILE_OPEN_REPARSE_POINT`; `OBJ_DONT_REPARSE` | Existing object name; no-follow option/security attribute | Handle to reparse node or reparse-encounter status | `FILE_OPEN_REPARSE_POINT` bypasses normal processing for the target; `OBJ_DONT_REPARSE` rejects reparse encountered during parsing | `FILE_OPEN_REPARSE_POINT` alone does not protect intermediate ancestors; the documented `FILE_DIRECTORY_FILE` compatibility list omits `FILE_OPEN_REPARSE_POINT`, so the combined profile has no official guarantee | A separate no-follow directory-open strategy and exact profile across target OS/filesystems | `NTSTATUS`; preserve original code | Filesystem/filter dependent | None stated; normal ACL still applies | Component-by-component no-follow and security parse check | Reject every encountered reparse and every unsupported/ambiguous result | `PARTIALLY_CONFIRMED` | `MS-NTCREATE-UM`, `MS-NTCREATE-DDI`, `MS-OBJATTR` |
+| `C-NOFOLLOW` | `WIN-OPEN-01`, `WIN-REPARSE-01` | `FILE_OPEN_REPARSE_POINT`; generic `OBJECT_ATTRIBUTES.OBJ_DONT_REPARSE` | Existing object name; no-follow option/security attribute | Handle to reparse node or reparse-encounter status | `FILE_OPEN_REPARSE_POINT` bypasses normal processing for the target; generic `OBJECT_ATTRIBUTES` documents `OBJ_DONT_REPARSE` returning `STATUS_REPARSE_POINT_ENCOUNTERED` on a reparse encounter | User-mode `NtCreateFile` documents `Attributes` as zero or `OBJ_CASE_INSENSITIVE` and does not document `OBJ_DONT_REPARSE`; `FILE_OPEN_REPARSE_POINT` alone does not protect intermediate ancestors; the documented `FILE_DIRECTORY_FILE` compatibility list omits `FILE_OPEN_REPARSE_POINT` | Runtime support `REQUIRES_SYNTHETIC_VALIDATION`: whether user-mode `NtCreateFile + OBJ_DONT_REPARSE` is supported, plus a separate no-follow directory-open strategy and exact profile across target OS/filesystems | `NTSTATUS`; preserve original code; unknown, unsupported, or unexpected status is failure | Filesystem/filter/OS dependent | None stated; normal ACL still applies | Treat `OBJ_DONT_REPARSE` as an unvalidated lab candidate, not an available production primitive | Reject every encountered reparse and every unsupported, unknown, ambiguous, or unexpected result | `PARTIALLY_CONFIRMED` | `MS-NTCREATE-UM`, `MS-NTCREATE-DDI`, `MS-OBJATTR` |
+| `C-OBJ-CASE` | `WIN-OPEN-01`, `WIN-CASE-01` | `OBJECT_ATTRIBUTES.Attributes` / `OBJ_CASE_INSENSITIVE` | Valid `ObjectName`; `Attributes = 0` or `OBJ_CASE_INSENSITIVE`; parent case state separately observed | Open result/status for the requested spelling | When `OBJ_CASE_INSENSITIVE` is specified, comparison of `ObjectName` against existing names ignores case | Per-directory case-sensitive state is documented separately; combined precedence and exact behavior are not | Runtime support `REQUIRES_SYNTHETIC_VALIDATION`: exact interaction on each filesystem/Windows version and safe selection when case-only duplicate entries exist | Preserve `NTSTATUS`; unknown case state, query failure, ambiguity, unsupported, or unexpected status is failure | Directory state, filesystem, and Windows version dependent | None stated; normal ACL still applies | Lab both attribute values under case-insensitive and case-sensitive parents, including case-only duplicate children | Never treat unknown/unqueryable case state or case-only ambiguity as successful containment | `PARTIALLY_CONFIRMED` | `MS-NTCREATE-UM`, `MS-OBJATTR-CASE`, `MS-CASE-CONCEPT`, `MS-SDK-26100` |
 | `C-OPEN-POLICY` | `WIN-OPEN-01` | Desired access/share/disposition/options | `FILE_OPEN`; metadata/list/traverse-only rights; explicit share flags | Read-only handle | `FILE_OPEN` cannot create; share compatibility is checked; directory-specific rights are documented | Sharing permits concurrent mutation; zero desired access is invalid | Minimal exact rights for all later queries/FSCTLs | Access denied, sharing violation, name/path/status errors | ACL/filesystem dependent | `FILE_OPEN_FOR_BACKUP_INTENT` can alter access checking | Omit mutation rights and backup intent; close on every failure | Any access expansion, create/replace disposition, or unexpected status rejects | `CONFIRMED_OFFICIAL` | `MS-NTCREATE-UM`, `MS-NTCREATE-DDI`, `MS-NTOPEN-UM` |
 | `C-TAG` | `WIN-REPARSE-01` | `GetFileInformationByHandleEx(FileAttributeTagInfo)` | Open handle; output buffer | Attributes and tag bound to that handle | Returns `FILE_ATTRIBUTE_TAG_INFO` for the handle | Tag payload semantics can be third-party/unknown | All reparse behavior from tag alone | Zero + `GetLastError` | OS/driver information-class support | None documented beyond handle access | Detect attribute/tag and refuse descent | Attribute/tag contradiction, unknown tag, query failure, or unsupported class rejects | `CONFIRMED_OFFICIAL` | `MS-GFIBHE`, `MS-TAGINFO`, `MS-REPARSE-TAGS` |
 | `C-REPARSE-DATA` | `WIN-REPARSE-01` | `DeviceIoControl(FSCTL_GET_REPARSE_POINT)` | Handle to reparse node; bounded output buffer | Microsoft or GUID reparse buffer | Retrieves associated reparse data for handle | Optional/unsupported on some stores; CsvFS unsupported; payload owner-defined | Universal tag decoding or safe target | Win32 error; Open Specs include too-small/overflow/not-a-reparse/invalid-device | Filesystem/control-code dependent | Minimum access not explicitly documented | Diagnostic classification only; current PalGuard policy rejects all reparses | Malformed length/offset, unknown form, unsupported control, or inconsistent tag rejects | `PARTIALLY_CONFIRMED` | `MS-FSCTL-REPARSE`, `MS-DEVICEIO`, `MS-RDB`, `MS-RGDB`, `MS-MS-FSA-RP` |
 | `C-ENUM-WIN32` | `WIN-ENUM-01` | `GetFileInformationByHandleEx(FileIdExtdDirectoryInfo)` | Retained directory handle; bounded buffer | Batched names, attributes, tags, IDs | Enumerates from the specified directory handle; same-handle calls continue; restart class restarts | Exact end/error details and concurrent mutation guarantees are limited; structure client requirement is restrictive | Snapshot completeness, absence, or entry authority | Zero + `GetLastError`; capability probe required | OS/driver/filesystem dependent | Directory handle must permit listing | Candidate primitive for simple retained-handle enumeration | Malformed entry, zero/unsupported fields, failure, or suspected mutation makes scan incomplete | `PARTIALLY_CONFIRMED` | `MS-GFIBHE`, `MS-FILECLASS`, `MS-FILEIDEXTD` |
 | `C-ENUM-NT` | `WIN-ENUM-01` | `NtQueryDirectoryFile` / `Ex` | Retained directory handle; correct class/buffer/query flags | Packed directory records, byte count, continuation state | Documents restart, continuation, buffer overflow/too-small, empty success, and `STATUS_NO_MORE_FILES` | WDK/native DDI linkage; errors and mutation visibility filesystem-specific | Stable Win32 application import/support contract | `NTSTATUS` + `IO_STATUS_BLOCK.Information` | `Ex` Windows 10 1709+; filesystem-specific statuses | No special privilege stated; directory list access required | Reference contract and alternative lab candidate | Partial names never accepted; success+zero is not EOF; only explicit end is complete | `PARTIALLY_CONFIRMED` | `MS-NTQUERYDIR`, `MS-NTQUERYDIREX` |
 | `C-ENUM-AUTH` | `WIN-ENUM-01`, `WIN-ID-01` | Enumeration record then parent-relative reopen | Validated bounded entry name | Candidate metadata followed by authoritative child handle evidence | Enumeration supplies a name and metadata, not a retained child handle | Entry can be stale under concurrent mutation | Same-object binding without reopen/recheck | Reopen/status/identity mismatch | Filesystem and timing dependent | None additional | Treat name as untrusted input; reopen from parent; inspect handle | Never use entry ID/tag/type as authority; reject reopen or comparison mismatch | `PARTIALLY_CONFIRMED` | `MS-FILEIDEXTD`, `MS-NTQUERYDIREX`, `MS-FILEIDINFO` |
-| `C-ID-128` | `WIN-ID-01` | `GetFileInformationByHandleEx(FileIdInfo)` | Open handle; supported class | Volume serial + `FILE_ID_128` | Pair identifies a file on one computer and compares two open handles | Requirements table lists no supported client; IDs have no documented eternal uniqueness | Persistence across deletion/reuse and total race closure | Zero + `GetLastError`; unsupported is unknown | Filesystem/OS dependent | None documented | Compare currently retained/reopened handles | Missing/zero/unsupported ID, volume mismatch, or identity mismatch rejects | `PARTIALLY_CONFIRMED` | `MS-GFIBHE`, `MS-FILEIDINFO` |
+| `C-ID-128` | `WIN-ID-01` | `GetFileInformationByHandleEx(FileIdInfo)` | Open handle; supported class | `ULONGLONG VolumeSerialNumber` + `FILE_ID_128` | The `FILE_ID_INFO` pair identifies a file on one computer and compares two open handles | Requirements table lists no supported client; IDs have no documented eternal uniqueness | Persistence across deletion/reuse and total race closure | Zero + `GetLastError`; unsupported is unknown | Filesystem/OS dependent | None documented | Compare the complete `FILE_ID_INFO` pair from each retained/reopened handle only with the complete `FILE_ID_INFO` pair from another handle | Missing/zero/unsupported pair or same-contract pair mismatch rejects | `PARTIALLY_CONFIRMED` | `MS-GFIBHE`, `MS-FILEIDINFO` |
 | `C-ID-LEGACY` | `WIN-ID-01` | `GetFileInformationByHandle` | Open non-pipe handle | Volume serial + 64-bit file index | Pair can compare two handles on a computer | Remote partial/failure; ReFS 64-bit value not guaranteed unique; IDs may change/reuse | Equivalent strength to 128-bit identity | Zero + `GetLastError` | Filesystem/network dependent | None documented | Diagnostic fallback only, never silent downgrade | If 128-bit identity is required but unavailable, classify unsupported | `CONFIRMED_OFFICIAL` | `MS-BHFI` |
 | `C-FINAL-PATH` | `WIN-ID-01`, `WIN-VOLUME-01` | `GetFinalPathNameByHandleW` | Open file/directory handle and valid flags | Opened/final DOS/GUID/NT path representation | Returns a path representation for the handle | SMB normalized queries and GUID forms can fail; path aliases exist | Identity, root membership, or temporal stability | Zero/size result + `GetLastError` | SMB/Mount Manager/provider dependent | None documented | Display/provenance diagnostic only | Never authorize from path equality; query failure does not erase handle evidence | `CONFIRMED_OFFICIAL` | `MS-GFPH` |
 | `C-TOCTOU` | `WIN-TOCTOU-01` | Retained handles + reopen + identity/type recheck | All earlier contracts and deterministic concurrent actor | Evidence that observed handles match at comparison points | Handles bind queries to opened objects; identity can compare open handles | Directory enumeration is not a snapshot; changes may or may not appear | Race-free traversal, absence, or whole-operation atomicity | Any mismatch/suspected mutation must be bounded failure | Timing/filesystem/filter dependent | None | Proposed detection protocol, not proof | No retry-to-success loop; mismatch/inconclusive/duplicate/missing evidence rejects | `PARTIALLY_CONFIRMED` | `MS-NTQUERYDIR`, `MS-NTQUERYDIREX`, `MS-FILEIDINFO`, `MS-BHFI` |
 | `C-DRIVE` | `WIN-DRIVE-01` | `GetDriveTypeW` | Root path with trailing slash | Fixed/removable/remote/other/unknown class | Returns documented drive class | Fixed includes flash; not USB identity; class is path/mapping-time evidence | Local trusted volume or stable mapping | `DRIVE_UNKNOWN` / `DRIVE_NO_ROOT_DIR` are non-success classifications | SMB/volume-management limits | None | Reject non-fixed and unknown in proposed initial scope | Anything other than agreed fixed/local evidence rejects | `CONFIRMED_OFFICIAL` | `MS-DRIVETYPE` |
 | `C-DOSMAP` | `WIN-DRIVE-01` | `QueryDosDeviceW` | DOS device name without trailing slash; bounded multi-string | Current mapping first, historical undeleted mappings later | Exposes DOS-device namespace junction mapping | Local/global namespace and caller context affect result; mapping can change | Stable canonical identity or automatic `SUBST` verdict | Zero + `GetLastError`; `ERROR_INSUFFICIENT_BUFFER` retry | Session/context dependent | None | Correlate drive letter with native target at bounded times | Multiple/changed/unexpected target or namespace uncertainty rejects | `PARTIALLY_CONFIRMED` | `MS-QDD` |
 | `C-VOLUME-PATH` | `WIN-VOLUME-01` | `GetVolumePathNameW`, `GetVolumeNameForVolumeMountPointW`, `GetVolumePathNamesForVolumeNameW` | Valid Win32 path/mount/GUID forms and bounded buffers | Mount point, first GUID path, and associated path list | Documents path/GUID/mount relationships | Follows junctions; invalid trailing elements may still succeed; SMB unsupported; ReFS mount limits | Whole candidate validation or identity of opened object | Win32 errors; `ERROR_MORE_DATA` for path list | Mount Manager, filesystem, network dependent | None | Mapping evidence only, correlated with retained handle | Path-only success never authorizes; missing/mismatch/unsupported rejects | `PARTIALLY_CONFIRMED` | `MS-GVPN`, `MS-GVNMP`, `MS-GVPNVN` |
-| `C-VOLUME-HANDLE` | `WIN-VOLUME-01` | `GetVolumeInformationByHandleW` | Retained file/directory handle | FS name, formatted serial, component limit, capability flags | Information is associated with the supplied handle | SMB volume-management unsupported; capability flag is not per-object state | GUID mapping equality or filesystem safety | Zero + `GetLastError` | Filesystem/provider dependent | None | Prefer over path-only volume information and correlate with `FILE_ID_INFO` | Unsupported FS, serial/FS mismatch, or unknown capability rejects | `CONFIRMED_OFFICIAL` | `MS-GVIBH`, `MS-FILEIDINFO` |
+| `C-VOLUME-HANDLE` | `WIN-VOLUME-01` | `GetVolumeInformationByHandleW` | Retained file/directory handle | FS name, format-assigned `DWORD` serial, component limit, capability flags | Information is associated with the supplied handle | SMB volume-management unsupported; capability flag is not per-object state | GUID mapping equality, filesystem safety, or identity equivalence with `FILE_ID_INFO` | Zero + `GetLastError` | Filesystem/provider dependent | None | Use filesystem name, capabilities, and auxiliary volume information; do not use its serial as a file-identity field | Unsupported FS or unknown capability rejects; no rejection from cross-API serial inequality | `CONFIRMED_OFFICIAL` | `MS-GVIBH` |
+| `C-VOLUME-SERIAL-CROSS` | `WIN-ID-01`, `WIN-VOLUME-01` | `GetVolumeInformationByHandleW.lpVolumeSerialNumber` versus `FILE_ID_INFO.VolumeSerialNumber` | Values obtained from their respective documented APIs | `DWORD` format-assigned serial versus `ULONGLONG` serial paired with `FILE_ID_128` | Each API documents its own returned field and use | Microsoft does not document equality, truncation, extension, or another mapping between the two serial forms | Any direct cross-API serial equality invariant | No comparison is authorized; query failures remain in their owning API contract | API, filesystem, provider, and OS dependent | None | Keep the fields typed and scoped to their own contracts | Never reject, accept, or derive identity from direct cross-API serial comparison | `NOT_DOCUMENTED` | `MS-GVIBH`, `MS-FILEIDINFO` |
 | `C-CASE` | `WIN-CASE-01` | `GetFileInformationByHandleEx(FileCaseSensitiveInfo)` / `FILE_CASE_SENSITIVE_INFO` | Retained directory handle; supported OS/FS | Per-directory flags intended by enum/header | Enum and SDK structure/flag exist; per-directory feature is official from Windows 10 build 17107 | `GetFileInformationByHandleEx` valid-class table omits the class; no Learn call/error/support contract; inheritance has exceptions | That this exact Win32 call is supported on each target tuple | Treat invalid class/not supported/unknown flags as unknown | Windows build and filesystem dependent; NTFS feature | Query should need only appropriate read/query access, but exact right not documented | Query every retained directory; do not infer from parent/volume | Enabled, unknown flag, unsupported class, or query failure rejects | `CONTRADICTORY` | `MS-GFIBHE`, `MS-FILECLASS`, `MS-CASE-CONCEPT`, `MS-SDK-26100` |
 
 ## 5. Contract Conclusions by Area
@@ -134,11 +141,16 @@ one component. PalGuard must impose and validate the single-component rule.
 
 `FILE_OPEN_REPARSE_POINT` bypasses normal reparse processing for the target
 object. It does not retroactively make an absolute multi-component open safe and
-does not alone protect intermediate ancestors. `OBJ_DONT_REPARSE` adds a
-security-oriented reject-on-reparse name-parse contract. The omitted
-`FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT` compatibility must not be
-assumed; the next specification must define a separate no-follow directory-open
-strategy and an explicit candidate profile for later validation.
+does not alone protect intermediate ancestors. The generic `OBJECT_ATTRIBUTES`
+documentation defines `OBJ_DONT_REPARSE` and
+`STATUS_REPARSE_POINT_ENCOUNTERED`, but the user-mode `NtCreateFile`
+documentation permits only zero or `OBJ_CASE_INSENSITIVE` for `Attributes` and
+does not list `OBJ_DONT_REPARSE`. PalGuard therefore must not assume that
+`NtCreateFile + OBJ_DONT_REPARSE` is supported. Unknown, unsupported, or
+unexpected statuses fail closed. The omitted
+`FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT` compatibility also must not be
+assumed; the next specification must define separate no-follow directory-open
+candidate profiles for later synthetic validation.
 
 Directory observation should request only required metadata/list/traverse
 rights, use `FILE_OPEN`, declare share access explicitly, and omit
@@ -191,6 +203,14 @@ identity or close all races. Official documentation for legacy IDs explicitly
 allows reuse or change, and warns that the ReFS 64-bit ID is not guaranteed
 unique.
 
+The `FILE_ID_INFO.VolumeSerialNumber` field is an `ULONGLONG` used together with
+`FILE_ID_128` for open-handle identity comparison. It is a different documented
+contract from the format-assigned `DWORD` serial returned by
+`GetVolumeInformationByHandleW`. Microsoft does not document that these fields
+are equal or define a conversion between them. PalGuard may compare complete
+`FILE_ID_INFO` pairs from two handles, but must not directly compare the two
+API serial values.
+
 `GetFinalPathNameByHandleW` is diagnostic path evidence, not authority. Aliases,
 mounts, provider behavior, SMB restrictions, and namespace presentation prevent
 path-string equality from replacing handle identity.
@@ -205,9 +225,11 @@ its namespace depends on caller context.
 The volume-path APIs describe mount point, GUID path, and associated drive/folder
 paths. They are path- and Mount-Manager-based evidence, follow some junctions,
 and have explicit SMB/ReFS restrictions. `GetVolumeInformationByHandleW` is
-stronger for the actually opened object, but still must be correlated with
-`FILE_ID_INFO` and mapping evidence. Unknown, remote, unsupported, changed, or
-disagreeing classifications reject.
+stronger for the actually opened object and supplies filesystem name,
+capabilities, and auxiliary volume information. Its `DWORD` serial is not an
+identity-comparison substitute for `FILE_ID_INFO` and must not be directly
+compared with `FILE_ID_INFO.VolumeSerialNumber`. Unknown, remote, unsupported,
+changed, or disagreeing same-contract mapping classifications reject.
 
 ### 5.6 Case sensitivity
 
@@ -218,10 +240,26 @@ Microsoft documents per-directory case-sensitive state and the SDK defines
 page defines the call/error/support contract. The exact Win32 query is therefore
 not closed by official documentation.
 
+`OBJECT_ATTRIBUTES.OBJ_CASE_INSENSITIVE` is separately documented to ignore case
+when matching `ObjectName` against existing names. Microsoft does not document
+its exact interaction or precedence with per-directory case-sensitive state,
+nor safe selection behavior when a directory contains entries whose names differ
+only by case.
+
 The future lab specification must query each retained directory independently,
 include unsupported/unknown-flag cases, and evaluate a documented native
 alternative if needed. It must not infer a child's state from a parent or from
-the volume capability `FILE_CASE_SENSITIVE_SEARCH`.
+the volume capability `FILE_CASE_SENSITIVE_SEARCH`. Its minimum matrix is:
+
+- `Attributes = 0`;
+- `Attributes = OBJ_CASE_INSENSITIVE`;
+- case-insensitive parent;
+- case-sensitive parent;
+- multiple child entries whose names differ only by case; and
+- case-state unknown or query failure.
+
+PalGuard must not treat an open as successful containment when the relevant
+directory case state cannot be confirmed or case-only selection is ambiguous.
 
 ## 6. Composed Security Contract
 
@@ -233,13 +271,13 @@ This is a proposed contract, not an implementation or verified algorithm.
 | 2 | Classify drive, DOS-device, mount, GUID, filesystem, and volume mapping | Officially supported primitives + PalGuard correlation policy | Mapping races, `SUBST`, remote/removable and unsupported lanes |
 | 3 | Establish a trusted root directory handle | Official open primitive; unresolved composition | Exact no-reparse bootstrap profile |
 | 4 | Split the remainder into bounded single components | PalGuard-imposed precondition | Limits and reserved-name corpus |
-| 5 | Open each component relative to retained parent with no-follow semantics | Officially supported primitive; PalGuard single-component constraint | Exact option/access/share matrix |
-| 6 | Inspect attribute, tag, type, identity, volume, and case state on handle | Officially supported primitives, except case query remains contradictory | OS/filesystem capability and error corpus |
+| 5 | Open each component relative to retained parent with candidate no-follow and explicit case-comparison semantics | Official open primitive; `OBJ_DONT_REPARSE` user-mode applicability and case-state interaction unresolved | Exact option/access/share/attribute matrix |
+| 6 | Inspect attribute, tag, type, `FILE_ID_INFO`, auxiliary volume information, and case state on handle | Officially supported primitives, except case query remains contradictory | OS/filesystem capability and error corpus |
 | 7 | Reject every reparse, unsupported, inconsistent, or unknown component | PalGuard fail-closed policy | Synthetic negative fixtures |
 | 8 | Enumerate only through retained directory handle | Officially supported primitive | Candidate selection and end/error bounds |
 | 9 | Treat every entry name as bounded untrusted input | PalGuard-imposed precondition | Malformed/duplicate/mutation corpus |
 | 10 | Reopen child relative to retained parent | Officially supported primitive | Replacement schedules |
-| 11 | Compare opened child identity, volume, and type | Officially supported evidence + PalGuard policy | ID support/reuse and mismatch behavior |
+| 11 | Compare opened child type and complete `FILE_ID_INFO` pair; correlate volume/mapping evidence without cross-API serial equality | Officially supported evidence + PalGuard policy | ID support/reuse and same-contract mismatch behavior |
 | 12 | Retain handle through observation | Proposed capability discipline | Lifetime, cancellation, resource bounds, race results |
 
 ```text
@@ -247,7 +285,7 @@ lexically restrict drive-absolute candidate
 → classify drive / DOS-device / volume mapping
 → establish trusted root handle
 → split into bounded single components
-→ open each component parent-relative and no-follow
+→ open each component parent-relative with candidate no-follow semantics
 → inspect attribute / reparse tag / type / identity
 → reject every reparse or unsupported component
 → enumerate only through retained directory handle
@@ -280,7 +318,7 @@ codes or implementation.
 | unsupported filesystem/control | invalid-device-request/not-supported/error | `UNSUPPORTED_FILESYSTEM` | Reject or classify environment unsupported |
 | unknown reparse tag | tag not in reviewed set | `UNKNOWN_REPARSE_TAG` | Reject even if payload appears path-like |
 | identity mismatch | PalGuard comparison result | `IDENTITY_MISMATCH` | Reject and report unstable observation |
-| volume mismatch | PalGuard correlation result | `VOLUME_MISMATCH` | Reject root/child observation |
+| volume mismatch | Same-contract handle identity pair, GUID/mount mapping, filesystem, or other documented correlation result; never direct cross-API serial inequality | `VOLUME_MISMATCH` | Reject root/child observation |
 | case-sensitivity unknown | unsupported/query failure/unknown flags | `CASE_SENSITIVITY_UNKNOWN` | Reject accepted scope |
 | concurrent mutation suspected | duplicate/missing/change/mismatch evidence | `CONCURRENT_MUTATION_SUSPECTED` | Stop boundedly; no success conversion |
 | unexpected `NTSTATUS` / Win32 error | any unrecognized code | `UNEXPECTED_OS_ERROR` | Fail closed; retain original API/code/context |
@@ -295,14 +333,14 @@ Diagnostics must be bounded and redact user path content.
 | Evidence ID | Decision | Officially closed portion | Remaining evidence |
 | --- | --- | --- | --- |
 | `WIN-ROOT-01` | `PARTIALLY_CLOSED` | Native directory/volume opens and root-relative naming exist | Safe bootstrap and drive/volume/mapping correlation |
-| `WIN-OPEN-01` | `REQUIRES_SYNTHETIC_VALIDATION` | `RootDirectory`, `FILE_OPEN`, access/share/options, no-follow building blocks | Exact single-component option/access/error matrix |
+| `WIN-OPEN-01` | `REQUIRES_SYNTHETIC_VALIDATION` | `RootDirectory`, `FILE_OPEN`, access/share/options, generic `OBJ_DONT_REPARSE`, and `OBJ_CASE_INSENSITIVE` building blocks | User-mode `OBJ_DONT_REPARSE` support and exact single-component option/access/attribute/error matrix |
 | `WIN-REPARSE-01` | `REQUIRES_SYNTHETIC_VALIDATION` | Handle tag query, no-follow target open, reparse payload retrieval | All tag/filesystem/filter contradictions and unknowns |
 | `WIN-ENUM-01` | `REQUIRES_SYNTHETIC_VALIDATION` | Retained-handle enumeration, restart/continuation and native buffer/end contract | Primitive choice, Win32 end/errors, mutation corpus |
-| `WIN-ID-01` | `REQUIRES_SYNTHETIC_VALIDATION` | Open-handle volume + 128-bit ID comparison contract | Availability, reuse/change, replace/rename schedules |
+| `WIN-ID-01` | `REQUIRES_SYNTHETIC_VALIDATION` | Complete `FILE_ID_INFO` pairs compare open handles | Availability, reuse/change, replace/rename schedules; no cross-API serial equality |
 | `WIN-TOCTOU-01` | `REQUIRES_SYNTHETIC_VALIDATION` | Retained-handle and comparison building blocks | Deterministic concurrency results; no official snapshot guarantee |
 | `WIN-DRIVE-01` | `REQUIRES_SYNTHETIC_VALIDATION` | Drive classes and DOS-device mapping query | `SUBST`, mapped drive, removable, namespace and mapping-change corpus |
-| `WIN-VOLUME-01` | `REQUIRES_SYNTHETIC_VALIDATION` | Mount/GUID/path APIs and handle-bound volume information | Correlation across NTFS/ReFS/SMB/unsupported providers |
-| `WIN-CASE-01` | `PARTIALLY_CLOSED` | Per-directory feature and SDK enum/structure/flag exist | Exact supported handle query, OS/FS/error/unknown-flag behavior |
+| `WIN-VOLUME-01` | `REQUIRES_SYNTHETIC_VALIDATION` | Mount/GUID/path APIs and handle-bound filesystem/capability/auxiliary volume information | Same-contract correlation across NTFS/ReFS/SMB/unsupported providers; cross-API serial equality is `NOT_DOCUMENTED` |
+| `WIN-CASE-01` | `PARTIALLY_CLOSED` | Per-directory feature, SDK enum/structure/flag, and generic `OBJ_CASE_INSENSITIVE` comparison contract exist | Exact supported handle query and interaction of both attribute values with case-insensitive/case-sensitive parents, case-only children, OS/FS/error/unknown states |
 
 No evidence row is runtime `PASS`. In particular, `WIN-TOCTOU-01` cannot be
 closed without a controlled concurrency lab. Official documentation explicitly
