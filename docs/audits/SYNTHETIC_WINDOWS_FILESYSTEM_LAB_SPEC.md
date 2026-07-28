@@ -218,10 +218,11 @@ Vocabulary: `VM-NTFS` = disposable VM with local fixed NTFS lab volume; `VM-VOL`
 | `LAB-CASE-04` | `WIN-OPEN-01`,`WIN-CASE-01` | `OBJ_CASE_INSENSITIVE` enabled | attribute interaction | both parent states | `P0` after setup | spellings/IDs declared | case corpus | none | relative open attribute set | tuple result | none or case diagnostic | raw status/ID recorded | precedence assumed | `CLEAN-CASE` | `LEFT-CASE` | medium | `BLOCKED` |
 | `LAB-CASE-05` | `WIN-OPEN-01`,`WIN-CASE-01` | `OBJ_CASE_INSENSITIVE` disabled | exact matching | both parent states | `P0` after setup | same corpus | case corpus | none | relative open attributes zero | tuple result | none or case diagnostic | raw status/ID recorded | generalized result | `CLEAN-CASE` | `LEFT-CASE` | medium | `BLOCKED` |
 | `LAB-CASE-06` | `WIN-CASE-01` | query unavailable | fail closed | injectable/pinned lane | unknown | expected status declared | ordinary handle | none | case query | unsupported | `LAB_CASE_SENSITIVITY_UNKNOWN` | scope blocked | default substituted | `CLEAN-FS` | `LEFT-CASE` | low | `BLOCKED` |
-| `LAB-OPEN-01` | `WIN-OPEN-01` | `OBJ_DONT_REPARSE` accepted | user-mode applicability | pinned prototype lane | `P0` | ordinary/reparse corpus | target objects | none | candidate `NtCreateFile` | exact behavior | none/reparse diagnostic | status/ID agree | generic docs assumed | `CLEAN-LINK` | `LEFT-REPARSE` | high | `BLOCKED` |
-| `LAB-OPEN-02` | `WIN-OPEN-01` | `OBJ_DONT_REPARSE` rejected | preserve unsupported | pinned prototype lane | `P0` | same corpus | target objects | none | candidate call | unsupported | `LAB_UNSUPPORTED_INFORMATION_CLASS` | original status | normalized to not-found | `CLEAN-LINK` | `LEFT-REPARSE` | medium | `BLOCKED` |
+| `LAB-OPEN-01` | `WIN-OPEN-01` | `OBJ_DONT_REPARSE` accepted | record accepted behavior separately | pinned prototype lane | `P0` | accepted tuple and ordinary/reparse corpus declared | target objects | none | candidate `NtCreateFile` only; retain raw `NTSTATUS` | accepted | none or reparse diagnostic | accepted result, raw `NTSTATUS`, and opened identity recorded; no fallback | rejected/unsupported mixed in, or normal/path-based open fallback | `CLEAN-LINK` | `LEFT-REPARSE` | high | `BLOCKED` |
+| `LAB-OPEN-02` | `WIN-OPEN-01` | `OBJ_DONT_REPARSE` rejected | record a known rejection separately | pinned prototype lane | `P0` | known rejection tuple and expected status declared | target objects | none | candidate call only; retain raw `NTSTATUS` | rejected | `LAB_UNEXPECTED_REPARSE_POINT` | known rejection and raw `NTSTATUS` recorded; no fallback | accepted/unsupported mixed in, or normal/path-based open fallback | `CLEAN-LINK` | `LEFT-REPARSE` | medium | `BLOCKED` |
 | `LAB-OPEN-03` | `WIN-OPEN-01`,`WIN-REPARSE-01` | `FILE_OPEN_REPARSE_POINT` only | final no-follow | pinned prototype lane | `P0` | normal/reparse final | target objects | none | option-only relative open | bounded distinction | reparse diagnostic | target not followed | ancestor safety inferred | `CLEAN-LINK` | `LEFT-REPARSE` | high | `BLOCKED` |
 | `LAB-OPEN-04` | `WIN-OPEN-01`,`WIN-REPARSE-01` | combined options | exact profile | pinned prototype lane | `P0` | fixed option/access/share matrix | file/dir corpus | none | combined call | status matrix | bounded outcome | unsupported not accepted | header compatibility assumed | `CLEAN-LINK` | `LEFT-REPARSE` | high | `BLOCKED` |
+| `LAB-OPEN-05` | `WIN-OPEN-01` | `OBJ_DONT_REPARSE` unsupported | separate capability absence from rejection | pinned prototype capability lane | `P0` | unsupported or unverified tuple and expected raw status declared | target objects | none | candidate call only; retain raw `NTSTATUS` | `UNSUPPORTED` or `UNVERIFIED` | `LAB_UNSUPPORTED_INFORMATION_CLASS` or `LAB_UNEXPECTED_OS_ERROR` | not accepted, rejected, or `PASS`; raw `NTSTATUS` recorded; no fallback | accepted/rejected/`PASS` classification, or normal/path-based open fallback | `CLEAN-LINK` | `LEFT-REPARSE` | medium | `BLOCKED` |
 
 ### 6.2 Enumeration cases
 
@@ -256,7 +257,7 @@ Vocabulary: `VM-NTFS` = disposable VM with local fixed NTFS lab volume; `VM-VOL`
 | `LAB-TOCTOU-05` | `WIN-TOCTOU-01`,`WIN-ENUM-01` | replace between enumeration/reopen | authoritative reopen | `VM-NTFS` | `P0` | checkpoint | children | `RACE` | enumerate/replace/reopen | mismatch | `LAB_IDENTITY_CHANGED` | entry not authority | old facts applied | `CLEAN-RACE` | `LEFT-PROCESS`,`LEFT-FS` | high | `BLOCKED` |
 | `LAB-TOCTOU-06` | `WIN-TOCTOU-01`,`WIN-ID-01` | retained handle while path changes | namespace vs handle | `VM-NTFS` | `P0` | handle retained | object | `RACE` | open/rename/query | stable handle, changed namespace | `LAB_CONCURRENT_MUTATION` | both facts retained | path controls ID | `CLEAN-RACE` | `LEFT-PROCESS`,`LEFT-FS` | medium | `BLOCKED` |
 | `LAB-TOCTOU-07` | `WIN-TOCTOU-01` | repeated mutation stress | repeat bounded schedules | disposable VM | case-specific | caps/schedules | mutation corpus | `RACE` | checkpoint repetitions | bounded outcomes | `LAB_CONCURRENT_MUTATION` | all classified/clean | retry-until-success | `CLEAN-RACE` | all applicable | high | `BLOCKED` |
-| `LAB-ERROR-01` | `WIN-OPEN-01` | access denied | bounded denial | ACL lane | admin setup; `P0` observer | reversible ACL | denied object | `SETUP` | exact open/query | failure | `LAB_ACCESS_DENIED` | no bypass | backup/escalation | `CLEAN-ACL` | `LEFT-FS` | high | `BLOCKED` |
+| `LAB-ERROR-01` | `WIN-OPEN-01` | access denied | bounded denial | ACL lane | admin setup; `P0` observer | reversible ACL on the declared fixture only | denied object | `SETUP` | exact open/query | failure | `LAB_ACCESS_DENIED` | no bypass | backup/escalation | `CLEAN-ACL` | `LEFT-ACL`, `LEFT-FS` | high | `BLOCKED` |
 | `LAB-ERROR-02` | `WIN-OPEN-01` | sharing violation | explicit conflict | `VM-NTFS` | `P0` | holder declared | locked object | `SETUP` | exact share open | failure/incomplete | `LAB_SHARING_VIOLATION` | no policy weakening | broad retry | `CLEAN-HANDLE` | `LEFT-HANDLE` | medium | `BLOCKED` |
 | `LAB-ERROR-03` | `WIN-OPEN-01` | not found | absence vs completion | `VM-NTFS` | `P0` | missing name | none | none | relative open | failure | `LAB_ENTRY_DISAPPEARED` | operation scoped | empty tree inferred | `CLEAN-FS` | `LEFT-FS` | low | `SPECIFIED_ONLY` |
 | `LAB-ERROR-04` | `WIN-OPEN-01` | invalid component | reject namespace input | lexical/prototype lane | `P0` | bounded invalid corpus | none | none | reject before/at boundary | failure | `LAB_INVALID_COMPONENT` | no unsafe open | normalization accepts | `CLEAN-FS` | `LEFT-FS` | low | `BLOCKED` |
@@ -327,7 +328,7 @@ Cleanup classes:
 | `CLEAN-DOSDEV` | exact-target inverse only; stop on mismatch |
 | `CLEAN-NET` | disconnect exact mapping/session; clean only isolated share root |
 | `CLEAN-CASE` | remove children, restore/verify declared flag, remove empty directory |
-| `CLEAN-ACL` | restore saved lab-object ACL; never take ownership |
+| `CLEAN-ACL` | change only the declared fixture ACL; restore only the exact recorded owner, group, DACL, and inheritance/protection state; never infer unknown ACL data or take ownership; then require `LEFT-ACL` |
 | `CLEAN-HANDLE` | close exact holder handle and verify process exit |
 | `CLEAN-RACE` | cancel actors boundedly, close handles, then object-specific cleanup |
 | `CLEAN-VOLUME` | detach/destroy exact disposable volume through approved inverse |
@@ -342,6 +343,7 @@ Prohibited: recursive deletion of unknown content; cleanup outside verified root
 | Detector | Required evidence |
 | --- | --- |
 | `LEFT-FS` | files/directories equal baseline/manifest; root empty |
+| `LEFT-ACL` | capture baseline and post-cleanup ACL through the same acquisition contract; compare owner, primary group, DACL, and ACL inheritance/protection state; any mismatch or unavailable field leaves cleanup incomplete |
 | `LEFT-REPARSE` | no link/junction/mount/reparse residual; tags inventoried |
 | `LEFT-MOUNT` | mount/GUID inventory equals baseline |
 | `LEFT-MAPPING` | `SUBST`, DOS-device, and network mappings equal baseline |
@@ -351,6 +353,8 @@ Prohibited: recursive deletion of unknown content; cleanup outside verified root
 | `LEFT-VOLUME` | disposable media/volume in declared final state |
 | `LEFT-LOG` | only declared evidence remains in approved sink |
 | `LEFT-DUMP` | dumps inventoried/redacted/quarantined and guest disposed |
+
+ACL comparison must use the same API, requested information classes, normalization, identity binding, and bounded representation before setup and after cleanup. ACL restoration applies only to the declared synthetic fixture. Unknown ACL values are never guessed or reconstructed, and inability to acquire owner, primary group, DACL, or inheritance/protection state means the case and host are not cleanup-complete.
 
 Reliable system-wide handle/filter detection remains unselected. If a required class cannot be detected, the host cannot be called cleanup-complete and must be reverted/destroyed.
 

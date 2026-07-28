@@ -32,7 +32,7 @@ Stage Base: c26dfb8cea2b1a5a07191f1c1be36afdc1ec931f
 Primary Document: docs/audits/SYNTHETIC_WINDOWS_FILESYSTEM_LAB_SPEC.md
 ```
 
-The branch and commit above are historical confirmation values, not a substitute
+The branch and base commit above are historical confirmation values, not a substitute
 for checking the live repository.
 
 ## 2. Current Product Boundary
