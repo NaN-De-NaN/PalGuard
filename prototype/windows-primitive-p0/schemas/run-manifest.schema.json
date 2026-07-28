@@ -1,0 +1,126 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "palguard.p0.run-manifest/1",
+  "title": "PalGuard P0 run manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "runId",
+    "createdAt",
+    "controllerBuildId",
+    "environmentTupleId",
+    "labBoundaryId",
+    "labRoot",
+    "labRootRef",
+    "labRootRelativeComponents",
+    "expectedRootType",
+    "expectedRootIdentity",
+    "cases",
+    "artifactSinkRef",
+    "ownership",
+    "limits"
+  ],
+  "properties": {
+    "schemaVersion": { "const": "palguard.p0.run-manifest/1" },
+    "runId": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+    "createdAt": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "controllerBuildId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "environmentTupleId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "labBoundaryId": { "const": "PALGUARD-P0-LAB-V1" },
+    "labRoot": {
+      "type": "string",
+      "pattern": "^C:\\\\PalGuard-Lab\\\\stage2-cne-p0\\\\runs\\\\[0-9a-f]{32}\\\\root$"
+    },
+    "labRootRef": {
+      "type": "string",
+      "pattern": "^runs\\\\[0-9a-f]{32}\\\\root$"
+    },
+    "labRootRelativeComponents": {
+      "type": "array",
+      "prefixItems": [
+        { "const": "runs" },
+        { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+        { "const": "root" }
+      ],
+      "items": false,
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "expectedRootType": { "const": "directory" },
+    "expectedRootIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["volumeSerialNumber", "fileId128"],
+      "properties": {
+        "volumeSerialNumber": { "type": "string", "pattern": "^[0-9a-f]{16}$" },
+        "fileId128": { "type": "string", "pattern": "^[0-9a-f]{32}$" }
+      }
+    },
+    "cases": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "caseId",
+          "evidenceIds",
+          "phase",
+          "childComponent",
+          "expectedObjectKind",
+          "requestedOperationProfileId",
+          "expectedSupportDisposition"
+        ],
+        "properties": {
+          "caseId": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "evidenceIds": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 64,
+            "items": { "type": "string", "minLength": 1, "maxLength": 128 }
+          },
+          "phase": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "childComponent": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "pattern": "^(?!\\.\\.?$)(?!.*[\\\\/:*?\"<>|\\u0000-\\u001f])(?!(?i:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\\..*)?$).+[^. ]$"
+          },
+          "expectedObjectKind": { "enum": ["file", "directory"] },
+          "requestedOperationProfileId": { "const": "P0_CHILD_OPEN_V1" },
+          "expectedSupportDisposition": {
+            "enum": ["SUPPORTED", "REJECTED", "UNSUPPORTED", "UNVERIFIED", "FAILED"]
+          }
+        }
+      }
+    },
+    "artifactSinkRef": {
+      "type": "string",
+      "pattern": "^C:\\\\PalGuard-Lab\\\\stage2-cne-p0\\\\runs\\\\[0-9a-f]{32}\\\\evidence$"
+    },
+    "ownership": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["controller", "observer", "destructiveOperations"],
+      "properties": {
+        "controller": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "observer": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "destructiveOperations": { "const": false }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["maxManifestBytes", "maxArtifactBytes", "maxRunBytes", "maxCases", "maxChildComponentBytes"],
+      "properties": {
+        "maxManifestBytes": { "const": 1048576 },
+        "maxArtifactBytes": { "const": 8388608 },
+        "maxRunBytes": { "const": 67108864 },
+        "maxCases": { "const": 64 },
+        "maxChildComponentBytes": { "const": 255 }
+      }
+    }
+  }
+}

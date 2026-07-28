@@ -1,0 +1,85 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "p0_identity.hpp"
+#include "support_state.hpp"
+
+namespace palguard::p0 {
+
+inline constexpr std::string_view kManifestSchema = "palguard.p0.run-manifest/1";
+inline constexpr std::string_view kBoundaryId = "PALGUARD-P0-LAB-V1";
+inline constexpr std::string_view kExpectedRootType = "directory";
+inline constexpr std::uint64_t kManifestMaximumBytes = 1'048'576ULL;
+inline constexpr std::uint64_t kArtifactMaximumBytes = 8'388'608ULL;
+inline constexpr std::uint64_t kRunMaximumBytes = 67'108'864ULL;
+inline constexpr std::uint64_t kMaximumCases = 64ULL;
+inline constexpr std::uint64_t kMaximumChildComponentBytes = 255ULL;
+
+inline constexpr wchar_t kLabParentPath[] = L"C:\\PalGuard-Lab\\stage2-cne-p0";
+
+struct ManifestLimits final {
+  std::uint64_t maxManifestBytes = 0;
+  std::uint64_t maxArtifactBytes = 0;
+  std::uint64_t maxRunBytes = 0;
+  std::uint64_t maxCases = 0;
+  std::uint64_t maxChildComponentBytes = 0;
+};
+
+struct ManifestCase final {
+  std::string caseId;
+  std::vector<std::string> evidenceIds;
+  std::string phase;
+  std::string childComponent;
+  std::string expectedObjectKind;
+  std::string requestedOperationProfileId;
+  SupportState expectedSupportDisposition = SupportState::Unverified;
+};
+
+struct ManifestOwnership final {
+  std::string controller;
+  std::string observer;
+  bool destructiveOperations = true;
+};
+
+struct Manifest final {
+  std::string schemaVersion;
+  std::string runId;
+  std::string createdAt;
+  std::string controllerBuildId;
+  std::string environmentTupleId;
+  std::string labBoundaryId;
+  std::string labRoot;
+  std::string labRootRef;
+  std::vector<std::string> labRootRelativeComponents;
+  std::string expectedRootType;
+  FileIdentity expectedRootIdentity{};
+  std::vector<ManifestCase> cases;
+  std::string artifactSinkRef;
+  ManifestOwnership ownership{};
+  ManifestLimits limits{};
+
+  std::wstring manifestPath;
+  std::wstring labRootPath;
+  std::wstring evidencePath;
+};
+
+struct ManifestReadResult final {
+  bool success = false;
+  Manifest manifest{};
+  OperationError error{};
+};
+
+[[nodiscard]] bool ParseRunIdArgument(std::wstring_view argument, std::string& runId) noexcept;
+[[nodiscard]] bool IsValidRunId(std::string_view runId) noexcept;
+[[nodiscard]] bool IsValidChildComponent(std::string_view childComponent) noexcept;
+[[nodiscard]] ManifestReadResult ReadAndValidateManifest(std::string_view runId) noexcept;
+[[nodiscard]] ManifestReadResult ParseAndValidateManifest(std::string_view payload,
+                                                           std::string_view expectedRunId) noexcept;
+[[nodiscard]] std::wstring ToWideAscii(std::string_view value) noexcept;
+
+}  // namespace palguard::p0

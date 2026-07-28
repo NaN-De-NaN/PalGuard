@@ -1,0 +1,802 @@
+#include "manifest.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <limits>
+#include <map>
+#include <string>
+#include <utility>
+
+#include "p0_root_open.hpp"
+
+namespace palguard::p0 {
+
+namespace {
+
+enum class JsonKind { Null, Boolean, Number, String, Array, Object };
+
+struct JsonValue final {
+  JsonKind kind = JsonKind::Null;
+  bool booleanValue = false;
+  std::string scalar;
+  std::vector<JsonValue> array;
+  std::vector<std::pair<std::string, JsonValue>> object;
+};
+
+class JsonParser final {
+ public:
+  explicit JsonParser(const std::string_view input) : input_(input) {}
+
+  [[nodiscard]] bool Parse(JsonValue& value) noexcept {
+    if (!ParseValue(value)) {
+      return false;
+    }
+    SkipWhitespace();
+    return position_ == input_.size();
+  }
+
+ private:
+  void SkipWhitespace() noexcept {
+    while (position_ < input_.size()) {
+      const unsigned char character = static_cast<unsigned char>(input_[position_]);
+      if (character != ' ' && character != '\t' && character != '\r' && character != '\n') {
+        break;
+      }
+      ++position_;
+    }
+  }
+
+  [[nodiscard]] bool ParseValue(JsonValue& value) noexcept {
+    SkipWhitespace();
+    if (position_ >= input_.size()) {
+      return false;
+    }
+
+    switch (input_[position_]) {
+      case 'n':
+        return ParseLiteral("null", JsonKind::Null, value);
+      case 't':
+        return ParseLiteral("true", JsonKind::Boolean, value, true);
+      case 'f':
+        return ParseLiteral("false", JsonKind::Boolean, value, false);
+      case '"':
+        value.kind = JsonKind::String;
+        return ParseString(value.scalar);
+      case '[':
+        return ParseArray(value);
+      case '{':
+        return ParseObject(value);
+      default:
+        if (input_[position_] == '-' || std::isdigit(static_cast<unsigned char>(input_[position_])) != 0) {
+          value.kind = JsonKind::Number;
+          return ParseNumber(value.scalar);
+        }
+        return false;
+    }
+  }
+
+  [[nodiscard]] bool ParseLiteral(const std::string_view literal,
+                                  const JsonKind kind,
+                                  JsonValue& value,
+                                  const bool booleanValue = false) noexcept {
+    if (input_.substr(position_, literal.size()) != literal) {
+      return false;
+    }
+    position_ += literal.size();
+    value.kind = kind;
+    value.booleanValue = booleanValue;
+    return true;
+  }
+
+  [[nodiscard]] bool ParseString(std::string& value) noexcept {
+    if (position_ >= input_.size() || input_[position_] != '"') {
+      return false;
+    }
+    ++position_;
+    value.clear();
+    while (position_ < input_.size()) {
+      const unsigned char character = static_cast<unsigned char>(input_[position_++]);
+      if (character == '"') {
+        return IsValidUtf8(value);
+      }
+      if (character < 0x20U || character == 0U) {
+        return false;
+      }
+      if (character != '\\') {
+        value.push_back(static_cast<char>(character));
+        continue;
+      }
+
+      if (position_ >= input_.size()) {
+        return false;
+      }
+      const char escaped = input_[position_++];
+      switch (escaped) {
+        case '"':
+        case '\\':
+        case '/':
+          value.push_back(escaped);
+          break;
+        case 'b':
+          value.push_back('\b');
+          break;
+        case 'f':
+          value.push_back('\f');
+          break;
+        case 'n':
+          value.push_back('\n');
+          break;
+        case 'r':
+          value.push_back('\r');
+          break;
+        case 't':
+          value.push_back('\t');
+          break;
+        default:
+          return false;
+      }
+    }
+    return false;
+  }
+
+  [[nodiscard]] bool ParseNumber(std::string& value) noexcept {
+    const std::size_t start = position_;
+    if (input_[position_] == '-') {
+      ++position_;
+    }
+    if (position_ >= input_.size()) {
+      return false;
+    }
+    if (input_[position_] == '0') {
+      ++position_;
+      if (position_ < input_.size() && std::isdigit(static_cast<unsigned char>(input_[position_])) != 0) {
+        return false;
+      }
+    } else {
+      if (std::isdigit(static_cast<unsigned char>(input_[position_])) == 0) {
+        return false;
+      }
+      while (position_ < input_.size() && std::isdigit(static_cast<unsigned char>(input_[position_])) != 0) {
+        ++position_;
+      }
+    }
+
+    if (position_ < input_.size() && input_[position_] == '.') {
+      ++position_;
+      const std::size_t fractionStart = position_;
+      while (position_ < input_.size() && std::isdigit(static_cast<unsigned char>(input_[position_])) != 0) {
+        ++position_;
+      }
+      if (fractionStart == position_) {
+        return false;
+      }
+    }
+
+    if (position_ < input_.size() && (input_[position_] == 'e' || input_[position_] == 'E')) {
+      ++position_;
+      if (position_ < input_.size() && (input_[position_] == '+' || input_[position_] == '-')) {
+        ++position_;
+      }
+      const std::size_t exponentStart = position_;
+      while (position_ < input_.size() && std::isdigit(static_cast<unsigned char>(input_[position_])) != 0) {
+        ++position_;
+      }
+      if (exponentStart == position_) {
+        return false;
+      }
+    }
+
+    value.assign(input_.substr(start, position_ - start));
+    return true;
+  }
+
+  [[nodiscard]] bool ParseArray(JsonValue& value) noexcept {
+    ++position_;
+    value.kind = JsonKind::Array;
+    value.array.clear();
+    SkipWhitespace();
+    if (position_ < input_.size() && input_[position_] == ']') {
+      ++position_;
+      return true;
+    }
+
+    while (position_ < input_.size()) {
+      JsonValue item;
+      if (!ParseValue(item)) {
+        return false;
+      }
+      value.array.push_back(std::move(item));
+      SkipWhitespace();
+      if (position_ >= input_.size()) {
+        return false;
+      }
+      if (input_[position_] == ']') {
+        ++position_;
+        return true;
+      }
+      if (input_[position_] != ',') {
+        return false;
+      }
+      ++position_;
+    }
+    return false;
+  }
+
+  [[nodiscard]] bool ParseObject(JsonValue& value) noexcept {
+    ++position_;
+    value.kind = JsonKind::Object;
+    value.object.clear();
+    SkipWhitespace();
+    if (position_ < input_.size() && input_[position_] == '}') {
+      ++position_;
+      return true;
+    }
+
+    while (position_ < input_.size()) {
+      std::string key;
+      if (!ParseString(key)) {
+        return false;
+      }
+      if (FindField(value, key) != nullptr) {
+        return false;
+      }
+      SkipWhitespace();
+      if (position_ >= input_.size() || input_[position_] != ':') {
+        return false;
+      }
+      ++position_;
+      JsonValue child;
+      if (!ParseValue(child)) {
+        return false;
+      }
+      value.object.emplace_back(std::move(key), std::move(child));
+      SkipWhitespace();
+      if (position_ >= input_.size()) {
+        return false;
+      }
+      if (input_[position_] == '}') {
+        ++position_;
+        return true;
+      }
+      if (input_[position_] != ',') {
+        return false;
+      }
+      ++position_;
+      SkipWhitespace();
+    }
+    return false;
+  }
+
+  [[nodiscard]] static const JsonValue* FindField(const JsonValue& object,
+                                                   const std::string_view key) noexcept {
+    for (const auto& [name, value] : object.object) {
+      if (name == key) {
+        return &value;
+      }
+    }
+    return nullptr;
+  }
+
+  [[nodiscard]] static bool IsValidUtf8(const std::string_view value) noexcept {
+    std::size_t index = 0;
+    while (index < value.size()) {
+      const unsigned char first = static_cast<unsigned char>(value[index++]);
+      if (first <= 0x7FU) {
+        continue;
+      }
+
+      std::size_t continuationCount = 0;
+      std::uint32_t codePoint = 0;
+      std::uint32_t minimum = 0;
+      if (first >= 0xC2U && first <= 0xDFU) {
+        continuationCount = 1;
+        codePoint = first & 0x1FU;
+        minimum = 0x80U;
+      } else if (first >= 0xE0U && first <= 0xEFU) {
+        continuationCount = 2;
+        codePoint = first & 0x0FU;
+        minimum = 0x800U;
+      } else if (first >= 0xF0U && first <= 0xF4U) {
+        continuationCount = 3;
+        codePoint = first & 0x07U;
+        minimum = 0x10000U;
+      } else {
+        return false;
+      }
+      if (index + continuationCount > value.size()) {
+        return false;
+      }
+      for (std::size_t count = 0; count < continuationCount; ++count) {
+        const unsigned char continuation = static_cast<unsigned char>(value[index++]);
+        if ((continuation & 0xC0U) != 0x80U) {
+          return false;
+        }
+        codePoint = (codePoint << 6U) | (continuation & 0x3FU);
+      }
+      if (codePoint < minimum || codePoint > 0x10FFFFU ||
+          (codePoint >= 0xD800U && codePoint <= 0xDFFFU)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  std::string_view input_;
+  std::size_t position_ = 0;
+};
+
+[[nodiscard]] const JsonValue* Field(const JsonValue& object, const std::string_view name) noexcept {
+  if (object.kind != JsonKind::Object) {
+    return nullptr;
+  }
+  for (const auto& [key, value] : object.object) {
+    if (key == name) {
+      return &value;
+    }
+  }
+  return nullptr;
+}
+
+[[nodiscard]] bool HasOnlyFields(const JsonValue& object,
+                                 const std::initializer_list<std::string_view> allowed) noexcept {
+  if (object.kind != JsonKind::Object) {
+    return false;
+  }
+  for (const auto& [key, value] : object.object) {
+    static_cast<void>(value);
+    bool accepted = false;
+    for (const std::string_view candidate : allowed) {
+      if (key == candidate) {
+        accepted = true;
+        break;
+      }
+    }
+    if (!accepted) {
+      return false;
+    }
+  }
+  return true;
+}
+
+[[nodiscard]] bool IsSafeText(const std::string_view value) noexcept {
+  if (value.empty()) {
+    return false;
+  }
+  for (const unsigned char character : value) {
+    if (character == 0U || character < 0x20U) {
+      return false;
+    }
+  }
+  return true;
+}
+
+[[nodiscard]] bool GetString(const JsonValue& object,
+                             const std::string_view fieldName,
+                             std::string& output) noexcept {
+  const JsonValue* value = Field(object, fieldName);
+  if (value == nullptr || value->kind != JsonKind::String || !IsSafeText(value->scalar)) {
+    return false;
+  }
+  output = value->scalar;
+  return true;
+}
+
+[[nodiscard]] bool ParseUnsigned(const JsonValue& value, std::uint64_t& output) noexcept {
+  if (value.kind != JsonKind::Number || value.scalar.empty()) {
+    return false;
+  }
+  std::uint64_t parsed = 0;
+  for (const unsigned char character : value.scalar) {
+    if (character < '0' || character > '9') {
+      return false;
+    }
+    const std::uint64_t digit = static_cast<std::uint64_t>(character - '0');
+    if (parsed > (std::numeric_limits<std::uint64_t>::max() - digit) / 10ULL) {
+      return false;
+    }
+    parsed = (parsed * 10ULL) + digit;
+  }
+  output = parsed;
+  return true;
+}
+
+[[nodiscard]] int HexValue(const char character) noexcept {
+  if (character >= '0' && character <= '9') {
+    return character - '0';
+  }
+  if (character >= 'a' && character <= 'f') {
+    return character - 'a' + 10;
+  }
+  return -1;
+}
+
+[[nodiscard]] bool ParseHexBytes(const std::string_view value,
+                                 std::uint8_t* output,
+                                 const std::size_t outputSize) noexcept {
+  if (value.size() != outputSize * 2U) {
+    return false;
+  }
+  for (std::size_t index = 0; index < outputSize; ++index) {
+    const int high = HexValue(value[index * 2U]);
+    const int low = HexValue(value[index * 2U + 1U]);
+    if (high < 0 || low < 0) {
+      return false;
+    }
+    output[index] = static_cast<std::uint8_t>((high << 4) | low);
+  }
+  return true;
+}
+
+[[nodiscard]] bool ParseState(const std::string_view value, SupportState& output) noexcept {
+  if (value == "SUPPORTED") {
+    output = SupportState::Supported;
+  } else if (value == "REJECTED") {
+    output = SupportState::Rejected;
+  } else if (value == "UNSUPPORTED") {
+    output = SupportState::Unsupported;
+  } else if (value == "UNVERIFIED") {
+    output = SupportState::Unverified;
+  } else if (value == "FAILED") {
+    output = SupportState::Failed;
+  } else {
+    return false;
+  }
+  return true;
+}
+
+[[nodiscard]] std::string ExpectedRootPath(const std::string_view runId) {
+  return "C:\\PalGuard-Lab\\stage2-cne-p0\\runs\\" + std::string(runId) + "\\root";
+}
+
+[[nodiscard]] std::string ExpectedEvidencePath(const std::string_view runId) {
+  return "C:\\PalGuard-Lab\\stage2-cne-p0\\runs\\" + std::string(runId) + "\\evidence";
+}
+
+[[nodiscard]] std::wstring ExpectedManifestPath(const std::string_view runId) {
+  return std::wstring(kLabParentPath) + L"\\control\\" + ToWideAscii(runId) + L"\\run-manifest.json";
+}
+
+void CloseManifestHandle(WinHandle& handle, OperationError& error) noexcept {
+  if (handle.valid() && !handle.Close()) {
+    error.supportState = SupportState::Failed;
+    error.family = ErrorFamily::CleanupFailed;
+    error.cleanupWin32Error = handle.close_result().rawWin32Error;
+    error.hasCleanupWin32Error = true;
+  }
+}
+
+}  // namespace
+
+bool IsValidRunId(const std::string_view runId) noexcept {
+  if (runId.size() != 32U) {
+    return false;
+  }
+  for (const char character : runId) {
+    if (!((character >= '0' && character <= '9') || (character >= 'a' && character <= 'f'))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool ParseRunIdArgument(const std::wstring_view argument, std::string& runId) noexcept {
+  constexpr std::wstring_view prefix = L"--run-id=";
+  if (argument.size() <= prefix.size() || argument.substr(0, prefix.size()) != prefix) {
+    return false;
+  }
+  const std::wstring_view wideRunId = argument.substr(prefix.size());
+  if (wideRunId.size() != 32U) {
+    return false;
+  }
+  runId.clear();
+  runId.reserve(wideRunId.size());
+  for (const wchar_t character : wideRunId) {
+    if (character > 0x7FU) {
+      return false;
+    }
+    runId.push_back(static_cast<char>(character));
+  }
+  return IsValidRunId(runId);
+}
+
+bool IsValidChildComponent(const std::string_view childComponent) noexcept {
+  if (childComponent.empty() || childComponent.size() > kMaximumChildComponentBytes ||
+      childComponent == "." || childComponent == ".." || childComponent.front() == ' ' ||
+      childComponent.back() == ' ' || childComponent.back() == '.') {
+    return false;
+  }
+  for (const unsigned char character : childComponent) {
+    if (character > 0x7FU || character == 0U || character < 0x20U || character == ':' ||
+        character == '\\' || character == '/' || character == '"' || character == '*' ||
+        character == '?' || character == '<' || character == '>' || character == '|') {
+      return false;
+    }
+  }
+
+  std::string deviceName;
+  for (const char character : childComponent) {
+    if (character == '.') {
+      break;
+    }
+    deviceName.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(character))));
+  }
+  if (deviceName == "CON" || deviceName == "PRN" || deviceName == "AUX" || deviceName == "NUL") {
+    return false;
+  }
+  if (deviceName.size() == 4U &&
+      (deviceName.starts_with("COM") || deviceName.starts_with("LPT")) &&
+      deviceName.back() >= '1' && deviceName.back() <= '9') {
+    return false;
+  }
+  return true;
+}
+
+std::wstring ToWideAscii(const std::string_view value) noexcept {
+  std::wstring output;
+  output.reserve(value.size());
+  for (const unsigned char character : value) {
+    if (character > 0x7FU) {
+      return {};
+    }
+    output.push_back(static_cast<wchar_t>(character));
+  }
+  return output;
+}
+
+ManifestReadResult ParseAndValidateManifest(const std::string_view payload,
+                                            const std::string_view expectedRunId) noexcept {
+  ManifestReadResult result;
+  if (!IsValidRunId(expectedRunId) || payload.empty() || payload.size() > kManifestMaximumBytes) {
+    result.error = MakeInputError(ErrorFamily::InputInvalid);
+    return result;
+  }
+
+  JsonValue root;
+  JsonParser parser(payload);
+  if (!parser.Parse(root) || !HasOnlyFields(root, {"schemaVersion", "runId", "createdAt", "controllerBuildId",
+                                                   "environmentTupleId", "labBoundaryId", "labRoot", "labRootRef",
+                                                   "labRootRelativeComponents", "expectedRootType", "expectedRootIdentity",
+                                                   "cases", "artifactSinkRef", "ownership", "limits"})) {
+    result.error = MakeInputError(ErrorFamily::InputInvalid);
+    return result;
+  }
+
+  Manifest manifest;
+  if (!GetString(root, "schemaVersion", manifest.schemaVersion) || manifest.schemaVersion != kManifestSchema ||
+      !GetString(root, "runId", manifest.runId) || manifest.runId != expectedRunId ||
+      !GetString(root, "createdAt", manifest.createdAt) || !GetString(root, "controllerBuildId", manifest.controllerBuildId) ||
+      !GetString(root, "environmentTupleId", manifest.environmentTupleId) ||
+      !GetString(root, "labBoundaryId", manifest.labBoundaryId) || manifest.labBoundaryId != kBoundaryId ||
+      !GetString(root, "labRoot", manifest.labRoot) || !GetString(root, "labRootRef", manifest.labRootRef) ||
+      !GetString(root, "expectedRootType", manifest.expectedRootType) || manifest.expectedRootType != kExpectedRootType ||
+      !GetString(root, "artifactSinkRef", manifest.artifactSinkRef)) {
+    result.error = MakeInputError(ErrorFamily::InputInvalid);
+    return result;
+  }
+
+  const std::string expectedRoot = ExpectedRootPath(expectedRunId);
+  const std::string expectedEvidence = ExpectedEvidencePath(expectedRunId);
+  if (manifest.labRoot != expectedRoot || manifest.labRootRef != ("runs\\" + std::string(expectedRunId) + "\\root") ||
+      manifest.artifactSinkRef != expectedEvidence) {
+    result.error = MakeInputError(ErrorFamily::BoundaryRejected);
+    return result;
+  }
+
+  const JsonValue* rootComponents = Field(root, "labRootRelativeComponents");
+  if (rootComponents == nullptr || rootComponents->kind != JsonKind::Array || rootComponents->array.size() != 3U) {
+    result.error = MakeInputError(ErrorFamily::BoundaryRejected);
+    return result;
+  }
+  const std::array<std::string_view, 3> expectedComponents{"runs", expectedRunId, "root"};
+  for (std::size_t index = 0; index < expectedComponents.size(); ++index) {
+    if (rootComponents->array[index].kind != JsonKind::String ||
+        rootComponents->array[index].scalar != expectedComponents[index]) {
+      result.error = MakeInputError(ErrorFamily::BoundaryRejected);
+      return result;
+    }
+    manifest.labRootRelativeComponents.push_back(rootComponents->array[index].scalar);
+  }
+
+  const JsonValue* expectedIdentity = Field(root, "expectedRootIdentity");
+  if (expectedIdentity == nullptr ||
+      !HasOnlyFields(*expectedIdentity, {"volumeSerialNumber", "fileId128"})) {
+    result.error = MakeInputError(ErrorFamily::InputInvalid);
+    return result;
+  }
+  std::string volumeSerial;
+  std::string fileId;
+  if (!GetString(*expectedIdentity, "volumeSerialNumber", volumeSerial) || volumeSerial.size() != 16U ||
+      !GetString(*expectedIdentity, "fileId128", fileId) || fileId.size() != 32U ||
+      !ParseHexBytes(fileId, manifest.expectedRootIdentity.fileId128.data(), manifest.expectedRootIdentity.fileId128.size()) ||
+      !ParseHexBytes(volumeSerial, reinterpret_cast<std::uint8_t*>(&manifest.expectedRootIdentity.volumeSerialNumber),
+                     sizeof(manifest.expectedRootIdentity.volumeSerialNumber))) {
+    result.error = MakeInputError(ErrorFamily::InputInvalid);
+    return result;
+  }
+  if (manifest.expectedRootIdentity.volumeSerialNumber == 0ULL ||
+      std::all_of(manifest.expectedRootIdentity.fileId128.begin(), manifest.expectedRootIdentity.fileId128.end(),
+                  [](const std::uint8_t byte) { return byte == 0U; })) {
+    result.error = MakeInputError(ErrorFamily::InputInvalid);
+    return result;
+  }
+
+  const JsonValue* cases = Field(root, "cases");
+  if (cases == nullptr || cases->kind != JsonKind::Array || cases->array.empty() ||
+      cases->array.size() > kMaximumCases) {
+    result.error = MakeInputError(ErrorFamily::InputInvalid);
+    return result;
+  }
+  for (const JsonValue& caseValue : cases->array) {
+    if (!HasOnlyFields(caseValue, {"caseId", "evidenceIds", "phase", "childComponent", "expectedObjectKind",
+                                   "requestedOperationProfileId", "expectedSupportDisposition"})) {
+      result.error = MakeInputError(ErrorFamily::InputInvalid);
+      return result;
+    }
+    ManifestCase manifestCase;
+    std::string disposition;
+    if (!GetString(caseValue, "caseId", manifestCase.caseId) ||
+        !GetString(caseValue, "phase", manifestCase.phase) ||
+        !GetString(caseValue, "childComponent", manifestCase.childComponent) ||
+        !GetString(caseValue, "expectedObjectKind", manifestCase.expectedObjectKind) ||
+        !GetString(caseValue, "requestedOperationProfileId", manifestCase.requestedOperationProfileId) ||
+        !GetString(caseValue, "expectedSupportDisposition", disposition) ||
+        !IsValidChildComponent(manifestCase.childComponent) ||
+        (manifestCase.expectedObjectKind != "file" && manifestCase.expectedObjectKind != "directory") ||
+        manifestCase.requestedOperationProfileId != "P0_CHILD_OPEN_V1" ||
+        !ParseState(disposition, manifestCase.expectedSupportDisposition)) {
+      result.error = MakeInputError(ErrorFamily::InputInvalid);
+      return result;
+    }
+    const JsonValue* evidenceIds = Field(caseValue, "evidenceIds");
+    if (evidenceIds == nullptr || evidenceIds->kind != JsonKind::Array || evidenceIds->array.empty() ||
+        evidenceIds->array.size() > 64U) {
+      result.error = MakeInputError(ErrorFamily::InputInvalid);
+      return result;
+    }
+    for (const JsonValue& evidenceId : evidenceIds->array) {
+      if (evidenceId.kind != JsonKind::String || !IsSafeText(evidenceId.scalar)) {
+        result.error = MakeInputError(ErrorFamily::InputInvalid);
+        return result;
+      }
+      manifestCase.evidenceIds.push_back(evidenceId.scalar);
+    }
+    for (const ManifestCase& existing : manifest.cases) {
+      if (existing.caseId == manifestCase.caseId) {
+        result.error = MakeInputError(ErrorFamily::InputInvalid);
+        return result;
+      }
+    }
+    manifest.cases.push_back(std::move(manifestCase));
+  }
+
+  const JsonValue* ownership = Field(root, "ownership");
+  if (ownership == nullptr || !HasOnlyFields(*ownership, {"controller", "observer", "destructiveOperations"}) ||
+      !GetString(*ownership, "controller", manifest.ownership.controller) ||
+      !GetString(*ownership, "observer", manifest.ownership.observer)) {
+    result.error = MakeInputError(ErrorFamily::InputInvalid);
+    return result;
+  }
+  const JsonValue* destructiveOperations = Field(*ownership, "destructiveOperations");
+  if (destructiveOperations == nullptr || destructiveOperations->kind != JsonKind::Boolean ||
+      destructiveOperations->booleanValue) {
+    result.error = MakeInputError(ErrorFamily::BoundaryRejected);
+    return result;
+  }
+  manifest.ownership.destructiveOperations = false;
+
+  const JsonValue* limits = Field(root, "limits");
+  if (limits == nullptr ||
+      !HasOnlyFields(*limits, {"maxManifestBytes", "maxArtifactBytes", "maxRunBytes", "maxCases",
+                               "maxChildComponentBytes"})) {
+    result.error = MakeInputError(ErrorFamily::InputInvalid);
+    return result;
+  }
+  const JsonValue* maxManifestBytes = Field(*limits, "maxManifestBytes");
+  const JsonValue* maxArtifactBytes = Field(*limits, "maxArtifactBytes");
+  const JsonValue* maxRunBytes = Field(*limits, "maxRunBytes");
+  const JsonValue* maxCases = Field(*limits, "maxCases");
+  const JsonValue* maxChildComponentBytes = Field(*limits, "maxChildComponentBytes");
+  if (maxManifestBytes == nullptr || maxArtifactBytes == nullptr || maxRunBytes == nullptr ||
+      maxCases == nullptr || maxChildComponentBytes == nullptr ||
+      !ParseUnsigned(*maxManifestBytes, manifest.limits.maxManifestBytes) ||
+      !ParseUnsigned(*maxArtifactBytes, manifest.limits.maxArtifactBytes) ||
+      !ParseUnsigned(*maxRunBytes, manifest.limits.maxRunBytes) ||
+      !ParseUnsigned(*maxCases, manifest.limits.maxCases) ||
+      !ParseUnsigned(*maxChildComponentBytes, manifest.limits.maxChildComponentBytes) ||
+      manifest.limits.maxManifestBytes != kManifestMaximumBytes ||
+      manifest.limits.maxArtifactBytes != kArtifactMaximumBytes ||
+      manifest.limits.maxRunBytes != kRunMaximumBytes || manifest.limits.maxCases != kMaximumCases ||
+      manifest.limits.maxChildComponentBytes != kMaximumChildComponentBytes) {
+    result.error = MakeInputError(ErrorFamily::ObservationLimitExceeded);
+    return result;
+  }
+
+  manifest.manifestPath = ExpectedManifestPath(expectedRunId);
+  manifest.labRootPath = ToWideAscii(manifest.labRoot);
+  manifest.evidencePath = ToWideAscii(manifest.artifactSinkRef);
+  if (manifest.labRootPath.empty() || manifest.evidencePath.empty()) {
+    result.error = MakeInputError(ErrorFamily::BoundaryRejected);
+    return result;
+  }
+
+  result.success = true;
+  result.manifest = std::move(manifest);
+  result.error.supportState = SupportState::Supported;
+  result.error.family = ErrorFamily::HostStateUnknown;
+  return result;
+}
+
+ManifestReadResult ReadAndValidateManifest(const std::string_view runId) noexcept {
+  ManifestReadResult result;
+  if (!IsValidRunId(runId)) {
+    result.error = MakeInputError(ErrorFamily::InputInvalid);
+    return result;
+  }
+
+  const std::wstring manifestPath = ExpectedManifestPath(runId);
+  const HANDLE rawHandle = CreateFileW(manifestPath.c_str(),
+                                       profile::kManifestReadDesiredAccess,
+                                       profile::kManifestReadShareMode,
+                                       nullptr,
+                                       profile::kManifestReadCreationDisposition,
+                                       profile::kManifestReadFlags,
+                                       nullptr);
+  if (rawHandle == INVALID_HANDLE_VALUE) {
+    const DWORD error = GetLastError();
+    result.error = MakeWin32Error(error);
+    return result;
+  }
+
+  WinHandle manifestHandle(rawHandle);
+  const TagObservation tag = QueryTagInfo(manifestHandle.get());
+  if (!tag.success) {
+    result.error = tag.error;
+    CloseManifestHandle(manifestHandle, result.error);
+    return result;
+  }
+  if ((tag.fileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0U ||
+      (tag.fileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0U || tag.reparseTag != 0U) {
+    result.error = MakeInputError(ErrorFamily::ObjectTypeRejected);
+    CloseManifestHandle(manifestHandle, result.error);
+    return result;
+  }
+
+  LARGE_INTEGER fileSize{};
+  if (!GetFileSizeEx(manifestHandle.get(), &fileSize)) {
+    const DWORD error = GetLastError();
+    result.error = MakeWin32Error(error);
+    CloseManifestHandle(manifestHandle, result.error);
+    return result;
+  }
+  if (fileSize.QuadPart <= 0 || static_cast<std::uint64_t>(fileSize.QuadPart) > kManifestMaximumBytes ||
+      fileSize.QuadPart > static_cast<LONGLONG>(std::numeric_limits<DWORD>::max())) {
+    result.error = MakeInputError(ErrorFamily::ObservationLimitExceeded);
+    CloseManifestHandle(manifestHandle, result.error);
+    return result;
+  }
+
+  std::string payload(static_cast<std::size_t>(fileSize.QuadPart), '\0');
+  DWORD bytesRead = 0;
+  if (!ReadFile(manifestHandle.get(), payload.data(), static_cast<DWORD>(payload.size()), &bytesRead, nullptr)) {
+    const DWORD error = GetLastError();
+    result.error = MakeWin32Error(error);
+    CloseManifestHandle(manifestHandle, result.error);
+    return result;
+  }
+  if (bytesRead != payload.size()) {
+    result.error = MakeInputError(ErrorFamily::ArtifactIncomplete);
+    CloseManifestHandle(manifestHandle, result.error);
+    return result;
+  }
+  if (!manifestHandle.Close()) {
+    result.error.supportState = SupportState::Failed;
+    result.error.family = ErrorFamily::CleanupFailed;
+    result.error.cleanupWin32Error = manifestHandle.close_result().rawWin32Error;
+    result.error.hasCleanupWin32Error = true;
+    return result;
+  }
+
+  return ParseAndValidateManifest(payload, runId);
+}
+
+}  // namespace palguard::p0

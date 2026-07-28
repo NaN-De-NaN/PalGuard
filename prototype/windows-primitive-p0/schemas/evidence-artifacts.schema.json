@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "palguard.p0.evidence-artifacts/1",
+  "title": "PalGuard P0 evidence artifacts",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "runId", "artifactName", "records", "reasonCodes"],
+  "properties": {
+    "schemaVersion": { "const": "palguard.p0.evidence/1" },
+    "runId": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+    "artifactName": {
+      "enum": [
+        "run-manifest.json",
+        "environment.json",
+        "primitive-results.jsonl",
+        "handle-identity.jsonl",
+        "errors.jsonl",
+        "cleanup-result.json",
+        "leftovers.json",
+        "recovery-result.json",
+        "run-summary.json"
+      ]
+    },
+    "records": {
+      "type": "array",
+      "maxItems": 4096,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schemaVersion",
+          "runId",
+          "caseId",
+          "evidenceId",
+          "phase",
+          "timestamp",
+          "monotonicSequence",
+          "operation",
+          "requestedOperation",
+          "observedResult",
+          "supportState",
+          "rawWin32Error",
+          "rawNtStatus",
+          "handleIdentity",
+          "volumeIdentity",
+          "cleanupState",
+          "toolchainTuple",
+          "artifactHash",
+          "reasonCodes"
+        ],
+        "properties": {
+          "schemaVersion": { "const": "palguard.p0.evidence/1" },
+          "runId": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+          "caseId": { "type": ["string", "null"], "maxLength": 128 },
+          "evidenceId": { "type": ["string", "null"], "maxLength": 128 },
+          "phase": { "type": ["string", "null"], "maxLength": 64 },
+          "timestamp": { "type": ["string", "null"], "maxLength": 128 },
+          "monotonicSequence": { "type": ["integer", "null"], "minimum": 0 },
+          "operation": { "type": ["string", "null"], "maxLength": 128 },
+          "requestedOperation": { "type": ["string", "null"], "maxLength": 128 },
+          "observedResult": { "type": ["object", "array", "string", "boolean", "number", "null"] },
+          "supportState": {
+            "type": ["string", "null"],
+            "enum": ["SUPPORTED", "REJECTED", "UNSUPPORTED", "UNVERIFIED", "FAILED", null]
+          },
+          "rawWin32Error": { "type": ["integer", "null"], "minimum": 0 },
+          "rawNtStatus": { "type": ["integer", "null"] },
+          "handleIdentity": { "type": ["object", "null"] },
+          "volumeIdentity": { "type": ["object", "null"] },
+          "cleanupState": { "type": ["object", "null"] },
+          "toolchainTuple": { "type": ["object", "null"] },
+          "artifactHash": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
+          "reasonCodes": {
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": { "type": "string", "minLength": 1, "maxLength": 128 }
+          }
+        }
+      }
+    },
+    "reasonCodes": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": { "type": "string", "minLength": 1, "maxLength": 128 }
+    }
+  },
+  "$defs": {
+    "sizeLimits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["maxArtifactBytes", "maxRunBytes"],
+      "properties": {
+        "maxArtifactBytes": { "const": 8388608 },
+        "maxRunBytes": { "const": 67108864 }
+      }
+    }
+  }
+}
