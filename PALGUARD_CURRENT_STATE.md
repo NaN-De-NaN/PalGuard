@@ -13,10 +13,12 @@
 ## 1. Current Decision
 
 ```text
-Stage: Stage 2-CNE-B — Synthetic Windows Filesystem Lab Specification
+Stage: Stage 2-CNE-C — Isolated Windows Primitive Prototype Plan
 Stage Status: COMPLETED
-Planning Decision: GO_LAB_SPECIFICATION_ONLY
-Stage Decision: GO_ISOLATED_PRIMITIVE_PROTOTYPE_PLANNING
+Stage 2-CNE-B: COMPLETE
+Stage 2-CNE-C: planning document completed
+Planning Decision: GO_ISOLATED_PRIMITIVE_PROTOTYPE_IMPLEMENTATION_REVIEW
+Prototype Implementation Authorization: NOT GRANTED
 Lab Execution Authorization: NOT GRANTED
 Native Route Decision: NONE
 Overall Decision: NO_GO_EVIDENCE_INSUFFICIENT
@@ -27,13 +29,24 @@ Implementation Authorization: NOT GRANTED
 Last confirmed Stage reference:
 
 ```text
+Branch: audit/stage2cne-c-isolated-primitive-prototype-plan
+Primary Document: docs/audits/ISOLATED_WINDOWS_PRIMITIVE_PROTOTYPE_PLAN.md
+```
+
+The branch reference above is a historical confirmation value, not a substitute
+for checking the live repository.
+
+Previous confirmed Stage history is retained below:
+
+```text
+Stage: Stage 2-CNE-B — Synthetic Windows Filesystem Lab Specification
+Stage Status: COMPLETED
+Planning Decision: GO_LAB_SPECIFICATION_ONLY
+Stage Decision: GO_ISOLATED_PRIMITIVE_PROTOTYPE_PLANNING
 Branch: audit/stage2cne-b-synthetic-windows-lab-spec
 Stage Base: c26dfb8cea2b1a5a07191f1c1be36afdc1ec931f
 Primary Document: docs/audits/SYNTHETIC_WINDOWS_FILESYSTEM_LAB_SPEC.md
 ```
-
-The branch and base commit above are historical confirmation values, not a substitute
-for checking the live repository.
 
 ## 2. Current Product Boundary
 
@@ -86,6 +99,10 @@ Not authorized:
   including privilege lanes, deterministic mutation checkpoints, cleanup,
   leftover detection, evidence artifacts, and fail-closed future Gates. It did
   not create fixtures or execute the lab.
+- Stage 2-CNE-C planned a disposable, evidence-only Windows primitive
+  prototype and limited its first slice to root/open/identity observation. It
+  did not implement the prototype, create fixtures, execute a lab, select a
+  native route, or authorize production integration.
 
 ### Current blocker
 
@@ -106,7 +123,7 @@ Blocking evidence areas include:
 - Synthetic Windows filesystem lab results
 - Final supported, unsupported, and unverified environment matrix
 
-## 4. Safety Record for Stage 2-CNE-B
+## 4. Safety Record for Stage 2-CNE-C
 
 ```text
 Save data touched: NO
@@ -120,23 +137,26 @@ Build or Electron configuration changed: NO
 Package, install, or signing executed: NO
 IPC, preload, or Renderer changed: NO
 Mutation added: NO
+Lab executed: NO
+Native route selected: NO
 ```
 
 ## 5. Next Gate
 
-There is no automatic implementation or lab-execution step after Stage 2-CNE-B.
+There is no automatic implementation or lab-execution step after Stage 2-CNE-C.
 
-The sole next Stage candidate is a planning Stage:
+The sole next Gate candidate is:
 
 ```text
-Isolated Windows Primitive Feasibility Prototype Planning
+GO_ISOLATED_PRIMITIVE_PROTOTYPE_IMPLEMENTATION_REVIEW
 ```
 
-That candidate may plan only a minimal disposable prototype and executable lab
-manifests for the specified `WIN-*` evidence. It does not authorize prototype
-implementation, fixture creation, privileged setup, lab execution, native
-dependency addition, route selection, Electron integration, or Palworld access.
-Every later Stage requires separate approval.
+That Gate may review whether a future implementation Stage can be safely
+authorized for the P0 root/open/identity evidence-only harness. It does not
+authorize prototype implementation, compilation, fixture creation, privileged
+setup, lab execution, native dependency addition, route selection, Electron
+integration, production use, or Palworld access. Every later Stage requires
+separate approval.
 
 ## 6. Stop Condition
 
