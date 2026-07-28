@@ -133,8 +133,10 @@ Read-only observation on 2026-07-28:
 | Windows SDK | 10.0.26100.0 |
 | x64 `kernel32.lib` / `ntdll.lib` | present / present |
 | CMake | not found; not required |
-| Latest official stable observed | Visual Studio 2026 18.7.4 |
-| Latest official stable release date | 2026-07-14 |
+| Latest official stable observed | Visual Studio 2026 18.8.1 |
+| Latest official stable release date | 2026-07-22 |
+| Latest major update observed | Visual Studio 2026 18.8.0 |
+| Latest major update release date | 2026-07-14 |
 | Installed frozen tuple | Build Tools 2026 18.5.0 |
 | Update performed | NO |
 
@@ -153,7 +155,11 @@ Microsoft material rechecked on 2026-07-28:
 - [`/utf-8`](https://learn.microsoft.com/en-us/cpp/build/reference/utf-8-set-source-and-executable-character-sets-to-utf-8)
 - [linker `/WX`](https://learn.microsoft.com/en-us/cpp/build/reference/wx-treat-linker-warnings-as-errors)
 
-Build Tools are covered by the Visual Studio 2026 lifecycle; MSBuild is the native C++ project system; installed command files select the host/target/toolset/SDK environment. Microsoft release notes identify 18.7.4, released 2026-07-14, as the latest official stable observed on 2026-07-28. The installed 18.5.0 tuple is older but is a complete non-preview stable-channel installation.
+Build Tools are covered by the Visual Studio 2026 lifecycle; MSBuild is the native C++ project system; installed command files select the host/target/toolset/SDK environment. Microsoft release notes identify Visual Studio 2026 18.8.1, released 2026-07-22, as the latest official stable observed on 2026-07-28, and identify the July Update 18.8.0, released 2026-07-14, as the latest major update. The installed 18.5.0 tuple is older but is a complete non-preview stable-channel installation.
+
+The versions are intentionally distinct: `18.8.1` is the latest stable patch release at review time; `18.8.0` is the latest major update; and `18.5.0` is the installed frozen tuple permitted for this source/build Stage.
+
+The 18.5.0 tuple remains accepted because it is already installed, on the Stable channel, not Preview/Insiders, and its exact MSVC/SDK/MSBuild tuple is fixed. It is reproducible for the source/build-only Stage, so changing the tuple by updating is unnecessary.
 
 This review does not claim that 18.5.0 is latest or generally preferred. It remains accepted only as the already-installed frozen reproducible tuple for one locally authored, exact-allowlist, offline `.vcxproj`. The project contract prohibits `InitialTargets`, pre-build, pre-link, post-build, custom-build, package restore, nonstandard imports, and executable launch. Project provenance and those prohibitions must be statically verified before MSBuild consumes the file. If that provenance or restriction cannot be proved, or if the frozen components differ, the decision becomes `HOLD_P0_AUTHORIZATION_GAPS`; no update is performed automatically.
 
@@ -161,7 +167,8 @@ This review does not claim that 18.5.0 is latest or generally preferred. It rema
 
 ```text
 Toolchain Decision: ACCEPT_INSTALLED_STABLE_TUPLE
-Latest official stable observed: Visual Studio 2026 18.7.4 (2026-07-14)
+Latest official stable observed: Visual Studio 2026 18.8.1 (2026-07-22)
+Latest major update observed: Visual Studio 2026 18.8.0 (2026-07-14)
 Installed frozen tuple: Build Tools 2026 18.5.0
 Update performed: NO
 Install / update / repair: NOT REQUIRED
