@@ -37,15 +37,17 @@ correlation, and concurrency behavior still require synthetic validation.
 ## 2. Scope, Method, and Evidence Language
 
 This Stage reviewed Microsoft official documentation, Microsoft Open
-Specifications, and the installed Windows SDK 10.0.26100.0 headers. Repository
-No intentional changes were made to repository-tracked source, tests, dependencies,
-build configuration, or tracked content other than this audit document. Validation
-commands generated or replaced ordinary disposable build/test outputs as defined by
-the existing repository scripts. Installed Windows SDK headers were referenced
-read-only for official-contract research and were not changed. No synthetic Windows
-filesystem fixture, junction, symlink, mount point, SUBST mapping, native prototype,
-or helper was created. No real Palworld environment, MOD, setting, or save data was
-read or written.
+Specifications, and the installed Windows SDK 10.0.26100.0 headers.
+No intentional changes were made to repository-tracked source, tests,
+dependencies, or build configuration. The only intentionally changed tracked
+documents in Stage 2-CNE-A were this audit document and PALGUARD_CURRENT_STATE.md.
+
+Validation commands generated or replaced ordinary disposable build/test
+outputs as defined by the existing repository scripts. Installed Windows SDK
+headers were referenced read-only for official-contract research and were not
+changed. No synthetic Windows filesystem fixture, junction, symlink, mount point,
+SUBST mapping, native prototype, or helper was created. No real Palworld
+environment, MOD, setting, or save data was read or written.
 
 Contract status values in this document are limited to:
 
