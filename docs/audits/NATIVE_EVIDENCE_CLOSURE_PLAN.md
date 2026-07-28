@@ -159,7 +159,8 @@ The following evidence remains blocking:
 18. update atomicity and rollback;
 19. addon/helper crash, hang, and resource isolation;
 20. synthetic Windows filesystem validation; and
-21. a supported Windows, architecture, drive, and filesystem matrix.
+21. a supported Windows, architecture, drive, and filesystem matrix; and
+22. verified-to-executed artifact identity and replacement resistance.
 
 These are tracked by the matrix below. A documented API surface is not proof of
 PalGuard's composed security property.
@@ -178,17 +179,18 @@ PalGuard's composed security property.
 | `WIN-VOLUME-01` | Can mount point, volume GUID, filesystem, and opened-handle identity be correlated? | A, B | Mounts can cross volume/namespace boundaries | volume correlation contract and mismatch corpus | `GetVolumePathNameW`, `GetVolumeNameForVolumeMountPointW`, `GetVolumeInformationByHandleW`, handle ID comparison | controlled mounted-volume and ordinary-volume lab | expected root/GUID/serial/filesystem agree; mount/unknown/mismatch rejects | path-only result treated as authority or unsupported volume accepted | no volume mutation outside lab; mount setup requires separate approval | `WIN-DRIVE-01`, `LAB-SYNTHETIC-01` | `DOCUMENTED_ONLY` |
 | `WIN-CASE-01` | Can per-directory case sensitivity be classified from the retained handle? | A, B | Name matching and duplicate assumptions change under case-sensitive directories | handle-query contract and mixed-case corpus | `GetFileInformationByHandleEx(FileCaseSensitiveInfo)` per retained directory | controlled Windows lab | disabled state is observed consistently for accepted scope; enabled/unknown/unavailable rejects | case-sensitive or unclassified directory accepted | no global setting changes; lab-owned directory only | `LAB-SYNTHETIC-01` | `DOCUMENTED_ONLY` |
 | `NAPI-ABI-01` | Can an addon use only a pinned stable Node-API surface under the repository Electron runtime? | A | Node-API ABI stability does not prove Electron target compatibility or addon safety | API inventory, `NAPI_VERSION`, compiler/link record | source review and runtime version probe in approved prototype | pinned Electron, headers, MSVC/SDK | no V8/libuv/unstable Node C++ dependency; target version loads and reports expected contract | non-Node-API ABI dependency, wrong headers/lib, version mismatch, or undocumented surface | Main-only; no Renderer/preload import | `VERSION-COMPAT-01`, `BUILD-REPRO-01` | `DOCUMENTED_ONLY` |
-| `NAPI-PACKAGE-01` | Does the exact addon load only from the intended packaged Electron location and fail closed otherwise? | A | development loading does not prove packaged loading | preliminary package-layout/load record, followed by final signed inventory, ASAR/unpacked path record, and load matrix | first test unsigned disposable package feasibility; after build/signing evidence, install/launch the signed package and corrupt/missing/wrong-arch variants | disposable Windows VM | final expected signed/digest-matched addon loads; every negative variant disables observation | temp extraction ambiguity, wrong binary accepted, silent fallback, or dev-only success | no application release; synthetic operation only | `NAPI-ABI-01`, provisional tuple from Official API Contract Closure | `NOT_STARTED` |
+| `ARTIFACT-EXEC-01` | Can the artifact whose signature, digest, and version were verified be proven identical to the artifact actually used by `process.dlopen` or process launch? | A, B | A path/file replacement after verification and before load/launch could execute an unverified binary | route-specific artifact binding contract, replacement-race test results, actual loaded/executed image identity record | deterministic replacement tests from post-verification through load/launch, including same-name/different-digest, duplicate, ASAR temp, and update-swap cases | disposable packaged-artifact test environment | verified artifact identity equals loaded/executed artifact identity, or a reproducible unreplaceable boundary is evidenced; uncertain binding does not start native observation | path-only preverification is treated as sufficient; post-verification replacement succeeds; executed artifact identity cannot be confirmed; or an ambiguous candidate is loaded/launched | synthetic packaged artifacts only; no real/user/Palworld paths; no native observation authorization | `BUILD-REPRO-01`, `SIGN-AUTHENTICODE-01`, `VERSION-COMPAT-01` | `NOT_STARTED` |
+| `NAPI-PACKAGE-01` | Does the exact addon load only from the intended packaged Electron location and fail closed otherwise? | A | development loading does not prove packaged loading | preliminary package-layout/load record, followed by final signed inventory, ASAR/unpacked path record, and load matrix | first test unsigned disposable package feasibility; after build/signing evidence, install/launch the signed package and corrupt/missing/wrong-arch variants | disposable Windows VM | final expected signed/digest-matched addon loads; every negative variant disables observation | temp extraction ambiguity, wrong binary accepted, silent fallback, or dev-only success | no application release; synthetic operation only | `NAPI-ABI-01`, `BUILD-REPRO-01`, `SIGN-AUTHENTICODE-01`, `VERSION-COMPAT-01`, `ARTIFACT-EXEC-01` | `NOT_STARTED` |
 | `NAPI-CRASH-01` | What happens to Main/application state on addon access violation, exception, or hang? | A | In-process native failure can terminate or block Main | crash/hang test report and recovery decision | fault-injection prototype in disposable VM | packaged Electron test VM | blast radius is explicitly accepted by final Gate; no user-data mutation or partial authority | unbounded Main hang, unsafe restart loop, or unacceptable app-wide crash impact | synthetic calls only; no persistent tokens/state | `NAPI-PACKAGE-01`, `LAB-SYNTHETIC-01` | `NOT_STARTED` |
 | `HELPER-PROTOCOL-01` | Is a fixed authenticated/versioned helper protocol bounded and non-authoritative outside Main? | B | A generic process protocol could expose arbitrary filesystem/native operations | protocol schema, parser limits, authentication/lifetime model | contract fuzzing and negative-message corpus | isolated helper prototype Stage | fixed operations only; bounded frames; version/auth/session failures reject | arbitrary paths/flags/functions, confused-deputy token, parser ambiguity, or unbounded response | Main-only launcher; no shell; no Renderer/preload protocol | `VERSION-COMPAT-01`, `LAB-SYNTHETIC-01` | `NOT_STARTED` |
 | `HELPER-ISOLATION-01` | Can helper crash/hang/resource abuse be contained and recovered without unsafe automatic restart? | B | Process isolation is only useful if lifecycle/resource policy works | process/job/timeout design and fault results | access violation, hang, oversized output, leak, exit-code tests | disposable Windows VM | Main remains responsive; handles/process terminate; observation disables; bounded manual recovery | orphan process/handle, unbounded wait/restart, partial result acceptance, or Renderer impact | least privilege; no inherited broad handles | `HELPER-PROTOCOL-01` | `NOT_STARTED` |
-| `HELPER-PACKAGE-01` | Is the exact signed helper found, launched, and verified from the packaged application? | B | Search-path substitution or version drift defeats isolation | preliminary package-layout/launch record, followed by final signed binary inventory and launch path/digest/signature/version matrix | first test unsigned disposable package feasibility; after build/signing evidence, run installed-package positive/negative launch tests | disposable Windows VM | final only expected absolute packaged artifact with matching signature/digest/protocol launches | PATH/current-directory lookup, unsigned/wrong helper accepted, or silent fallback | no shell resolution; no external executable discovery | `HELPER-PROTOCOL-01`, provisional tuple from Official API Contract Closure | `NOT_STARTED` |
+| `HELPER-PACKAGE-01` | Is the exact signed helper found, launched, and verified from the packaged application? | B | Search-path substitution or version drift defeats isolation | preliminary package-layout/launch record, followed by final signed binary inventory and launch path/digest/signature/version matrix | first test unsigned disposable package feasibility; after build/signing evidence, run installed-package positive/negative launch tests | disposable Windows VM | final only expected absolute packaged artifact with matching signature/digest/protocol launches | PATH/current-directory lookup, unsigned/wrong helper accepted, or silent fallback | no shell resolution; no external executable discovery | `HELPER-PROTOCOL-01`, `BUILD-REPRO-01`, `SIGN-AUTHENTICODE-01`, `VERSION-COMPAT-01`, `ARTIFACT-EXEC-01` | `NOT_STARTED` |
 | `BUILD-REPRO-01` | Can source, toolchain, dependencies, and artifact inventory be reproduced and traced? | A, B | Untraceable native binaries cannot be reviewed or safely updated | locked build manifest, two clean-build reports, digests, SBOM/inventory, symbols policy | repeat clean builds on pinned images and compare normalized/bitwise output per approved definition | isolated Windows CI/VM with pinned MSVC, SDK, Node/Electron inputs | complete source-to-binary trace and repeatability threshold met | undeclared input, unexplained binary delta, missing source revision, or mutable dependency | no credentials in repo/logs; no publication | official contract closure | `NOT_STARTED` |
 | `SIGN-AUTHENTICODE-01` | Can expected binaries be signed, timestamped, chain-verified, and rejected when unsigned/modified/mismatched? | A, B | Signature absence or weak verification enables substitution | SignTool transcript, certificate/timestamp policy, negative corpus, key-boundary design | sign in approved signing lane; `signtool verify /pa` plus digest/version checks | controlled signing service/VM; certificate acquisition separately approved | valid chain/timestamp/policy plus expected digest/version/protocol; all negative cases reject | warning treated as pass, expired/untimestamped behavior undefined, key exposed, modified binary accepted | no certificate purchase in this Stage; secrets outside repo | `BUILD-REPRO-01` | `DOCUMENTED_ONLY` |
-| `UPDATE-ROLLBACK-01` | Can application/native-component updates be transactionally promoted, compatible, and recoverable to last known good? | A, B | Mixed versions and partial replacement can disable or corrupt the boundary | compatibility matrix, update transaction design, failure/rollback results | install old/new combinations; interrupt replacement; corrupt/missing/signature/protocol variants | disposable installed-app VM | incompatible pair never starts observation; no partial set becomes active; verified last-known-good recovery | partial active state, unsafe downgrade, rollback loop, unsigned artifact, or state requiring user-data repair | only PalGuard-owned components; never Palworld data | `SIGN-AUTHENTICODE-01`, `VERSION-COMPAT-01` | `NOT_STARTED` |
+| `UPDATE-ROLLBACK-01` | Can application/native-component updates be transactionally promoted, compatible, and recoverable to last known good? | A, B | Mixed versions and partial replacement can disable or corrupt the boundary | compatibility matrix, update transaction design, failure/rollback results | install old/new combinations; interrupt replacement; corrupt/missing/signature/protocol variants | disposable installed-app VM | incompatible pair never starts observation; no partial set becomes active; verified last-known-good recovery | partial active state, unsafe downgrade, rollback loop, unsigned artifact, or state requiring user-data repair | only PalGuard-owned components; never Palworld data | `BUILD-REPRO-01`, `SIGN-AUTHENTICODE-01`, `VERSION-COMPAT-01`, `ARTIFACT-EXEC-01`, applicable route package evidence (`NAPI-PACKAGE-01` or `HELPER-PACKAGE-01`) | `NOT_STARTED` |
 | `VERSION-COMPAT-01` | Which Windows, Electron, Node-API, architecture, helper/addon protocol versions form an approved tuple? | A, B | `^` ranges and later updates can change the target | compatibility manifest and supported/negative tuple results | exact-version packaged tests and mismatch injection | pinned Windows VMs and artifact set | every accepted tuple explicit and reproducible; all other tuples reject | implicit semver acceptance, wrong architecture/version loads, or unsupported Electron line used | no dependency update in evidence planning | provisional tuple from Official API Contract Closure | `BLOCKED` |
 | `LAB-SYNTHETIC-01` | Can a dedicated temporary Windows lab safely and repeatably produce all filesystem cases and clean them? | A, B | Primitive evidence cannot use real user or Palworld data | approved lab spec, root guard, fixture manifest, cleanup/leftover report | dry review before any fixture; later isolated setup/run/verify/cleanup | disposable Windows VM or dedicated test host | all objects confined to verified lab root; deterministic diagnostics; zero leftovers; host protections pass | root guard ambiguity, cleanup crosses lab root, privilege cannot be bounded, or leftover persists | separate explicit approval; never real Palworld/Steam/user paths | official API contract closure | `NOT_STARTED` |
-| `SUPPORT-MATRIX-01` | Which Windows/filesystem/drive combinations are `SUPPORTED`, `UNSUPPORTED`, or `UNVERIFIED`? | A, B | Product policy cannot outrun classifiers and reproduced evidence | signed-off support matrix linked to evidence IDs | aggregate official support, lab results, package/build/signing/isolation results | all required approved lanes | `SUPPORTED` only where every blocking dependency passes; unknown stays `UNVERIFIED` | unsupported/unknown marked supported, classifier unavailable, or stale Electron/Windows baseline | initial NTFS local-fixed scope is proposal only | all `WIN-*`, route, build, signing, update, lab evidence | `BLOCKED` |
+| `SUPPORT-MATRIX-01` | Which Windows/filesystem/drive combinations are `SUPPORTED`, `UNSUPPORTED`, or `UNVERIFIED`? | A, B | Product policy cannot outrun classifiers and reproduced evidence | signed-off support matrix linked to evidence IDs | aggregate official support, lab results, package/build/signing/isolation results | all required approved lanes | `SUPPORTED` only where every blocking dependency passes; unknown stays `UNVERIFIED` | unsupported/unknown marked supported, classifier unavailable, or stale Electron/Windows baseline | initial NTFS local-fixed scope is proposal only | all `WIN-*`, route, `ARTIFACT-EXEC-01`, build, signing, update, lab evidence | `BLOCKED` |
 
 ## 6. Windows Primitive Evidence Plan
 
@@ -273,8 +275,8 @@ fails, regardless of strengths elsewhere.
 | --- | --- | --- | --- | --- | --- | --- |
 | Windows primitive access | A | custom C++ can call required APIs | composed behavior unproved | all `WIN-*` artifacts through addon | identical fail-closed primitive results | native memory error is in Main |
 | Windows primitive access | B | helper can call required APIs outside Electron ABI | process/protocol binding unproved | all `WIN-*` artifacts through helper | identical fail-closed primitive results | protocol can become broader than intended |
-| Electron packaging | A | `.node` loading uses `process.dlopen` and needs real unpacked placement | effective current layout | `NAPI-PACKAGE-01` | exact packaged addon inventory/load passes | ASAR/temp extraction or wrong binary |
-| Electron packaging | B | helper is an external executable | exact packaged absolute location/launch | `HELPER-PACKAGE-01` | only verified packaged helper launches | search-path substitution |
+| Electron packaging | A | `.node` loading uses `process.dlopen` and needs real unpacked placement | effective current layout | `NAPI-PACKAGE-01`, `ARTIFACT-EXEC-01` | exact packaged addon inventory/load and verified-to-loaded identity pass | ASAR/temp extraction or wrong binary |
+| Electron packaging | B | helper is an external executable | exact packaged absolute location/launch | `HELPER-PACKAGE-01`, `ARTIFACT-EXEC-01` | only verified packaged helper launches with matching executed identity | search-path substitution |
 | ABI/runtime compatibility | A | Node-API is ABI-stable when used exclusively | exact Electron/Node-API/toolchain tuple | `NAPI-ABI-01`, `VERSION-COMPAT-01` | pinned tuple passes; mismatches reject | accidental V8/libuv/Node C++ ABI use |
 | ABI/runtime compatibility | B | helper protocol can avoid Electron addon ABI | OS/runtime/protocol tuple | `HELPER-PROTOCOL-01`, `VERSION-COMPAT-01` | explicit protocol tuple passes | executable/OS API compatibility drift |
 | crash isolation | A | addon executes in Main | acceptable blast radius | `NAPI-CRASH-01` | final audit explicitly accepts measured impact | access violation can terminate Main |
@@ -330,6 +332,12 @@ Future packaged evidence must separate:
 3. installed packaged-application loading; and
 4. updated installed-application loading.
 
+Package layout and pre-load verification are not sufficient by themselves.
+Each route must bind the signature/digest/version-verified artifact to the
+artifact actually loaded or launched and record the resulting image identity.
+If the boundary between verification and execution cannot be shown to resist
+replacement, native observation does not start.
+
 Required negative cases:
 
 | Case | Required result |
@@ -343,6 +351,13 @@ Required negative cases:
 | startup failure | no partial native session/state |
 | update version mismatch | update does not promote; last known good or Static Containment |
 | unexpected ASAR/temp path | rejects; packaged inventory must identify the actual file |
+| verified artifact replaced before load | replacement is detected; load is rejected and observation is disabled |
+| verified helper replaced before launch | replacement is detected; launch is rejected and observation is disabled |
+| same-name different-digest artifact | digest/identity mismatch rejects; no fallback |
+| parent-directory replacement | parent replacement invalidates the binding; load/launch is rejected |
+| ASAR extracted-file identity mismatch | actual extracted-file mismatch rejects; native observation does not start |
+| update-time old/new artifact swap | mixed artifact identity/version set does not activate; last known good or Static Containment |
+| actual process image mismatch | executed image identity mismatch rejects; observation is disabled |
 | duplicate binary candidate | ambiguity rejects; no search-path selection |
 
 This Stage does not build, package, install, launch, or modify Electron
@@ -640,10 +655,15 @@ Completion of one package does not authorize the next.
   Palworld data.
 - Entry Gate: preliminary packaged feasibility from §15.4 accepted; final package evidence remains open.
 - Required Artifact: build manifests, digests, signing transcript, update matrix,
-  last-known-good recovery results, and final signed/reproducible packaged revalidation for the applicable route.
-- Validation: two clean builds, every negative signing/update case, and the applicable final `NAPI-PACKAGE-01` or `HELPER-PACKAGE-01` load/launch matrix.
+  last-known-good recovery results, final signed/reproducible packaged revalidation
+  for the applicable route, and the route artifact-binding contract, replacement-
+  race outcomes, and actual loaded/executed image identity records.
+- Validation: two clean builds, every negative signing/update case, all
+  `ARTIFACT-EXEC-01` replacement cases, and the applicable final
+  `NAPI-PACKAGE-01` or `HELPER-PACKAGE-01` load/launch matrix.
 - Exit Gate: `BUILD-REPRO-01`, `SIGN-AUTHENTICODE-01`,
-  `UPDATE-ROLLBACK-01`, `VERSION-COMPAT-01`, and the applicable package evidence pass.
+  `UPDATE-ROLLBACK-01`, `VERSION-COMPAT-01`, `ARTIFACT-EXEC-01`, and the
+  applicable package evidence pass.
 - Rollback / Removal: revoke test artifacts, remove credentials from workers,
   destroy VMs, retain audit evidence only.
 - Explicit Approval Required: yes.
@@ -686,6 +706,9 @@ This result is eligible only when:
 - packaged Electron behavior is confirmed for the exact tuple;
 - build repeatability and artifact provenance satisfy the approved definition;
 - signature, timestamp, chain, digest, version, and protocol verification work;
+- for each route, the verified artifact identity matches the artifact actually
+  loaded/launched, or a reproducible replacement-resistant execution boundary
+  is evidenced;
 - update promotion has no partially active set and rollback works;
 - crash/isolation policy satisfies its route-specific threshold;
 - the exact support matrix is approved; and
@@ -701,6 +724,8 @@ Recommend `NO_GO_NATIVE` if any of these is established:
 - component-wise safety or a trusted starting handle cannot be proved;
 - TOCTOU/replacement behavior cannot fail closed;
 - unsupported/unknown states cannot be distinguished from supported;
+- verified-to-executed artifact identity or replacement resistance cannot be
+  established;
 - package, signature, update, or rollback safety cannot be established;
 - every remaining route has an unacceptable crash/hang blast radius; or
 - required evidence cannot be reproduced.
