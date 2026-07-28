@@ -7,6 +7,7 @@
 
 #include "manifest.hpp"
 #include "support_state.hpp"
+#include "p0_root_open.hpp"
 
 namespace palguard::p0 {
 
@@ -43,8 +44,24 @@ struct EvidenceBundleResult final {
   OperationError error{};
 };
 
+struct RunObservation final {
+  bool evidenceSinkAttempted = false;
+  bool rootAttempted = false;
+  bool childAttempted = false;
+  bool observationSucceeded = false;
+  bool cleanupSucceeded = false;
+  ManifestCase manifestCase{};
+  HandleCloseResult manifestClose{};
+  RootOpenResult evidenceSink{};
+  RootOpenResult root{};
+  ChildOpenResult child{};
+  SupportState supportState = SupportState::Unverified;
+  OperationError error{};
+};
+
 [[nodiscard]] const wchar_t* ArtifactFileName(ArtifactKind kind) noexcept;
 [[nodiscard]] HashResult HashSha256(std::string_view payload) noexcept;
-[[nodiscard]] EvidenceBundleResult WriteEvidenceBundle(const Manifest& manifest) noexcept;
+[[nodiscard]] EvidenceBundleResult WriteEvidenceBundle(const Manifest& manifest,
+                                                        RunObservation& observation) noexcept;
 
 }  // namespace palguard::p0

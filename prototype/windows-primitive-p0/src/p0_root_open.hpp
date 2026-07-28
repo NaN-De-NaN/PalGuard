@@ -74,6 +74,7 @@ struct ChildOpenResult final {
                                                const FileIdentity& expectedIdentity) noexcept;
 
 [[nodiscard]] ChildOpenResult OpenChildRelative(const WinHandle& retainedRoot,
-                                                std::wstring_view validatedChildComponent) noexcept;
+                                                 std::wstring_view validatedChildComponent,
+                                                 std::string_view expectedObjectKind) noexcept;
 
 }  // namespace palguard::p0

@@ -11,7 +11,6 @@ namespace {
 void CloseAfterFailure(WinHandle& handle, OperationError& error) noexcept {
   if (handle.valid() && !handle.Close()) {
     error.supportState = SupportState::Failed;
-    error.family = ErrorFamily::CleanupFailed;
     error.cleanupWin32Error = handle.close_result().rawWin32Error;
     error.hasCleanupWin32Error = true;
   }
@@ -74,10 +73,12 @@ RootOpenResult OpenRootBootstrap(const std::wstring& rootPath,
 }
 
 ChildOpenResult OpenChildRelative(const WinHandle& retainedRoot,
-                                  const std::wstring_view validatedChildComponent) noexcept {
+                                  const std::wstring_view validatedChildComponent,
+                                  const std::string_view expectedObjectKind) noexcept {
   ChildOpenResult result;
   if (!retainedRoot.valid() || validatedChildComponent.empty() ||
-      validatedChildComponent.size() > (std::numeric_limits<USHORT>::max() / sizeof(wchar_t))) {
+      validatedChildComponent.size() > (std::numeric_limits<USHORT>::max() / sizeof(wchar_t)) ||
+      (expectedObjectKind != "file" && expectedObjectKind != "directory")) {
     result.error = MakeInputError(ErrorFamily::InputInvalid);
     return result;
   }
@@ -129,8 +130,18 @@ ChildOpenResult OpenChildRelative(const WinHandle& retainedRoot,
   }
 
   result.identity = QueryFileIdInfoTwice(result.handle.get());
-  if (!result.identity.success) {
+  if (!result.identity.success || !result.identity.identical) {
     result.error = result.identity.error;
+    CloseAfterFailure(result.handle, result.error);
+    return result;
+  }
+
+  const bool isDirectory = (result.tag.fileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0U;
+  const bool expectedDirectory = expectedObjectKind == "directory";
+  if ((result.tag.fileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0U ||
+      result.tag.reparseTag != 0U || isDirectory != expectedDirectory) {
+    result.error.supportState = SupportState::Rejected;
+    result.error.family = ErrorFamily::ObjectTypeRejected;
     CloseAfterFailure(result.handle, result.error);
     return result;
   }

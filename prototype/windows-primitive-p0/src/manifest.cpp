@@ -28,11 +28,15 @@ class JsonParser final {
   explicit JsonParser(const std::string_view input) : input_(input) {}
 
   [[nodiscard]] bool Parse(JsonValue& value) noexcept {
-    if (!ParseValue(value)) {
+    try {
+      if (!ParseValue(value, 0U)) {
+        return false;
+      }
+      SkipWhitespace();
+      return position_ == input_.size();
+    } catch (...) {
       return false;
     }
-    SkipWhitespace();
-    return position_ == input_.size();
   }
 
  private:
@@ -46,7 +50,11 @@ class JsonParser final {
     }
   }
 
-  [[nodiscard]] bool ParseValue(JsonValue& value) noexcept {
+  [[nodiscard]] bool ParseValue(JsonValue& value, const std::size_t depth) {
+    if (depth > kMaximumJsonDepth || totalNodes_ >= kMaximumJsonNodes) {
+      return false;
+    }
+    ++totalNodes_;
     SkipWhitespace();
     if (position_ >= input_.size()) {
       return false;
@@ -63,9 +71,9 @@ class JsonParser final {
         value.kind = JsonKind::String;
         return ParseString(value.scalar);
       case '[':
-        return ParseArray(value);
+        return ParseArray(value, depth);
       case '{':
-        return ParseObject(value);
+        return ParseObject(value, depth);
       default:
         if (input_[position_] == '-' || std::isdigit(static_cast<unsigned char>(input_[position_])) != 0) {
           value.kind = JsonKind::Number;
@@ -88,7 +96,16 @@ class JsonParser final {
     return true;
   }
 
-  [[nodiscard]] bool ParseString(std::string& value) noexcept {
+  [[nodiscard]] bool AppendStringByte(std::string& value, const char character) {
+    if (value.size() >= kMaximumJsonStringBytes || totalStringBytes_ >= kMaximumJsonTotalStringBytes) {
+      return false;
+    }
+    value.push_back(character);
+    ++totalStringBytes_;
+    return true;
+  }
+
+  [[nodiscard]] bool ParseString(std::string& value) {
     if (position_ >= input_.size() || input_[position_] != '"') {
       return false;
     }
@@ -103,7 +120,9 @@ class JsonParser final {
         return false;
       }
       if (character != '\\') {
-        value.push_back(static_cast<char>(character));
+        if (!AppendStringByte(value, static_cast<char>(character))) {
+          return false;
+        }
         continue;
       }
 
@@ -115,22 +134,34 @@ class JsonParser final {
         case '"':
         case '\\':
         case '/':
-          value.push_back(escaped);
+          if (!AppendStringByte(value, escaped)) {
+            return false;
+          }
           break;
         case 'b':
-          value.push_back('\b');
+          if (!AppendStringByte(value, '\b')) {
+            return false;
+          }
           break;
         case 'f':
-          value.push_back('\f');
+          if (!AppendStringByte(value, '\f')) {
+            return false;
+          }
           break;
         case 'n':
-          value.push_back('\n');
+          if (!AppendStringByte(value, '\n')) {
+            return false;
+          }
           break;
         case 'r':
-          value.push_back('\r');
+          if (!AppendStringByte(value, '\r')) {
+            return false;
+          }
           break;
         case 't':
-          value.push_back('\t');
+          if (!AppendStringByte(value, '\t')) {
+            return false;
+          }
           break;
         default:
           return false;
@@ -139,7 +170,7 @@ class JsonParser final {
     return false;
   }
 
-  [[nodiscard]] bool ParseNumber(std::string& value) noexcept {
+  [[nodiscard]] bool ParseNumber(std::string& value) {
     const std::size_t start = position_;
     if (input_[position_] == '-') {
       ++position_;
@@ -190,7 +221,7 @@ class JsonParser final {
     return true;
   }
 
-  [[nodiscard]] bool ParseArray(JsonValue& value) noexcept {
+  [[nodiscard]] bool ParseArray(JsonValue& value, const std::size_t depth) {
     ++position_;
     value.kind = JsonKind::Array;
     value.array.clear();
@@ -202,7 +233,8 @@ class JsonParser final {
 
     while (position_ < input_.size()) {
       JsonValue item;
-      if (!ParseValue(item)) {
+      if (value.array.size() >= kMaximumJsonArrayItems ||
+          !ParseValue(item, depth + 1U)) {
         return false;
       }
       value.array.push_back(std::move(item));
@@ -222,7 +254,7 @@ class JsonParser final {
     return false;
   }
 
-  [[nodiscard]] bool ParseObject(JsonValue& value) noexcept {
+  [[nodiscard]] bool ParseObject(JsonValue& value, const std::size_t depth) {
     ++position_;
     value.kind = JsonKind::Object;
     value.object.clear();
@@ -233,6 +265,9 @@ class JsonParser final {
     }
 
     while (position_ < input_.size()) {
+      if (value.object.size() >= kMaximumJsonObjectMembers) {
+        return false;
+      }
       std::string key;
       if (!ParseString(key)) {
         return false;
@@ -246,7 +281,7 @@ class JsonParser final {
       }
       ++position_;
       JsonValue child;
-      if (!ParseValue(child)) {
+      if (!ParseValue(child, depth + 1U)) {
         return false;
       }
       value.object.emplace_back(std::move(key), std::move(child));
@@ -323,6 +358,8 @@ class JsonParser final {
 
   std::string_view input_;
   std::size_t position_ = 0;
+  std::size_t totalNodes_ = 0;
+  std::size_t totalStringBytes_ = 0;
 };
 
 [[nodiscard]] const JsonValue* Field(const JsonValue& object, const std::string_view name) noexcept {
@@ -410,6 +447,26 @@ class JsonParser final {
   return -1;
 }
 
+[[nodiscard]] bool ParseHexUint64(const std::string_view value, std::uint64_t& output) noexcept {
+  if (value.size() != 16U) {
+    return false;
+  }
+  std::uint64_t parsed = 0;
+  for (const char character : value) {
+    const int digit = HexValue(character);
+    if (digit < 0) {
+      return false;
+    }
+    parsed = (parsed << 4U) | static_cast<std::uint64_t>(digit);
+  }
+  output = parsed;
+  return true;
+}
+
+[[nodiscard]] bool IsAllowedEvidenceId(const std::string_view value) noexcept {
+  return value == "WIN-ROOT-01" || value == "WIN-OPEN-01" || value == "WIN-ID-01";
+}
+
 [[nodiscard]] bool ParseHexBytes(const std::string_view value,
                                  std::uint8_t* output,
                                  const std::size_t outputSize) noexcept {
@@ -425,6 +482,23 @@ class JsonParser final {
     output[index] = static_cast<std::uint8_t>((high << 4) | low);
   }
   return true;
+}
+
+[[nodiscard]] bool ParseExpectedIdentity(const JsonValue* value, FileIdentity& output) noexcept {
+  if (value == nullptr || !HasOnlyFields(*value, {"volumeSerialNumber", "fileId128"})) {
+    return false;
+  }
+  std::string volumeSerial;
+  std::string fileId;
+  if (!GetString(*value, "volumeSerialNumber", volumeSerial) ||
+      !GetString(*value, "fileId128", fileId) ||
+      !ParseHexUint64(volumeSerial, output.volumeSerialNumber) ||
+      !ParseHexBytes(fileId, output.fileId128.data(), output.fileId128.size())) {
+    return false;
+  }
+  return output.volumeSerialNumber != 0ULL &&
+         !std::all_of(output.fileId128.begin(), output.fileId128.end(),
+                      [](const std::uint8_t byte) { return byte == 0U; });
 }
 
 [[nodiscard]] bool ParseState(const std::string_view value, SupportState& output) noexcept {
@@ -459,7 +533,6 @@ class JsonParser final {
 void CloseManifestHandle(WinHandle& handle, OperationError& error) noexcept {
   if (handle.valid() && !handle.Close()) {
     error.supportState = SupportState::Failed;
-    error.family = ErrorFamily::CleanupFailed;
     error.cleanupWin32Error = handle.close_result().rawWin32Error;
     error.hasCleanupWin32Error = true;
   }
@@ -556,7 +629,8 @@ ManifestReadResult ParseAndValidateManifest(const std::string_view payload,
   if (!parser.Parse(root) || !HasOnlyFields(root, {"schemaVersion", "runId", "createdAt", "controllerBuildId",
                                                    "environmentTupleId", "labBoundaryId", "labRoot", "labRootRef",
                                                    "labRootRelativeComponents", "expectedRootType", "expectedRootIdentity",
-                                                   "cases", "artifactSinkRef", "ownership", "limits"})) {
+                                                   "expectedEvidenceSinkIdentity", "cases", "artifactSinkRef",
+                                                   "ownership", "limits"})) {
     result.error = MakeInputError(ErrorFamily::InputInvalid);
     return result;
   }
@@ -597,32 +671,15 @@ ManifestReadResult ParseAndValidateManifest(const std::string_view payload,
     manifest.labRootRelativeComponents.push_back(rootComponents->array[index].scalar);
   }
 
-  const JsonValue* expectedIdentity = Field(root, "expectedRootIdentity");
-  if (expectedIdentity == nullptr ||
-      !HasOnlyFields(*expectedIdentity, {"volumeSerialNumber", "fileId128"})) {
-    result.error = MakeInputError(ErrorFamily::InputInvalid);
-    return result;
-  }
-  std::string volumeSerial;
-  std::string fileId;
-  if (!GetString(*expectedIdentity, "volumeSerialNumber", volumeSerial) || volumeSerial.size() != 16U ||
-      !GetString(*expectedIdentity, "fileId128", fileId) || fileId.size() != 32U ||
-      !ParseHexBytes(fileId, manifest.expectedRootIdentity.fileId128.data(), manifest.expectedRootIdentity.fileId128.size()) ||
-      !ParseHexBytes(volumeSerial, reinterpret_cast<std::uint8_t*>(&manifest.expectedRootIdentity.volumeSerialNumber),
-                     sizeof(manifest.expectedRootIdentity.volumeSerialNumber))) {
-    result.error = MakeInputError(ErrorFamily::InputInvalid);
-    return result;
-  }
-  if (manifest.expectedRootIdentity.volumeSerialNumber == 0ULL ||
-      std::all_of(manifest.expectedRootIdentity.fileId128.begin(), manifest.expectedRootIdentity.fileId128.end(),
-                  [](const std::uint8_t byte) { return byte == 0U; })) {
+  if (!ParseExpectedIdentity(Field(root, "expectedRootIdentity"), manifest.expectedRootIdentity) ||
+      !ParseExpectedIdentity(Field(root, "expectedEvidenceSinkIdentity"), manifest.expectedEvidenceSinkIdentity)) {
     result.error = MakeInputError(ErrorFamily::InputInvalid);
     return result;
   }
 
   const JsonValue* cases = Field(root, "cases");
-  if (cases == nullptr || cases->kind != JsonKind::Array || cases->array.empty() ||
-      cases->array.size() > kMaximumCases) {
+  if (cases == nullptr || cases->kind != JsonKind::Array ||
+      cases->array.size() != kMaximumCases) {
     result.error = MakeInputError(ErrorFamily::InputInvalid);
     return result;
   }
@@ -641,6 +698,7 @@ ManifestReadResult ParseAndValidateManifest(const std::string_view payload,
         !GetString(caseValue, "requestedOperationProfileId", manifestCase.requestedOperationProfileId) ||
         !GetString(caseValue, "expectedSupportDisposition", disposition) ||
         !IsValidChildComponent(manifestCase.childComponent) ||
+        manifestCase.phase != "P0" ||
         (manifestCase.expectedObjectKind != "file" && manifestCase.expectedObjectKind != "directory") ||
         manifestCase.requestedOperationProfileId != "P0_CHILD_OPEN_V1" ||
         !ParseState(disposition, manifestCase.expectedSupportDisposition)) {
@@ -649,12 +707,13 @@ ManifestReadResult ParseAndValidateManifest(const std::string_view payload,
     }
     const JsonValue* evidenceIds = Field(caseValue, "evidenceIds");
     if (evidenceIds == nullptr || evidenceIds->kind != JsonKind::Array || evidenceIds->array.empty() ||
-        evidenceIds->array.size() > 64U) {
+        evidenceIds->array.size() > 3U) {
       result.error = MakeInputError(ErrorFamily::InputInvalid);
       return result;
     }
     for (const JsonValue& evidenceId : evidenceIds->array) {
-      if (evidenceId.kind != JsonKind::String || !IsSafeText(evidenceId.scalar)) {
+      if (evidenceId.kind != JsonKind::String || !IsAllowedEvidenceId(evidenceId.scalar) ||
+          std::find(manifestCase.evidenceIds.begin(), manifestCase.evidenceIds.end(), evidenceId.scalar) != manifestCase.evidenceIds.end()) {
         result.error = MakeInputError(ErrorFamily::InputInvalid);
         return result;
       }
@@ -713,6 +772,7 @@ ManifestReadResult ParseAndValidateManifest(const std::string_view payload,
 
   manifest.manifestPath = ExpectedManifestPath(expectedRunId);
   manifest.labRootPath = ToWideAscii(manifest.labRoot);
+  manifest.validatedPayload.assign(payload);
   manifest.evidencePath = ToWideAscii(manifest.artifactSinkRef);
   if (manifest.labRootPath.empty() || manifest.evidencePath.empty()) {
     result.error = MakeInputError(ErrorFamily::BoundaryRejected);
@@ -788,15 +848,19 @@ ManifestReadResult ReadAndValidateManifest(const std::string_view runId) noexcep
     CloseManifestHandle(manifestHandle, result.error);
     return result;
   }
+  ManifestReadResult parsed = ParseAndValidateManifest(payload, runId);
   if (!manifestHandle.Close()) {
-    result.error.supportState = SupportState::Failed;
-    result.error.family = ErrorFamily::CleanupFailed;
-    result.error.cleanupWin32Error = manifestHandle.close_result().rawWin32Error;
-    result.error.hasCleanupWin32Error = true;
-    return result;
+    parsed.manifestClose = manifestHandle.close_result();
+    if (parsed.success) {
+      parsed.error.supportState = SupportState::Failed;
+      parsed.error.family = ErrorFamily::CleanupFailed;
+      parsed.error.cleanupWin32Error = manifestHandle.close_result().rawWin32Error;
+      parsed.error.hasCleanupWin32Error = true;
+    }
+    return parsed;
   }
-
-  return ParseAndValidateManifest(payload, runId);
+  parsed.manifestClose = manifestHandle.close_result();
+  return parsed;
 }
 
 }  // namespace palguard::p0

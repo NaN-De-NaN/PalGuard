@@ -16,6 +16,8 @@ TagObservation QueryTagInfo(const HANDLE handle) noexcept {
   result.success = true;
   result.fileAttributes = info.FileAttributes;
   result.reparseTag = info.ReparseTag;
+  result.error.supportState = SupportState::Supported;
+  result.error.family = ErrorFamily::HostStateUnknown;
   return result;
 }
 
@@ -31,6 +33,8 @@ IdentityQueryResult QueryFileIdInfo(const HANDLE handle) noexcept {
   result.success = true;
   result.identity.volumeSerialNumber = info.VolumeSerialNumber;
   std::copy(std::begin(info.FileId.Identifier), std::end(info.FileId.Identifier), result.identity.fileId128.begin());
+  result.error.supportState = SupportState::Supported;
+  result.error.family = ErrorFamily::HostStateUnknown;
   return result;
 }
 
@@ -55,6 +59,9 @@ IdentityPairResult QueryFileIdInfoTwice(const HANDLE handle) noexcept {
   if (!result.identical) {
     result.error.supportState = SupportState::Failed;
     result.error.family = ErrorFamily::RootIdentityMismatch;
+  } else {
+    result.error.supportState = SupportState::Supported;
+    result.error.family = ErrorFamily::HostStateUnknown;
   }
   return result;
 }

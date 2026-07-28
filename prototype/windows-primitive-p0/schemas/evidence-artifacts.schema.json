@@ -1,97 +1,172 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "palguard.p0.evidence-artifacts/1",
-  "title": "PalGuard P0 evidence artifacts",
-  "type": "object",
-  "additionalProperties": false,
-  "required": ["schemaVersion", "runId", "artifactName", "records", "reasonCodes"],
-  "properties": {
-    "schemaVersion": { "const": "palguard.p0.evidence/1" },
-    "runId": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
-    "artifactName": {
-      "enum": [
-        "run-manifest.json",
-        "environment.json",
-        "primitive-results.jsonl",
-        "handle-identity.jsonl",
-        "errors.jsonl",
-        "cleanup-result.json",
-        "leftovers.json",
-        "recovery-result.json",
-        "run-summary.json"
-      ]
-    },
-    "records": {
-      "type": "array",
-      "maxItems": 4096,
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "schemaVersion",
-          "runId",
-          "caseId",
-          "evidenceId",
-          "phase",
-          "timestamp",
-          "monotonicSequence",
-          "operation",
-          "requestedOperation",
-          "observedResult",
-          "supportState",
-          "rawWin32Error",
-          "rawNtStatus",
-          "handleIdentity",
-          "volumeIdentity",
-          "cleanupState",
-          "toolchainTuple",
-          "artifactHash",
-          "reasonCodes"
-        ],
-        "properties": {
-          "schemaVersion": { "const": "palguard.p0.evidence/1" },
-          "runId": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
-          "caseId": { "type": ["string", "null"], "maxLength": 128 },
-          "evidenceId": { "type": ["string", "null"], "maxLength": 128 },
-          "phase": { "type": ["string", "null"], "maxLength": 64 },
-          "timestamp": { "type": ["string", "null"], "maxLength": 128 },
-          "monotonicSequence": { "type": ["integer", "null"], "minimum": 0 },
-          "operation": { "type": ["string", "null"], "maxLength": 128 },
-          "requestedOperation": { "type": ["string", "null"], "maxLength": 128 },
-          "observedResult": { "type": ["object", "array", "string", "boolean", "number", "null"] },
-          "supportState": {
-            "type": ["string", "null"],
-            "enum": ["SUPPORTED", "REJECTED", "UNSUPPORTED", "UNVERIFIED", "FAILED", null]
-          },
-          "rawWin32Error": { "type": ["integer", "null"], "minimum": 0 },
-          "rawNtStatus": { "type": ["integer", "null"] },
-          "handleIdentity": { "type": ["object", "null"] },
-          "volumeIdentity": { "type": ["object", "null"] },
-          "cleanupState": { "type": ["object", "null"] },
-          "toolchainTuple": { "type": ["object", "null"] },
-          "artifactHash": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
-          "reasonCodes": {
-            "type": "object",
-            "minProperties": 1,
-            "additionalProperties": { "type": "string", "minLength": 1, "maxLength": 128 }
-          }
-        }
-      }
-    },
-    "reasonCodes": {
-      "type": "object",
-      "minProperties": 1,
-      "additionalProperties": { "type": "string", "minLength": 1, "maxLength": 128 }
-    }
-  },
+  "$id": "palguard.p0.evidence-artifacts/2",
+  "title": "PalGuard P0 evidence artifact payloads and JSONL line records",
+  "$comment": "Validate each *.jsonl line independently against #/$defs/jsonlLineRecord; JSONL files are not JSON arrays or envelopes.",
+  "oneOf": [
+    { "$ref": "run-manifest.schema.json" },
+    { "$ref": "#/$defs/jsonArtifactRecord" },
+    { "$ref": "#/$defs/jsonlLineRecord" },
+    { "$ref": "#/$defs/runSummary" }
+  ],
   "$defs": {
-    "sizeLimits": {
+    "supportState": {
+      "enum": ["SUPPORTED", "REJECTED", "UNSUPPORTED", "UNVERIFIED", "FAILED"]
+    },
+    "closeResult": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["maxArtifactBytes", "maxRunBytes"],
+      "required": ["attempted", "succeeded", "rawWin32Error"],
       "properties": {
-        "maxArtifactBytes": { "const": 8388608 },
-        "maxRunBytes": { "const": 67108864 }
+        "attempted": { "type": "boolean" },
+        "succeeded": { "type": "boolean" },
+        "rawWin32Error": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "cleanupState": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["manifest", "root", "child", "evidenceSink"],
+      "properties": {
+        "manifest": { "$ref": "#/$defs/closeResult" },
+        "root": { "$ref": "#/$defs/closeResult" },
+        "child": { "$ref": "#/$defs/closeResult" },
+        "evidenceSink": { "$ref": "#/$defs/closeResult" }
+      }
+    },
+    "fileIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["volumeSerialNumber", "fileId128"],
+      "properties": {
+        "volumeSerialNumber": { "type": "string", "pattern": "^[0-9a-f]{16}$" },
+        "fileId128": { "type": "string", "pattern": "^[0-9a-f]{32}$" }
+      }
+    },
+    "identityPair": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["success", "identical", "first", "second"],
+      "properties": {
+        "success": { "const": true },
+        "identical": { "type": "boolean" },
+        "first": { "$ref": "#/$defs/fileIdentity" },
+        "second": { "$ref": "#/$defs/fileIdentity" }
+      }
+    },
+    "tagObservation": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["fileAttributes", "reparseTag", "isDirectory", "isReparsePoint"],
+      "properties": {
+        "fileAttributes": { "type": "integer", "minimum": 0 },
+        "reparseTag": { "type": "integer", "minimum": 0 },
+        "isDirectory": { "type": "boolean" },
+        "isReparsePoint": { "type": "boolean" }
+      }
+    },
+    "evidenceRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion", "artifactName", "runId", "caseId", "evidenceId", "phase",
+        "operation", "requestedOperation", "attempted", "observedSuccess", "supportState",
+        "rawWin32Error", "rawNtStatus", "rawIoStatus", "cleanupWin32Error", "cleanupNtStatus", "tagObservation", "handleIdentity",
+        "cleanupState", "reasonCode"
+      ],
+      "properties": {
+        "schemaVersion": { "const": "palguard.p0.evidence/2" },
+        "artifactName": {
+          "enum": [
+            "environment.json", "primitive-results.jsonl", "handle-identity.jsonl",
+            "errors.jsonl", "cleanup-result.json", "leftovers.json", "recovery-result.json"
+          ]
+        },
+        "runId": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+        "caseId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "evidenceId": { "enum": ["WIN-ROOT-01", "WIN-OPEN-01", "WIN-ID-01"] },
+        "phase": { "const": "P0" },
+        "operation": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "requestedOperation": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "attempted": { "type": "boolean" },
+        "observedSuccess": { "type": "boolean" },
+        "supportState": { "$ref": "#/$defs/supportState" },
+        "rawWin32Error": { "type": ["integer", "null"], "minimum": 0 },
+        "rawNtStatus": { "type": ["integer", "null"] },
+        "rawIoStatus": { "type": ["integer", "null"] },
+        "cleanupWin32Error": { "type": ["integer", "null"], "minimum": 0 },
+        "cleanupNtStatus": { "type": ["integer", "null"] },
+        "tagObservation": { "$ref": "#/$defs/tagObservation" },
+        "handleIdentity": { "$ref": "#/$defs/identityPair" },
+        "cleanupState": { "$ref": "#/$defs/cleanupState" },
+        "reasonCode": { "type": "string", "minLength": 1, "maxLength": 128 }
+      }
+    },
+    "jsonArtifactRecord": {
+      "allOf": [
+        { "$ref": "#/$defs/evidenceRecord" },
+        {
+          "properties": {
+            "artifactName": {
+              "enum": ["environment.json", "cleanup-result.json", "leftovers.json", "recovery-result.json"]
+            }
+          }
+        }
+      ]
+    },
+    "jsonlLineRecord": {
+      "description": "Exactly one UTF-8 JSON object per JSONL line; no array or envelope is permitted.",
+      "allOf": [
+        { "$ref": "#/$defs/evidenceRecord" },
+        {
+          "properties": {
+            "artifactName": {
+              "enum": ["primitive-results.jsonl", "handle-identity.jsonl", "errors.jsonl"]
+            }
+          }
+        }
+      ]
+    },
+    "artifactHash": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["artifactName", "sha256", "bytes", "closeSucceeded"],
+      "properties": {
+        "artifactName": {
+          "enum": [
+            "run-manifest.json", "environment.json", "primitive-results.jsonl",
+            "handle-identity.jsonl", "errors.jsonl", "cleanup-result.json",
+            "leftovers.json", "recovery-result.json"
+          ]
+        },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "bytes": { "type": "integer", "minimum": 1, "maximum": 8388608 },
+        "closeSucceeded": { "const": true }
+      }
+    },
+    "runSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion", "artifactName", "runId", "caseId", "phase", "success",
+        "supportState", "cleanupState", "artifacts", "reasonCode"
+      ],
+      "properties": {
+        "schemaVersion": { "const": "palguard.p0.run-summary/1" },
+        "artifactName": { "const": "run-summary.json" },
+        "runId": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+        "caseId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "phase": { "const": "P0" },
+        "success": { "type": "boolean" },
+        "supportState": { "$ref": "#/$defs/supportState" },
+        "cleanupState": { "$ref": "#/$defs/cleanupState" },
+        "artifacts": {
+          "type": "array",
+          "minItems": 8,
+          "maxItems": 8,
+          "items": { "$ref": "#/$defs/artifactHash" }
+        },
+        "reasonCode": { "type": "string", "minLength": 1, "maxLength": 128 }
       }
     }
   }

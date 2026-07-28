@@ -17,7 +17,13 @@ inline constexpr std::string_view kExpectedRootType = "directory";
 inline constexpr std::uint64_t kManifestMaximumBytes = 1'048'576ULL;
 inline constexpr std::uint64_t kArtifactMaximumBytes = 8'388'608ULL;
 inline constexpr std::uint64_t kRunMaximumBytes = 67'108'864ULL;
-inline constexpr std::uint64_t kMaximumCases = 64ULL;
+inline constexpr std::uint64_t kMaximumCases = 1ULL;
+inline constexpr std::size_t kMaximumJsonDepth = 32U;
+inline constexpr std::size_t kMaximumJsonNodes = 4'096U;
+inline constexpr std::size_t kMaximumJsonArrayItems = 256U;
+inline constexpr std::size_t kMaximumJsonObjectMembers = 256U;
+inline constexpr std::size_t kMaximumJsonStringBytes = 65'536U;
+inline constexpr std::size_t kMaximumJsonTotalStringBytes = 524'288U;
 inline constexpr std::uint64_t kMaximumChildComponentBytes = 255ULL;
 
 inline constexpr wchar_t kLabParentPath[] = L"C:\\PalGuard-Lab\\stage2-cne-p0";
@@ -58,6 +64,7 @@ struct Manifest final {
   std::vector<std::string> labRootRelativeComponents;
   std::string expectedRootType;
   FileIdentity expectedRootIdentity{};
+  FileIdentity expectedEvidenceSinkIdentity{};
   std::vector<ManifestCase> cases;
   std::string artifactSinkRef;
   ManifestOwnership ownership{};
@@ -66,11 +73,13 @@ struct Manifest final {
   std::wstring manifestPath;
   std::wstring labRootPath;
   std::wstring evidencePath;
+  std::string validatedPayload;
 };
 
 struct ManifestReadResult final {
   bool success = false;
   Manifest manifest{};
+  HandleCloseResult manifestClose{};
   OperationError error{};
 };
 
