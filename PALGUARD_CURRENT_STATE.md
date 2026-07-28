@@ -13,13 +13,16 @@
 ## 1. Current Decision
 
 ```text
-Stage: Stage 2-CNE-C — Isolated Windows Primitive Prototype Plan
+Stage: Stage 2-CNE-D — P0 Prototype Implementation Authorization Review
 Stage Status: COMPLETED
 Stage 2-CNE-B: COMPLETE
-Stage 2-CNE-C: planning document completed
-Planning Decision: GO_ISOLATED_PRIMITIVE_PROTOTYPE_IMPLEMENTATION_REVIEW
-Prototype Implementation Authorization: NOT GRANTED
+Stage 2-CNE-C: COMPLETE
+Stage 2-CNE-D: authorization review completed
+Stage 2-CNE-D Decision: GO_P0_SOURCE_BUILD_IMPLEMENTATION
+Prototype Implementation Authorization: GRANTED_P0_SOURCE_BUILD_ONLY
+Prototype Runtime Execution Authorization: NOT GRANTED
 Lab Execution Authorization: NOT GRANTED
+Synthetic Fixture Creation: NOT GRANTED
 Native Route Decision: NONE
 Overall Decision: NO_GO_EVIDENCE_INSUFFICIENT
 Static Containment: ACTIVE
@@ -29,8 +32,8 @@ Implementation Authorization: NOT GRANTED
 Last confirmed Stage reference:
 
 ```text
-Branch: audit/stage2cne-c-isolated-primitive-prototype-plan
-Primary Document: docs/audits/ISOLATED_WINDOWS_PRIMITIVE_PROTOTYPE_PLAN.md
+Branch: audit/stage2cne-d-p0-implementation-authorization-review
+Primary Document: docs/audits/P0_PROTOTYPE_IMPLEMENTATION_AUTHORIZATION_REVIEW.md
 ```
 
 The branch reference above is a historical confirmation value, not a substitute
@@ -103,6 +106,9 @@ Not authorized:
   prototype and limited its first slice to root/open/identity observation. It
   did not implement the prototype, create fixtures, execute a lab, select a
   native route, or authorize production integration.
+- Stage 2-CNE-D fixed the P0 package, exact file and API allowlists, installed
+  stable toolchain tuple, input/output/error contracts, build-only validation
+  boundary, and rollback. It authorized only a later source/build Stage.
 
 ### Current blocker
 
@@ -123,7 +129,7 @@ Blocking evidence areas include:
 - Synthetic Windows filesystem lab results
 - Final supported, unsupported, and unverified environment matrix
 
-## 4. Safety Record for Stage 2-CNE-C
+## 4. Safety Record for Stage 2-CNE-D
 
 ```text
 Save data touched: NO
@@ -143,20 +149,19 @@ Native route selected: NO
 
 ## 5. Next Gate
 
-There is no automatic implementation or lab-execution step after Stage 2-CNE-C.
+There is no automatic implementation or lab-execution step after Stage 2-CNE-D.
 
 The sole next Gate candidate is:
 
 ```text
-GO_ISOLATED_PRIMITIVE_PROTOTYPE_IMPLEMENTATION_REVIEW
+GO_P0_SOURCE_BUILD_IMPLEMENTATION
 ```
 
-That Gate may review whether a future implementation Stage can be safely
-authorized for the P0 root/open/identity evidence-only harness. It does not
-authorize prototype implementation, compilation, fixture creation, privileged
-setup, lab execution, native dependency addition, route selection, Electron
-integration, production use, or Palworld access. Every later Stage requires
-separate approval.
+That Gate may create only the allowlisted P0 source and build definition,
+compile/link with the frozen toolchain, inventory artifacts, and perform static
+source/build inspection. It does not authorize binary execution, primitive
+runtime calls, fixture creation, lab execution, dependency addition, route
+selection, Electron integration, production use, or Palworld/Steam access.
 
 ## 6. Stop Condition
 
@@ -165,9 +170,13 @@ Remain at:
 ```text
 Native Route Decision: NONE
 Implementation Authorization: NOT GRANTED
+Prototype Implementation Authorization: GRANTED_P0_SOURCE_BUILD_ONLY
+Prototype Runtime Execution Authorization: NOT GRANTED
 ```
 
-until the required evidence is produced, reviewed, and explicitly approved.
+until the required runtime evidence is produced, reviewed, and explicitly
+approved.
 
-Do not start native code, packaging, signing, real-environment observation, or
-write functionality from this file alone.
+Do not start source/build implementation without a separate Stage request. Do
+not start runtime execution, fixture creation, lab execution, packaging,
+signing, real-environment observation, or write functionality from this file.
