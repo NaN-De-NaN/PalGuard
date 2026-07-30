@@ -13,7 +13,8 @@
 ## 1. Current Decision
 
 ```text
-Stage: Stage 2-CNE-H — P0 RUNTIME RESULT CONTRACT FIX
+Stage: Stage 2-CNE-I — P0 FIXED CONTROLLER RUNTIME RETEST
+Stage 2-CNE-I: COMPLETE
 Stage 2-CNE-H: COMPLETE
 Stage 2-CNE-G: BLOCKED_AFTER_SINGLE_EXECUTION
 Stage Status: COMPLETED
@@ -24,53 +25,66 @@ Stage 2-CNE-E: COMPLETE
 Stage 2-CNE-F: COMPLETE
 P0 Source/Build Implementation: COMPLETE
 P0 Runtime Result Contract Fix: COMPLETE
-P0 Synthetic Runtime Execution: BLOCKED_AFTER_SINGLE_EXECUTION
-Stage 2-CNE-G Runtime Authorization: GRANTED_ONCE_AND_CONSUMED
-P0 Observer Executions: 1
-Additional Observer Executions: 0
-Execute Retry: NOT PERFORMED
-P0 Runtime Evidence: RECORDED
+P0 Runtime Result Contract Retest: PASS
+Stage 2-CNE-I Runtime Authorization: GRANTED_ONCE_AND_CONSUMED
+Total P0 Observer Executions: 2
+Stage 2-CNE-I Observer Executions: 1
+Execute Retry Count: 1
+Controller Exit Code: 0
+Observer Exit Code: 0
+Controller Success: true
+P0 Runtime Evidence: RETEST_RECORDED
 Evidence Bundle Validation: PASS
 Fixture Cleanup: COMPLETE
 Control Cleanup: COMPLETE
 Unexpected Leftovers: NONE
-Retained Evidence Runs: 1
+Retained Evidence Runs: 2
 Host State: KNOWN_RETAINED_EVIDENCE
 Stage 2-CNE-D Decision: GO_P0_SOURCE_BUILD_IMPLEMENTATION
 BCrypt SHA-256 Evidence: HASH_RECORDED_PROVIDER_UNVERIFIED
 Prototype Implementation Authorization: GRANTED_P0_SOURCE_BUILD_ONLY
 Controller Source Authorization: GRANTED
 Controller SelfTest/Preflight Authorization: GRANTED
-Synthetic Fixture Creation Authorization: NOT GRANTED
-Prototype Runtime Execution Authorization: NOT GRANTED
-Lab Execution Authorization: NOT GRANTED
-Synthetic Fixture Creation: NOT GRANTED
+Synthetic Fixture Creation Authorization: GRANTED_ONCE_AND_CONSUMED
+Prototype Runtime Execution Authorization: GRANTED_ONCE_AND_CONSUMED
+Lab Execution Authorization: GRANTED_ONCE_AND_CONSUMED
+Synthetic Fixture Creation: FIXED_P0_ONLY
 Native Route Decision: NONE
 Overall Decision: NO_GO_EVIDENCE_INSUFFICIENT
 Static Containment: ACTIVE
 Implementation Authorization: NOT GRANTED
 Production Integration Authorization: NOT GRANTED
-Next Gate: EXPLICIT_P0_RUNTIME_RETEST_AUTHORIZATION_REQUIRED
+Next Gate: NO_AUTOMATIC_NEXT_STAGE
 WIN-ROOT-01: SUPPORTED / HOST_STATE_UNKNOWN
 WIN-OPEN-01: SUPPORTED / HOST_STATE_UNKNOWN
 WIN-ID-01: SUPPORTED / HOST_STATE_UNKNOWN
-Run ID: eef2e54c5e5e4dc5b368ef4396df2666
-Observer SHA-256: b0700475907ba8aa8c15a88313e1f2ad422fe2bd8386453d1ae0db9665cfd486
-Run Summary SHA-256: ec0de41c08d08dcd1fc70a5cc5b76af1e23deda96b20a9bbcc4bada93751d8a6
+P0 Runtime Retest Run ID: f087597419f249f1939ff108af794ff6
+P0 Runtime Retest Observer SHA-256: b0700475907ba8aa8c15a88313e1f2ad422fe2bd8386453d1ae0db9665cfd486
+P0 Runtime Retest Run Summary SHA-256: 44882d6ff5d9ea27946c99bbf5d2c674ae19fcfe7825499ba9dfbbaddbf73a4d
+Stage 2-CNE-G Original Run ID: eef2e54c5e5e4dc5b368ef4396df2666
+Stage 2-CNE-G Original Observer SHA-256: b0700475907ba8aa8c15a88313e1f2ad422fe2bd8386453d1ae0db9665cfd486
+Stage 2-CNE-G Original Run Summary SHA-256: ec0de41c08d08dcd1fc70a5cc5b76af1e23deda96b20a9bbcc4bada93751d8a6
+Stage 2-CNE-G Original Execute Exit Code: 1
+Stage 2-CNE-G Original Observer Exit Code: null (controller report)
 Runtime Date: 2026-07-30 (Asia/Tokyo)
-Execute Exit Code: 1
-Observer Exit Code: null (controller report)
+Stage 2-CNE-I Execute Invocation Count: 1
+Stage 2-CNE-I Execute Retry Count: 0
 Run Summary Support State: SUPPORTED
 Run Summary Reason Code: HOST_STATE_UNKNOWN
 ```
 
-Root Cause: The controller trusted the `Start-Process -PassThru -NoNewWindow`
-process object's `ExitCode` without first forcing native handle capture. On the
-Stage G host, that property remained `null` after Evidence generation completed.
+Root Cause: The controller trusted the Start-Process -PassThru -NoNewWindow
+process object ExitCode without first forcing native handle capture. On the
+Stage G host, that property remained null after Evidence generation completed.
 Fix: Capture the process handle before waiting, preserve exit-code capture errors
 and primary failures, and derive success and host state from all measured results.
-Validation: SelfTest, mocked result-contract checks, read-only leftover inspection,
-and containment tests pass without another observer execution.
+Stage 2-CNE-I validation: SelfTest, Preflight, pre-run and post-run leftover
+inspection, one Execute invocation, Evidence 9/9 validation, JSON/JSONL parsing,
+hash/close validation, and containment tests pass. The retest confirms the fixed
+controller runtime result contract; Evidence reason codes remain measured values.
+
+Stage 2-CNE-G historical record remains retained above; its original retained
+Evidence was not modified.
 
 Last confirmed Stage reference:
 
@@ -102,6 +116,7 @@ Currently authorized:
 
 - P0 Synthetic Lab controller source implementation
 - P0 runtime result contract fix and controller SelfTest
+- One-time fixed P0 synthetic runtime retest; authorization is now consumed
 - Controller `SelfTest`, `Preflight`, and `InspectLeftovers` read-only execution
 - Evidence planning
 - Audit and review of the evidence-closure plan
@@ -112,8 +127,7 @@ Currently authorized:
 Not authorized:
 
 - Native addon or helper implementation beyond the completed P0 source/build slice
-- Prototype runtime execution
-- Synthetic fixture creation or lab execution
+- Additional prototype runtime execution or synthetic fixture/lab execution
 - Selection of Route A or Route B
 - Dependency changes
 - Electron build or packaging changes
@@ -168,6 +182,11 @@ Not authorized:
   second Execute or observer launch. It preserves process exit results and
   failure reasons, requires every success condition, and reports the inspected
   post-cleanup host state.
+- Stage 2-CNE-I performed one authorized fixed P0 synthetic runtime retest. The
+  controller and observer both exited 0, the new Evidence bundle contained all
+  9 artifacts, cleanup and leftover inspection passed, and the retained host
+  state contains the original and new run. Evidence IDs remain measured as
+  SUPPORTED / HOST_STATE_UNKNOWN; this does not select a native route.
 
 ### Current blocker
 
@@ -188,13 +207,14 @@ Blocking evidence areas include:
 - Synthetic Windows filesystem lab results
 - Final supported, unsupported, and unverified environment matrix
 
-## 4. Safety Record for Stage 2-CNE-G
+## 4. Safety Record for Stage 2-CNE-I
 
 ```text
 Save data touched: NO
 Real Palworld environment read: NO
 Real Palworld environment write: NO
-Synthetic filesystem objects created: YES — fixed P0 lab fixture only
+Synthetic filesystem objects created: YES — fixed P0 lab fixture only; cleaned
+after the single retest
 Junction/symlink/mount/mapping created: NO
 Native code or prototype implemented: NO
 Dependency changed: NO
@@ -202,54 +222,61 @@ Build or Electron configuration changed: NO
 Package, install, or signing executed: NO
 IPC, preload, or Renderer changed: NO
 Mutation added: NO
-Lab executed: YES — fixed P0 synthetic lab only
+Lab executed: YES — fixed P0 synthetic lab only, one retest execution
 Native route selected: NO
 ```
 
+Existing retained Evidence run eef2e54c5e5e4dc5b368ef4396df2666 was not
+deleted, moved, renamed, or edited. No unknown entries were deleted.
+
 ## 5. Next Gate
 
-There is no automatic runtime or lab-execution step after Stage 2-CNE-H.
-
-The next Gate requires explicit P0 runtime retest authorization:
+There is no automatic runtime, lab-execution, route-selection, or production
+integration step after Stage 2-CNE-I. The one-time retest authorization has been
+consumed:
 
 ```text
-EXPLICIT_P0_RUNTIME_RETEST_AUTHORIZATION_REQUIRED
+NO_AUTOMATIC_NEXT_STAGE
 ```
 
-The Stage G Execute authorization was consumed by the single invocation. No
-second Execute, observer launch, runtime retest, route selection, Electron
+No second Execute, observer launch, runtime retest, route selection, Electron
 integration, production use, or Palworld/Steam access is authorized by this
-record.
+record. Any future recovery, fix, or execution requires explicit separate
+authorization.
 
 ## 6. Stop Condition
 
-Remain at:
+Stop at Stage 2-CNE-I:
 
 ```text
-Stage 2-CNE-H: COMPLETE
+Stage 2-CNE-I: COMPLETE
+Stage Status: COMPLETED
+P0 Runtime Result Contract Retest: PASS
 Stage 2-CNE-G: BLOCKED_AFTER_SINGLE_EXECUTION
-Stage 2-CNE-G Runtime Authorization: GRANTED_ONCE_AND_CONSUMED
-P0 Observer Executions: 1
-Additional Observer Executions: 0
-Execute Retry: NOT PERFORMED
-P0 Runtime Evidence: RECORDED
+Stage 2-CNE-I Runtime Authorization: GRANTED_ONCE_AND_CONSUMED
+Total P0 Observer Executions: 2
+Stage 2-CNE-I Observer Executions: 1
+Execute Retry Count: 1
+Controller Exit Code: 0
+Observer Exit Code: 0
+Controller Success: true
+P0 Runtime Evidence: RETEST_RECORDED
 Host State: KNOWN_RETAINED_EVIDENCE
-Retained Evidence Runs: 1
+Retained Evidence Runs: 2
 BCrypt SHA-256 Evidence: HASH_RECORDED_PROVIDER_UNVERIFIED
 Native Route Decision: NONE
 Implementation Authorization: NOT GRANTED
 Prototype Implementation Authorization: GRANTED_P0_SOURCE_BUILD_ONLY
-Prototype Runtime Execution Authorization: NOT GRANTED
+Prototype Runtime Execution Authorization: GRANTED_ONCE_AND_CONSUMED
 Controller Source Authorization: GRANTED
 Controller SelfTest/Preflight Authorization: GRANTED
-Synthetic Fixture Creation Authorization: NOT GRANTED
-Lab Execution Authorization: NOT GRANTED
+Synthetic Fixture Creation Authorization: GRANTED_ONCE_AND_CONSUMED
+Lab Execution Authorization: GRANTED_ONCE_AND_CONSUMED
 Static Containment: ACTIVE
-Next Gate: EXPLICIT_P0_RUNTIME_RETEST_AUTHORIZATION_REQUIRED
+Production Integration Authorization: NOT GRANTED
+Next Gate: NO_AUTOMATIC_NEXT_STAGE
 ```
 
-until explicit P0 runtime retest authorization is granted.
-
-Do not invoke `Execute`, start runtime execution, create fixtures, execute the
-lab, package, sign, observe a real environment, or add write functionality from
-this file.
+Do not invoke another Execute, start another runtime execution, create
+additional fixtures, execute another lab case, package, sign, observe a real
+environment, select a native route, or add write functionality from this file.
