@@ -658,6 +658,81 @@ function Read-P0JsonFile {
 
     return (Get-Content -LiteralPath $LiteralPath -Raw) | ConvertFrom-Json
 }
+function Initialize-P0ProcessExitCapture {
+    param([Parameter(Mandatory = $true)][object]$Process)
+
+    try {
+        # Start-Process -PassThru can return a Process whose exit-code state is
+        # not initialized until the native handle is requested.
+        [void]$Process.Handle
+    }
+    catch {
+        throw "Observer process handle capture failed: $($_.Exception.Message)"
+    }
+}
+
+function Get-P0ProcessExitResult {
+    param([Parameter(Mandatory = $true)][object]$Process)
+
+    try {
+        [void]$Process.WaitForExit()
+        if (-not $Process.HasExited) {
+            throw 'The observer process did not report an exited state after WaitForExit.'
+        }
+        $exitCode = $Process.ExitCode
+        if ($null -eq $exitCode -or $exitCode -isnot [int]) {
+            throw 'The observer process returned no integer exit code.'
+        }
+        return [pscustomobject]@{
+            captured = $true
+            exitCode = [int]$exitCode
+            failureReason = $null
+        }
+    }
+    catch {
+        return [pscustomobject]@{
+            captured = $false
+            exitCode = $null
+            failureReason = "Observer exit code capture failed: $($_.Exception.Message)"
+        }
+    }
+}
+
+function Join-P0FailureReason {
+    param(
+        [Parameter(Mandatory = $true)][string]$Primary,
+        [Parameter(Mandatory = $true)][string]$Secondary
+    )
+
+    return "$Primary $Secondary"
+}
+
+function Test-P0RuntimeResultContract {
+    param([Parameter(Mandatory = $true)][object]$Report)
+
+    return (
+        $null -ne $Report.observerExitCode -and
+        $Report.observerExitCode -eq 0 -and
+        $Report.timedOut -eq $false -and
+        $Report.outputLimitExceeded -eq $false -and
+        $Report.evidenceValidated -eq $true -and
+        $Report.evidenceRuntimeSuccess -eq $true -and
+        $Report.cleanupSucceeded -eq $true -and
+        $Report.leftoversInspected -eq $true -and
+        $Report.hostState -in @('KNOWN', 'KNOWN_RETAINED_EVIDENCE')
+    )
+}
+
+function Resolve-P0PostCleanupHostState {
+    param([Parameter(Mandatory = $true)][object]$Inventory)
+
+    if ($Inventory.success -ne $true -or
+        $Inventory.hostState -notin @('KNOWN', 'KNOWN_RETAINED_EVIDENCE')) {
+        throw "Post-cleanup inventory did not prove a known host state. $($Inventory.manualRecovery)"
+    }
+    return [string]$Inventory.hostState
+}
+
 
 function Assert-P0ParentInventory {
     if ((Test-Path -LiteralPath $script:LabParent) -and
@@ -767,6 +842,88 @@ function Invoke-P0SelfTest {
         throw 'JSON boolean type rejection failed.'
     }
     $checks.Add('Timeout, log limit, and strict JSON boolean')
+    foreach ($exitCode in @(0, 7)) {
+        $mockProcess = [pscustomobject]@{
+            Handle = [IntPtr]1
+            HasExited = $true
+            ExitCode = [int]$exitCode
+        }
+        $mockProcess | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value {}
+        Initialize-P0ProcessExitCapture -Process $mockProcess
+        $processResult = Get-P0ProcessExitResult -Process $mockProcess
+        if ($processResult.captured -ne $true -or
+            $processResult.exitCode -ne $exitCode -or
+            $null -ne $processResult.failureReason) {
+            throw "Process exit result did not preserve exit code $exitCode."
+        }
+    }
+    $missingExitCodeProcess = [pscustomobject]@{
+        Handle = [IntPtr]1
+        HasExited = $true
+        ExitCode = $null
+    }
+    $missingExitCodeProcess | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value {}
+    $missingExitCodeResult = Get-P0ProcessExitResult -Process $missingExitCodeProcess
+    if ($missingExitCodeResult.captured -ne $false -or
+        $null -ne $missingExitCodeResult.exitCode -or
+        [string]::IsNullOrWhiteSpace([string]$missingExitCodeResult.failureReason)) {
+        throw 'Process exit result did not preserve an exit-code capture failure reason.'
+    }
+    $checks.Add('Process exit result contract')
+
+    $runtimeReport = [pscustomobject]@{
+        observerExitCode = 0
+        timedOut = $false
+        outputLimitExceeded = $false
+        evidenceValidated = $true
+        evidenceRuntimeSuccess = $true
+        cleanupSucceeded = $true
+        leftoversInspected = $true
+        hostState = 'KNOWN_RETAINED_EVIDENCE'
+    }
+    if (-not (Test-P0RuntimeResultContract -Report $runtimeReport)) {
+        throw 'Complete runtime result contract was rejected.'
+    }
+    foreach ($missingCondition in @(
+        'observerExitCode',
+        'timedOut',
+        'outputLimitExceeded',
+        'evidenceValidated',
+        'evidenceRuntimeSuccess',
+        'cleanupSucceeded',
+        'leftoversInspected',
+        'hostState'
+    )) {
+        $candidate = $runtimeReport.PSObject.Copy()
+        switch ($missingCondition) {
+            'observerExitCode' { $candidate.observerExitCode = 7 }
+            'timedOut' { $candidate.timedOut = $true }
+            'outputLimitExceeded' { $candidate.outputLimitExceeded = $true }
+            'evidenceValidated' { $candidate.evidenceValidated = $false }
+            'evidenceRuntimeSuccess' { $candidate.evidenceRuntimeSuccess = $false }
+            'cleanupSucceeded' { $candidate.cleanupSucceeded = $false }
+            'leftoversInspected' { $candidate.leftoversInspected = $false }
+            'hostState' { $candidate.hostState = 'HOST_STATE_UNKNOWN' }
+        }
+        if (Test-P0RuntimeResultContract -Report $candidate) {
+            throw "Runtime result contract accepted missing condition '$missingCondition'."
+        }
+    }
+    $resolvedHostState = Resolve-P0PostCleanupHostState -Inventory ([pscustomobject]@{
+        success = $true
+        hostState = 'KNOWN_RETAINED_EVIDENCE'
+        manualRecovery = $null
+    })
+    if ($resolvedHostState -cne 'KNOWN_RETAINED_EVIDENCE') {
+        throw 'Post-cleanup host state did not preserve the inspected value.'
+    }
+    $primaryFailure = 'Primary observer failure.'
+    $combinedFailure = Join-P0FailureReason -Primary $primaryFailure -Secondary 'Cleanup stopped: secondary failure.'
+    if (-not $combinedFailure.StartsWith($primaryFailure, [System.StringComparison]::Ordinal)) {
+        throw 'Cleanup failure replaced the primary failure.'
+    }
+    $checks.Add('Runtime success, host-state, and primary failure contracts')
+
 
     $approvalRejected = $false
     try {
@@ -778,6 +935,7 @@ function Invoke-P0SelfTest {
     if (-not $approvalRejected) {
         throw 'Approval token rejection failed.'
     }
+    Assert-P0Authorization -RequestedMode 'Execute' -Token $script:ApprovalTokenValue
     $unknownModeRejected = $false
     try {
         Assert-P0Mode -RequestedMode 'Unknown'
@@ -1502,6 +1660,7 @@ function Invoke-P0Execute {
             throw 'Generated run path already exists.'
         }
 
+        $report.hostState = 'HOST_STATE_UNKNOWN'
         Assert-P0ExistingAncestorChain -LiteralPath $script:LabParent -Context 'Fixed lab parent'
         if (-not (Test-Path -LiteralPath $script:LabParent)) {
             [void][System.IO.Directory]::CreateDirectory($script:LabParent)
@@ -1566,6 +1725,7 @@ function Invoke-P0Execute {
             -RedirectStandardError $stderrPath `
             -NoNewWindow `
             -PassThru
+        Initialize-P0ProcessExitCapture -Process $process
         $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
         while (-not $process.WaitForExit(100)) {
             if ($stopwatch.ElapsedMilliseconds -ge $script:ObserverTimeoutMilliseconds) {
@@ -1585,9 +1745,14 @@ function Invoke-P0Execute {
                 break
             }
         }
-        $process.WaitForExit()
         $stopwatch.Stop()
-        $report.observerExitCode = $process.ExitCode
+        $processResult = Get-P0ProcessExitResult -Process $process
+        if ($processResult.captured) {
+            $report.observerExitCode = $processResult.exitCode
+        }
+        else {
+            throw $processResult.failureReason
+        }
         foreach ($logPath in @($stdoutPath, $stderrPath)) {
             if ((Get-Item -LiteralPath $logPath).Length -gt $script:ObserverLogMaximumBytes) {
                 $report.outputLimitExceeded = $true
@@ -1612,8 +1777,8 @@ function Invoke-P0Execute {
         if ($report.outputLimitExceeded) {
             throw "Observer exceeded the output limit and was terminated. Evidence validation: $evidenceError"
         }
-        if ($process.ExitCode -ne 0) {
-            throw "Observer failed with exit code $($process.ExitCode). Evidence validation: $evidenceError"
+        if ($report.observerExitCode -ne 0) {
+            throw "Observer failed with exit code $($report.observerExitCode). Evidence validation: $evidenceError"
         }
         if ($null -ne $evidenceError) {
             throw "Evidence validation failed: $evidenceError"
@@ -1625,26 +1790,54 @@ function Invoke-P0Execute {
         Remove-P0KnownRunObjects -RunId $runId -RunMarker $runMarker
         $report.cleanupSucceeded = $true
         Assert-P0PostCleanupState -RunId $runId -RunMarker $runMarker -RequireCompleteEvidence
+        $report.hostState = Resolve-P0PostCleanupHostState -Inventory (Get-P0LeftoverInventory)
         $report.leftoversInspected = $true
-        $report.success = $true
+        $report.success = Test-P0RuntimeResultContract -Report ([pscustomobject]$report)
+        if (-not $report.success) {
+            throw 'Controller runtime success conditions were not all satisfied.'
+        }
     }
     catch {
-        $report.hostState = 'HOST_STATE_UNKNOWN'
         $report.manualRecovery = $_.Exception.Message
-        if ($null -ne $process -and -not $process.HasExited) {
-            $process.Kill()
-            $process.WaitForExit()
+        $observerTerminationKnown = $true
+        if ($null -ne $process) {
+            try {
+                if (-not $process.HasExited) {
+                    $process.Kill()
+                }
+            }
+            catch {
+                $report.manualRecovery = Join-P0FailureReason `
+                    -Primary $report.manualRecovery `
+                    -Secondary "Observer termination check failed: $($_.Exception.Message)"
+                $observerTerminationKnown = $false
+            }
+            if ($observerTerminationKnown -and $null -eq $report.observerExitCode) {
+                $processResult = Get-P0ProcessExitResult -Process $process
+                if ($processResult.captured) {
+                    $report.observerExitCode = $processResult.exitCode
+                }
+                else {
+                    $report.manualRecovery = Join-P0FailureReason `
+                        -Primary $report.manualRecovery `
+                        -Secondary $processResult.failureReason
+                }
+            }
         }
-        if ($null -ne $runMarker) {
+        if ($observerTerminationKnown -and $null -ne $runMarker) {
             try {
                 Remove-P0KnownRunObjects -RunId $runId -RunMarker $runMarker
                 $report.cleanupSucceeded = $true
                 Assert-P0PostCleanupState -RunId $runId -RunMarker $runMarker
+                $report.hostState = Resolve-P0PostCleanupHostState -Inventory (Get-P0LeftoverInventory)
                 $report.leftoversInspected = $true
             }
             catch {
                 $report.cleanupSucceeded = $false
-                $report.manualRecovery = "$($report.manualRecovery) Cleanup stopped: $($_.Exception.Message)"
+                $report.hostState = 'HOST_STATE_UNKNOWN'
+                $report.manualRecovery = Join-P0FailureReason `
+                    -Primary $report.manualRecovery `
+                    -Secondary "Cleanup stopped: $($_.Exception.Message)"
             }
         }
     }
