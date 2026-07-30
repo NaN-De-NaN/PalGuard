@@ -13,13 +13,20 @@
 ## 1. Current Decision
 
 ```text
-Stage: Stage 2-CNE-D — P0 Prototype Implementation Authorization Review
+Stage: Stage 2-CNE-F — P0 LAB CONTROLLER SOURCE IMPLEMENTATION
+Stage 2-CNE-F: P0 LAB CONTROLLER SOURCE IMPLEMENTATION
 Stage Status: COMPLETED
 Stage 2-CNE-B: COMPLETE
 Stage 2-CNE-C: COMPLETE
-Stage 2-CNE-D: authorization review completed
+Stage 2-CNE-D: COMPLETE
+Stage 2-CNE-E: COMPLETE
+P0 Source/Build Implementation: COMPLETE
+P0 Runtime Evidence: UNVERIFIED
 Stage 2-CNE-D Decision: GO_P0_SOURCE_BUILD_IMPLEMENTATION
 Prototype Implementation Authorization: GRANTED_P0_SOURCE_BUILD_ONLY
+Controller Source Authorization: GRANTED
+Controller SelfTest/Preflight Authorization: GRANTED
+Synthetic Fixture Creation Authorization: NOT GRANTED
 Prototype Runtime Execution Authorization: NOT GRANTED
 Lab Execution Authorization: NOT GRANTED
 Synthetic Fixture Creation: NOT GRANTED
@@ -27,13 +34,14 @@ Native Route Decision: NONE
 Overall Decision: NO_GO_EVIDENCE_INSUFFICIENT
 Static Containment: ACTIVE
 Implementation Authorization: NOT GRANTED
+Next Gate: GO_P0_CONTROLLER_REVIEW
 ```
 
 Last confirmed Stage reference:
 
 ```text
-Branch: audit/stage2cne-d-p0-implementation-authorization-review
-Primary Document: docs/audits/P0_PROTOTYPE_IMPLEMENTATION_AUTHORIZATION_REVIEW.md
+Branch: feature/stage2cne-f-p0-lab-controller
+Primary Document: prototype/windows-primitive-p0/lab/Invoke-P0SyntheticLab.ps1
 ```
 
 The branch reference above is a historical confirmation value, not a substitute
@@ -57,6 +65,8 @@ The runtime remains under Static Containment.
 
 Currently authorized:
 
+- P0 Synthetic Lab controller source implementation
+- Controller `SelfTest`, `Preflight`, and `InspectLeftovers` read-only execution
 - Evidence planning
 - Audit and review of the evidence-closure plan
 - Read-only contract work
@@ -65,8 +75,9 @@ Currently authorized:
 
 Not authorized:
 
-- Native addon or helper implementation
-- Native feasibility prototype
+- Native addon or helper implementation beyond the completed P0 source/build slice
+- Prototype runtime execution
+- Synthetic fixture creation or lab execution
 - Selection of Route A or Route B
 - Dependency changes
 - Electron build or packaging changes
@@ -109,6 +120,13 @@ Not authorized:
 - Stage 2-CNE-D fixed the P0 package, exact file and API allowlists, installed
   stable toolchain tuple, input/output/error contracts, build-only validation
   boundary, and rollback. It authorized only a later source/build Stage.
+- Stage 2-CNE-E completed the allowlisted P0 source/build implementation and
+  static build validation. P0 runtime evidence remains `UNVERIFIED`; no
+  prototype binary or synthetic lab was executed.
+- Stage 2-CNE-F adds the bounded P0 Synthetic Lab controller source and permits
+  only its read-only `SelfTest`, `Preflight`, and `InspectLeftovers` gates.
+  Fixture creation, prototype runtime execution, and lab execution remain
+  unauthorized.
 
 ### Current blocker
 
@@ -149,19 +167,19 @@ Native route selected: NO
 
 ## 5. Next Gate
 
-There is no automatic implementation or lab-execution step after Stage 2-CNE-D.
+There is no automatic runtime or lab-execution step after Stage 2-CNE-F.
 
 The sole next Gate candidate is:
 
 ```text
-GO_P0_SOURCE_BUILD_IMPLEMENTATION
+GO_P0_CONTROLLER_REVIEW
 ```
 
-That Gate may create only the allowlisted P0 source and build definition,
-compile/link with the frozen toolchain, inventory artifacts, and perform static
-source/build inspection. It does not authorize binary execution, primitive
-runtime calls, fixture creation, lab execution, dependency addition, route
-selection, Electron integration, production use, or Palworld/Steam access.
+That Gate may review the bounded controller source and its read-only
+`SelfTest`, `Preflight`, and `InspectLeftovers` behavior. It does not authorize
+`Execute`, binary execution, primitive runtime calls, fixture creation, lab
+execution, dependency addition, route selection, Electron integration,
+production use, or Palworld/Steam access.
 
 ## 6. Stop Condition
 
@@ -172,11 +190,16 @@ Native Route Decision: NONE
 Implementation Authorization: NOT GRANTED
 Prototype Implementation Authorization: GRANTED_P0_SOURCE_BUILD_ONLY
 Prototype Runtime Execution Authorization: NOT GRANTED
+Controller Source Authorization: GRANTED
+Controller SelfTest/Preflight Authorization: GRANTED
+Synthetic Fixture Creation Authorization: NOT GRANTED
+Lab Execution Authorization: NOT GRANTED
+Static Containment: ACTIVE
 ```
 
-until the required runtime evidence is produced, reviewed, and explicitly
+until the controller is reviewed and any later runtime Stage is explicitly
 approved.
 
-Do not start source/build implementation without a separate Stage request. Do
-not start runtime execution, fixture creation, lab execution, packaging,
-signing, real-environment observation, or write functionality from this file.
+Do not invoke `Execute`, start runtime execution, create fixtures, execute the
+lab, package, sign, observe a real environment, or add write functionality from
+this file.
