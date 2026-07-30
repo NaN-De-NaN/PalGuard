@@ -8,6 +8,8 @@
 #include "manifest.hpp"
 #include "support_state.hpp"
 #include "p0_root_open.hpp"
+#include "p1_reparse.hpp"
+#include "p1_volume.hpp"
 
 namespace palguard::p0 {
 
@@ -59,6 +61,21 @@ struct RunObservation final {
   OperationError error{};
 };
 
+
+struct P1RunObservation final {
+  HandleCloseResult manifestClose{};
+  RootOpenResult evidenceSink{};
+  RootOpenResult root{};
+  std::vector<P1ReparseCaseObservation> reparseCases;
+  P1VolumeObservation volume{};
+  bool observationCompleted=false;
+  bool observerHandlesClosed=false;
+  SupportState supportState=SupportState::Unverified;
+  OperationError error{};
+};
+
+[[nodiscard]] EvidenceBundleResult WriteP1EvidenceBundle(const P1Manifest& manifest,
+                                                          P1RunObservation& observation) noexcept;
 [[nodiscard]] const wchar_t* ArtifactFileName(ArtifactKind kind) noexcept;
 [[nodiscard]] HashResult HashSha256(std::string_view payload) noexcept;
 [[nodiscard]] EvidenceBundleResult WriteEvidenceBundle(const Manifest& manifest,

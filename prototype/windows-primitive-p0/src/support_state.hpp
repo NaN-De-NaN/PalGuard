@@ -7,6 +7,9 @@ namespace palguard::p0 {
 
 enum class SupportState {
   Supported,
+  SupportedLocalBaseline,
+  BlockedPrivilege,
+  BlockedSetup,
   Rejected,
   Unsupported,
   Unverified,
@@ -49,6 +52,12 @@ constexpr std::string_view ToString(const SupportState value) noexcept {
   switch (value) {
     case SupportState::Supported:
       return "SUPPORTED";
+    case SupportState::SupportedLocalBaseline:
+      return "SUPPORTED_LOCAL_BASELINE";
+    case SupportState::BlockedPrivilege:
+      return "BLOCKED_PRIVILEGE";
+    case SupportState::BlockedSetup:
+      return "BLOCKED_SETUP";
     case SupportState::Rejected:
       return "REJECTED";
     case SupportState::Unsupported:

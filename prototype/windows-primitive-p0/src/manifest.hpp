@@ -27,6 +27,12 @@ inline constexpr std::size_t kMaximumJsonTotalStringBytes = 524'288U;
 inline constexpr std::uint64_t kMaximumChildComponentBytes = 255ULL;
 
 inline constexpr wchar_t kLabParentPath[] = L"C:\\PalGuard-Lab\\stage2-cne-p0";
+inline constexpr std::string_view kP1ManifestSchema = "palguard.p1.run-manifest/1";
+inline constexpr std::string_view kP1BoundaryId = "PALGUARD-P1-LAB-V1";
+inline constexpr std::uint64_t kP1MaximumCases = 7ULL;
+inline constexpr std::uint64_t kP1MaximumComponents = 2ULL;
+inline constexpr std::uint64_t kP1MaximumReparseBytes = 16384ULL;
+inline constexpr wchar_t kP1LabParentPath[] = L"C:\\PalGuard-Lab\\stage2-cne-p1";
 
 struct ManifestLimits final {
   std::uint64_t maxManifestBytes = 0;
@@ -82,7 +88,41 @@ struct ManifestReadResult final {
   HandleCloseResult manifestClose{};
   OperationError error{};
 };
+struct P1ManifestCase final {
+  std::string caseId;
+  std::vector<std::string> evidenceIds;
+  std::string phase;
+  std::vector<std::string> components;
+  std::string expectedObjectKind;
+  std::string expectedReparseKind;
+  std::uint32_t expectedReparseTag = 0;
+  bool hasExpectedNodeIdentity = false;
+  FileIdentity expectedNodeIdentity{};
+  bool hasExpectedTargetIdentity = false;
+  FileIdentity expectedTargetIdentity{};
+  std::string requestedOperationProfileId;
+  SupportState expectedSupportDisposition = SupportState::Unverified;
+};
 
+struct P1Manifest final {
+  std::string schemaVersion, runId, createdAt, controllerBuildId, environmentTupleId;
+  std::string labBoundaryId, labRoot, labRootRef, expectedRootType, artifactSinkRef;
+  std::vector<std::string> labRootRelativeComponents;
+  FileIdentity expectedRootIdentity{}, expectedEvidenceSinkIdentity{};
+  std::vector<P1ManifestCase> cases;
+  ManifestOwnership ownership{};
+  ManifestLimits limits{};
+  std::uint64_t maxComponents = 0, maxReparseBytes = 0;
+  std::wstring manifestPath, labRootPath, evidencePath;
+  std::string validatedPayload;
+};
+
+struct P1ManifestReadResult final {
+  bool success = false;
+  P1Manifest manifest{};
+  HandleCloseResult manifestClose{};
+  OperationError error{};
+};
 [[nodiscard]] bool ParseRunIdArgument(std::wstring_view argument, std::string& runId) noexcept;
 [[nodiscard]] bool IsValidRunId(std::string_view runId) noexcept;
 [[nodiscard]] bool IsValidChildComponent(std::string_view childComponent) noexcept;
@@ -90,5 +130,7 @@ struct ManifestReadResult final {
 [[nodiscard]] ManifestReadResult ParseAndValidateManifest(std::string_view payload,
                                                            std::string_view expectedRunId) noexcept;
 [[nodiscard]] std::wstring ToWideAscii(std::string_view value) noexcept;
+[[nodiscard]] P1ManifestReadResult ParseAndValidateP1Manifest(std::string_view payload, std::string_view expectedRunId) noexcept;
+[[nodiscard]] P1ManifestReadResult ReadAndValidateP1Manifest(std::string_view runId) noexcept;
 
 }  // namespace palguard::p0

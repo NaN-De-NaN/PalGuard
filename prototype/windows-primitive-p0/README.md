@@ -1,19 +1,132 @@
-# PalGuard P0 Windows primitive
+# PalGuard Windows primitive evidence prototype
 
-This directory contains an evidence-only, disposable Windows prototype for the
-P0 source/build slice covering `WIN-ROOT-01`, `WIN-OPEN-01`, and `WIN-ID-01`.
-It is not production code, a supported PalGuard route, an Electron integration,
-or a Palworld tool.
+This directory contains the disposable Windows evidence prototype used by the
+P0 and P1 synthetic stages. It is not production code, a supported PalGuard
+route, an Electron integration, or a Palworld tool.
 
-Authorization boundary:
+Implemented evidence slices:
 
-- Source creation and the fixed `Release|x64` configure/compile/link are authorized.
-- The binary must not be executed, including `--help` and `--version`.
-- Fixtures, manifests, lab roots, evidence sinks, and lab runs must not be created.
-- Palworld, Steam, MOD, configuration, save, and user-data paths must not be accessed.
-- Native route selection and production integration remain out of scope.
+- P0: `WIN-ROOT-01`, `WIN-OPEN-01`, and `WIN-ID-01`.
+- P1: `WIN-REPARSE-01` and the fixed-root local baseline for `WIN-VOLUME-01`.
 
-Frozen toolchain tuple:
+The binary and directory names remain unchanged for P0 compatibility:
+
+```text
+prototype/windows-primitive-p0/
+p0_observer.exe
+```
+
+## Containment boundary
+
+Only the fixed synthetic roots are valid:
+
+```text
+C:\PalGuard-Lab\stage2-cne-p0
+C:\PalGuard-Lab\stage2-cne-p1
+```
+
+The controller accepts no caller-selected path. Palworld, Steam, MOD,
+configuration, save-data, and user-data paths are excluded. Native route
+selection, Electron/IPC integration, packaging, signing, release, and
+production use remain unauthorized.
+
+P1 targets and reparse nodes are created only below one generated run root.
+The observer treats reparse payloads and path strings as diagnostics, never as
+path or identity authority. Cleanup is leaf-first, exact-allowlist-only, and
+removes each verified reparse object itself without following its target.
+Unknown entries, identity/tag changes, nonempty undeclared directories, and
+cleanup failures stop automatic cleanup.
+
+## Controller interface
+
+The controller entry point is:
+
+```powershell
+prototype/windows-primitive-p0/lab/Invoke-P0SyntheticLab.ps1
+```
+
+Supported modes are `SelfTest`, `Preflight`, `Execute`, `InspectLeftovers`, and
+`FinalizeEvidence`. Phase defaults to P0:
+
+```powershell
+-Mode SelfTest
+-Mode SelfTest -Phase P1
+```
+
+Execute tokens are phase-specific and case-sensitive. A token is rejected for
+every non-Execute mode, and P0/P1 tokens are not interchangeable.
+
+### P1 Evidence finalization
+
+Stage 2-CNE-J-FIX adds a controller-only `FinalizeEvidence` mode for an
+already-retained P1 transitional bundle. It does not launch the observer or
+rerun `Execute`:
+
+```powershell
+& .\prototype\windows-primitive-p0\lab\Invoke-P0SyntheticLab.ps1 `
+  -Mode FinalizeEvidence -Phase P1 `
+  -RunId <exact-32-lowercase-hex-run-id> `
+  -ApprovalToken PALGUARD-P1-FINALIZE-APPROVED
+```
+
+The production boundary is fixed to
+`C:\PalGuard-Lab\stage2-cne-p1\runs\<RunId>`; there is no caller-selected
+path parameter. `RunId` is accepted only with `FinalizeEvidence` and must be
+exactly 32 lowercase hexadecimal characters. P0, unknown phases, other modes,
+and any token mismatch fail closed.
+
+Before any write, the controller verifies the run ownership marker, fixed
+boundary/controller IDs, marker-to-Evidence identity, the run and artifact
+allow-lists, absence of fixture root/control leftovers/reparse entries, all
+manifest and transitional Evidence schemas, matching artifact run IDs, closed
+observer handles, determined case states, and a known leftover state. It then
+builds the three final controller-owned records and `run-summary.json` in
+memory, validates them, writes fsync'd temporary JSON files, atomically replaces
+only those four artifacts, and reads back and revalidates hashes and schemas.
+A replacement failure after any artifact has been replaced reports
+`HOST_STATE_UNKNOWN` and does not retry automatically.
+
+A finalized bundle returns `ALREADY_FINALIZED` with zero writes and stable
+hashes. A mismatched final bundle is rejected. SelfTest exercises copied
+Evidence in a temporary directory; retained P0/P1 Evidence is read-only and
+real P1 Execute/observer execution remains unauthorized.
+
+The P1 observer interface is fixed to:
+
+```text
+p0_observer.exe --phase=P1 --run-id=<generated-lower-hex-id>
+```
+
+P0 continues to accept its existing `--run-id=<id>` form with no phase.
+The observer does not accept a root, target, artifact, or arbitrary path.
+
+## Evidence contract
+
+Each retained run contains these nine artifacts:
+
+```text
+run-manifest.json
+environment.json
+primitive-results.jsonl
+handle-identity.jsonl
+errors.jsonl
+cleanup-result.json
+leftovers.json
+recovery-result.json
+run-summary.json
+```
+
+P1 uses `palguard.p1.run-manifest/1`, `palguard.p1.evidence/1`, and
+`palguard.p1.run-summary/1`. P1 Preflight requires an installed Python
+application with the `jsonschema` and `referencing` modules; Execute uses its
+Draft 2020-12 validator and resolves the manifest schema through a local-only
+registry. The controller does not install or update those modules. The observer first records handle cleanup and
+a transitional summary. After verified fixture/control cleanup and leftover
+inspection, the controller atomically finalizes `executionSuccess`,
+`allCasesSupported`, `cleanupState`, and `hostState`. The summary
+hashes the other eight artifacts and is not self-hashed.
+
+## Frozen build tuple
 
 ```text
 Visual Studio Build Tools 2026 18.5.0
@@ -24,7 +137,7 @@ PlatformToolset v145
 x64 / Release / C++20 / /MT /W4 /WX /SDL /utf-8
 ```
 
-Exact build command from the repository root:
+Build from the repository root:
 
 ```powershell
 & 'C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\MSBuild\Current\Bin\amd64\MSBuild.exe' `
@@ -33,72 +146,8 @@ Exact build command from the repository root:
   /p:PlatformToolset=v145 /p:VCToolsVersion=14.50.35717 `
   /p:WindowsTargetPlatformVersion=10.0.26100.0 `
   /p:RunPostBuildEvent=Never /restore:false /warnAsError `
-  /bl:'tmp\windows-primitive-p0-build\logs\p0-release.binlog'
+  /bl:'tmp\windows-primitive-p0-build\logs\p1-release.binlog'
 ```
 
-Build output is disposable and remains below
-`tmp/windows-primitive-p0-build/`. It is ignored by Git. Static inspection may
-read the PE headers, imports, symbols, hashes, logs, and artifact inventory;
-it must not launch the executable. Runtime results for all Windows primitives,
-manifest parsing, artifact writing, and cleanup remain `UNVERIFIED` until a
-separately authorized runtime stage.
-
-## P0 Synthetic Lab controller
-
-`lab/Invoke-P0SyntheticLab.ps1` is the bounded controller entry gate for the
-future P0 synthetic run. It has exactly four modes:
-
-- `SelfTest` validates controller constants and pure helpers without creating
-  filesystem objects, loading native code, or starting the observer.
-- `Preflight` performs read-only host, fixed-boundary, observer, hash, schema,
-  ownership-marker, and privilege checks.
-- `Execute` implements the future reviewed runtime sequence but is not
-  authorized in the current Stage.
-- `InspectLeftovers` inventories only the fixed lab boundary and never cleans
-  or creates objects.
-
-Only `SelfTest`, `Preflight`, and `InspectLeftovers` are currently authorized.
-Do not invoke `Execute`, even with its exact approval token, until a separate
-runtime Stage grants that authority.
-
-The controller accepts no caller-selected paths. Its only lab parent is:
-
-```text
-C:\PalGuard-Lab\stage2-cne-p0
-```
-
-The future `Execute` sequence is fixed:
-
-```text
-Validate
-→ Preflight
-→ Create unique run root
-→ Create ownership markers
-→ Create normal P0 fixture
-→ Query root/evidence identities
-→ Generate strict manifest
-→ Launch observer once
-→ Enforce timeout
-→ Validate Evidence
-→ Validate artifact hashes
-→ Cleanup fixture/control objects
-→ Inspect leftovers
-→ Report result
-```
-
-Cleanup is fail-closed and allowlist-based. Unknown entries, reparse points,
-identity mismatch, or cleanup failure stop automatic cleanup, set host state to
-unknown, and require manual recovery review. The controller never uses broad
-recursive deletion.
-
-The lab excludes Palworld, Steam, MOD, configuration, save data, and user-data
-locations. It does not select a native route; `Native Route Decision` remains
-`NONE`.
-
-After review, remove this disposable prototype directory and its ignored build
-output only by targeting these exact paths:
-
-```powershell
-Remove-Item -LiteralPath 'prototype\windows-primitive-p0' -Recurse
-Remove-Item -LiteralPath 'tmp\windows-primitive-p0-build' -Recurse -ErrorAction SilentlyContinue
-```
+Build output, logs, binaries, fixtures, and Evidence remain outside Git.
+Static Containment remains active and no later phase is automatic.

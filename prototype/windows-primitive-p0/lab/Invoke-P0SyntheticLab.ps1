@@ -4,7 +4,13 @@ param(
     [string]$Mode,
 
     [Parameter()]
-    [string]$ApprovalToken
+    [string]$ApprovalToken,
+
+    [Parameter()]
+    [string]$Phase = 'P0',
+
+    [Parameter()]
+    [string]$RunId
 )
 
 Set-StrictMode -Version 3.0
@@ -21,7 +27,7 @@ $script:ObserverLogMaximumBytes = 1048576
 $script:FixtureChildName = 'normal-child'
 $script:CaseId = 'LAB-NORMAL-01'
 $script:ObserverTimeoutMilliseconds = 30000
-$script:AllowedModes = @('SelfTest', 'Preflight', 'Execute', 'InspectLeftovers')
+$script:AllowedModes = @('SelfTest', 'Preflight', 'Execute', 'InspectLeftovers', 'FinalizeEvidence')
 $script:AllowedEvidenceIds = @('WIN-ROOT-01', 'WIN-OPEN-01', 'WIN-ID-01')
 $script:EvidenceArtifactNames = @(
     'run-manifest.json',
@@ -1852,15 +1858,46 @@ function Invoke-P0Execute {
     }
     return [pscustomobject]$report
 }
+. (Join-Path $PSScriptRoot 'Invoke-P1SyntheticLab.ps1')
+
 Assert-P0Mode -RequestedMode $Mode
-Assert-P0Authorization -RequestedMode $Mode -Token $ApprovalToken
+if ($Mode -ceq 'FinalizeEvidence') {
+    if ($Phase -cne 'P1' -or [string]::IsNullOrWhiteSpace($RunId) -or -not (Test-P0RunId -RunId $RunId)) {
+        [Console]::Error.WriteLine('FinalizeEvidence requires Phase P1 and an exact 32-character lowercase hexadecimal RunId.')
+        exit 1
+    }
+} elseif (-not [string]::IsNullOrWhiteSpace($RunId)) {
+    [Console]::Error.WriteLine('RunId is accepted only with FinalizeEvidence.')
+    exit 1
+}
+if (@('P0', 'P1') -cnotcontains $Phase) {
+    [Console]::Error.WriteLine("Unknown phase '$Phase'.")
+    exit 1
+}
+if ($Phase -ceq 'P0') {
+    Assert-P0Authorization -RequestedMode $Mode -Token $ApprovalToken
+}
+else {
+    Assert-P1Authorization -RequestedMode $Mode -Token $ApprovalToken
+}
 
 try {
-    $result = switch -CaseSensitive ($Mode) {
-        'SelfTest' { Invoke-P0SelfTest; break }
-        'Preflight' { Invoke-P0Preflight; break }
-        'Execute' { Invoke-P0Execute; break }
-        'InspectLeftovers' { Get-P0LeftoverInventory; break }
+    $result = if ($Phase -ceq 'P0') {
+        switch -CaseSensitive ($Mode) {
+            'SelfTest' { Invoke-P0SelfTest; break }
+            'Preflight' { Invoke-P0Preflight; break }
+            'Execute' { Invoke-P0Execute; break }
+            'InspectLeftovers' { Get-P0LeftoverInventory; break }
+        }
+    }
+    else {
+        switch -CaseSensitive ($Mode) {
+            'SelfTest' { Invoke-P1SelfTest; break }
+            'Preflight' { Invoke-P1Preflight; break }
+            'Execute' { Invoke-P1Execute; break }
+            'InspectLeftovers' { Get-P1LeftoverInventory; break }
+            'FinalizeEvidence' { Invoke-P1FinalizeEvidence -RunId $RunId; break }
+        }
     }
     $result | ConvertTo-Json -Depth 20
 }

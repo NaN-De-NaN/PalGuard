@@ -1,0 +1,736 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "palguard.p1.evidence-artifacts/1",
+  "title": "PalGuard P1 evidence artifact payloads and JSONL line records",
+  "$comment": "Validate each *.jsonl line independently against #/$defs/jsonlLineRecord. run-summary.json hashes the other eight artifacts and is not included in its own artifacts array.",
+  "oneOf": [
+    { "$ref": "run-manifest-p1.schema.json" },
+    { "$ref": "#/$defs/jsonArtifactRecord" },
+    { "$ref": "#/$defs/jsonlLineRecord" },
+    { "$ref": "#/$defs/runSummary" }
+  ],
+  "$defs": {
+    "runId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "caseId": {
+      "enum": [
+        "P1-RUN",
+        "LAB-P1-CONTROL-01",
+        "LAB-REPARSE-01",
+        "LAB-REPARSE-02",
+        "LAB-REPARSE-03",
+        "LAB-REPARSE-06",
+        "LAB-REPARSE-07",
+        "LAB-P1-VOLUME-01"
+      ]
+    },
+    "evidenceId": {
+      "enum": ["P1-RUN", "WIN-REPARSE-01", "WIN-VOLUME-01"]
+    },
+    "supportState": {
+      "enum": [
+        "SUPPORTED",
+        "SUPPORTED_LOCAL_BASELINE",
+        "BLOCKED_PRIVILEGE",
+        "BLOCKED_SETUP",
+        "UNSUPPORTED",
+        "UNVERIFIED",
+        "FAILED"
+      ]
+    },
+    "nullableUint32": {
+      "type": ["integer", "null"],
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "nullableInt32": {
+      "type": ["integer", "null"],
+      "minimum": -2147483648,
+      "maximum": 2147483647
+    },
+    "operationResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["attempted", "succeeded", "rawWin32Error"],
+      "properties": {
+        "attempted": { "type": "boolean" },
+        "succeeded": { "type": "boolean" },
+        "rawWin32Error": { "$ref": "#/$defs/nullableUint32" }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "attempted": { "const": false } },
+            "required": ["attempted"]
+          },
+          "then": {
+            "properties": {
+              "succeeded": { "const": false },
+              "rawWin32Error": { "type": "null" }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "succeeded": { "const": true } },
+            "required": ["succeeded"]
+          },
+          "then": {
+            "properties": { "attempted": { "const": true } }
+          }
+        }
+      ]
+    },
+    "caseHandleResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "caseId",
+        "componentIndex",
+        "attempted",
+        "succeeded",
+        "rawWin32Error"
+      ],
+      "properties": {
+        "caseId": {
+          "enum": [
+            "LAB-P1-CONTROL-01",
+            "LAB-REPARSE-01",
+            "LAB-REPARSE-02",
+            "LAB-REPARSE-03",
+            "LAB-REPARSE-06",
+            "LAB-REPARSE-07",
+            "LAB-P1-VOLUME-01"
+          ]
+        },
+        "componentIndex": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "attempted": { "type": "boolean" },
+        "succeeded": { "type": "boolean" },
+        "rawWin32Error": { "$ref": "#/$defs/nullableUint32" }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "attempted": { "const": false } },
+            "required": ["attempted"]
+          },
+          "then": {
+            "properties": {
+              "succeeded": { "const": false },
+              "rawWin32Error": { "type": "null" }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "succeeded": { "const": true } },
+            "required": ["succeeded"]
+          },
+          "then": {
+            "properties": { "attempted": { "const": true } }
+          }
+        }
+      ]
+    },
+    "cleanupState": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "manifest",
+        "root",
+        "evidenceSink",
+        "caseHandles",
+        "fixture",
+        "control",
+        "leftovers"
+      ],
+      "properties": {
+        "manifest": { "$ref": "#/$defs/operationResult" },
+        "root": { "$ref": "#/$defs/operationResult" },
+        "evidenceSink": { "$ref": "#/$defs/operationResult" },
+        "caseHandles": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 14,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/caseHandleResult" }
+        },
+        "fixture": { "$ref": "#/$defs/operationResult" },
+        "control": { "$ref": "#/$defs/operationResult" },
+        "leftovers": { "$ref": "#/$defs/operationResult" }
+      }
+    },
+    "fileIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["volumeSerialNumber", "fileId128"],
+      "properties": {
+        "volumeSerialNumber": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{16}$"
+        },
+        "fileId128": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        }
+      }
+    },
+    "identityPair": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["success", "identical", "first", "second"],
+      "properties": {
+        "success": { "const": true },
+        "identical": { "type": "boolean" },
+        "first": { "$ref": "#/$defs/fileIdentity" },
+        "second": { "$ref": "#/$defs/fileIdentity" }
+      }
+    },
+    "tagObservation": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": [
+        "fileAttributes",
+        "reparseTag",
+        "isDirectory",
+        "isReparsePoint",
+        "rawWin32Error"
+      ],
+      "properties": {
+        "fileAttributes": { "$ref": "#/$defs/nullableUint32" },
+        "reparseTag": { "$ref": "#/$defs/nullableUint32" },
+        "isDirectory": { "type": ["boolean", "null"] },
+        "isReparsePoint": { "type": ["boolean", "null"] },
+        "rawWin32Error": { "$ref": "#/$defs/nullableUint32" }
+      }
+    },
+    "reparseObservation": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": [
+        "profileId",
+        "componentIndex",
+        "component",
+        "candidateAttempted",
+        "candidateRawNtStatus",
+        "candidateDisposition",
+        "classification",
+        "expectedReparseKind",
+        "payloadBytesReturned",
+        "payloadTag",
+        "payloadValidated",
+        "expectedTargetIdentity",
+        "openedIdentityMatchesTarget",
+        "descendantOpenAttempted",
+        "targetReadAttempted",
+        "redactedSubstituteName"
+      ],
+      "properties": {
+        "profileId": {
+          "enum": [
+            "P1_CONTROL_V1",
+            "P1_REPARSE_NODE_V1",
+            "P1_REPARSE_ANCESTOR_V1",
+            "P1_REPARSE_FINAL_V1"
+          ]
+        },
+        "componentIndex": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "component": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "^(?!\\.\\.?$)(?!.*[\\\\/:*?\"<>|\\u0000-\\u001f])(?!(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9])(?:\\..*)?$).+[^. ]$"
+        },
+        "candidateAttempted": { "type": "boolean" },
+        "candidateRawNtStatus": { "$ref": "#/$defs/nullableInt32" },
+        "candidateDisposition": {
+          "enum": [
+            "ACCEPTED",
+            "REJECTED_REPARSE",
+            "UNSUPPORTED",
+            "FAILED",
+            "NOT_APPLICABLE"
+          ]
+        },
+        "classification": {
+          "enum": [
+            "ORDINARY",
+            "REPARSE_NODE",
+            "REPARSE_STATUS_REJECTED",
+            "UNSUPPORTED",
+            "FAILED"
+          ]
+        },
+        "expectedReparseKind": {
+          "enum": [
+            "ordinary",
+            "file-symlink",
+            "directory-symlink",
+            "junction",
+            "ancestor-reparse",
+            "final-reparse"
+          ]
+        },
+        "payloadBytesReturned": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "maximum": 16384
+        },
+        "payloadTag": { "$ref": "#/$defs/nullableUint32" },
+        "payloadValidated": { "type": "boolean" },
+        "expectedTargetIdentity": {
+          "oneOf": [
+            { "$ref": "#/$defs/fileIdentity" },
+            { "type": "null" }
+          ]
+        },
+        "openedIdentityMatchesTarget": { "type": ["boolean", "null"] },
+        "descendantOpenAttempted": { "type": "boolean" },
+        "targetReadAttempted": { "type": "boolean" },
+        "redactedSubstituteName": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 512
+        }
+      }
+    },
+    "volumeObservation": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": [
+        "volumePath",
+        "volumeGuidPath",
+        "volumePathNames",
+        "fileSystemName",
+        "volumeSerialNumber32",
+        "maximumComponentLength",
+        "fileSystemFlags",
+        "finalPathDiagnostic",
+        "rootFileIdentity",
+        "getVolumePathNameError",
+        "getVolumeNameError",
+        "getVolumePathNamesError",
+        "getVolumeInformationError",
+        "getFinalPathError"
+      ],
+      "properties": {
+        "volumePath": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "volumeGuidPath": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "volumePathNames": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          }
+        },
+        "fileSystemName": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "volumeSerialNumber32": { "$ref": "#/$defs/nullableUint32" },
+        "maximumComponentLength": { "$ref": "#/$defs/nullableUint32" },
+        "fileSystemFlags": { "$ref": "#/$defs/nullableUint32" },
+        "finalPathDiagnostic": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "rootFileIdentity": {
+          "oneOf": [
+            { "$ref": "#/$defs/fileIdentity" },
+            { "type": "null" }
+          ]
+        },
+        "getVolumePathNameError": { "$ref": "#/$defs/nullableUint32" },
+        "getVolumeNameError": { "$ref": "#/$defs/nullableUint32" },
+        "getVolumePathNamesError": { "$ref": "#/$defs/nullableUint32" },
+        "getVolumeInformationError": { "$ref": "#/$defs/nullableUint32" },
+        "getFinalPathError": { "$ref": "#/$defs/nullableUint32" }
+      }
+    },
+    "evidenceRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "artifactName",
+        "runId",
+        "caseId",
+        "evidenceId",
+        "phase",
+        "operation",
+        "requestedOperation",
+        "attempted",
+        "observedSuccess",
+        "supportState",
+        "rawWin32Error",
+        "rawNtStatus",
+        "rawIoStatus",
+        "cleanupWin32Error",
+        "cleanupNtStatus",
+        "tagObservation",
+        "handleIdentity",
+        "reparseObservation",
+        "volumeObservation",
+        "cleanupState",
+        "reasonCode"
+      ],
+      "properties": {
+        "schemaVersion": { "const": "palguard.p1.evidence/1" },
+        "artifactName": {
+          "enum": [
+            "environment.json",
+            "primitive-results.jsonl",
+            "handle-identity.jsonl",
+            "errors.jsonl",
+            "cleanup-result.json",
+            "leftovers.json",
+            "recovery-result.json"
+          ]
+        },
+        "runId": { "$ref": "#/$defs/runId" },
+        "caseId": { "$ref": "#/$defs/caseId" },
+        "evidenceId": { "$ref": "#/$defs/evidenceId" },
+        "phase": { "const": "P1" },
+        "operation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "requestedOperation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "attempted": { "type": "boolean" },
+        "observedSuccess": { "type": "boolean" },
+        "supportState": { "$ref": "#/$defs/supportState" },
+        "rawWin32Error": { "$ref": "#/$defs/nullableUint32" },
+        "rawNtStatus": { "$ref": "#/$defs/nullableInt32" },
+        "rawIoStatus": { "$ref": "#/$defs/nullableInt32" },
+        "cleanupWin32Error": { "$ref": "#/$defs/nullableUint32" },
+        "cleanupNtStatus": { "$ref": "#/$defs/nullableInt32" },
+        "tagObservation": { "$ref": "#/$defs/tagObservation" },
+        "handleIdentity": { "$ref": "#/$defs/identityPair" },
+        "reparseObservation": { "$ref": "#/$defs/reparseObservation" },
+        "volumeObservation": { "$ref": "#/$defs/volumeObservation" },
+        "cleanupState": { "$ref": "#/$defs/cleanupState" },
+        "reasonCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "caseId": { "const": "P1-RUN" } },
+            "required": ["caseId"]
+          },
+          "then": {
+            "properties": { "evidenceId": { "const": "P1-RUN" } }
+          }
+        },
+        {
+          "if": {
+            "properties": { "caseId": { "const": "LAB-P1-VOLUME-01" } },
+            "required": ["caseId"]
+          },
+          "then": {
+            "properties": { "evidenceId": { "const": "WIN-VOLUME-01" } }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "caseId": {
+                "enum": [
+                  "LAB-P1-CONTROL-01",
+                  "LAB-REPARSE-01",
+                  "LAB-REPARSE-02",
+                  "LAB-REPARSE-03",
+                  "LAB-REPARSE-06",
+                  "LAB-REPARSE-07"
+                ]
+              }
+            },
+            "required": ["caseId"]
+          },
+          "then": {
+            "properties": { "evidenceId": { "const": "WIN-REPARSE-01" } }
+          }
+        }
+      ]
+    },
+    "jsonArtifactRecord": {
+      "allOf": [
+        { "$ref": "#/$defs/evidenceRecord" },
+        {
+          "properties": {
+            "artifactName": {
+              "enum": [
+                "environment.json",
+                "cleanup-result.json",
+                "leftovers.json",
+                "recovery-result.json"
+              ]
+            },
+            "caseId": { "const": "P1-RUN" },
+            "evidenceId": { "const": "P1-RUN" }
+          }
+        }
+      ]
+    },
+    "jsonlLineRecord": {
+      "description": "Exactly one UTF-8 JSON object per JSONL line; no array or envelope is permitted.",
+      "allOf": [
+        { "$ref": "#/$defs/evidenceRecord" },
+        {
+          "properties": {
+            "artifactName": {
+              "enum": [
+                "primitive-results.jsonl",
+                "handle-identity.jsonl",
+                "errors.jsonl"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "artifactHash": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["artifactName", "sha256", "bytes", "closeSucceeded"],
+      "properties": {
+        "artifactName": {
+          "enum": [
+            "run-manifest.json",
+            "environment.json",
+            "primitive-results.jsonl",
+            "handle-identity.jsonl",
+            "errors.jsonl",
+            "cleanup-result.json",
+            "leftovers.json",
+            "recovery-result.json"
+          ]
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8388608
+        },
+        "closeSucceeded": { "const": true }
+      }
+    },
+    "runSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "artifactName",
+        "runId",
+        "phase",
+        "executionSuccess",
+        "allCasesSupported",
+        "supportState",
+        "cleanupState",
+        "hostState",
+        "artifacts",
+        "reasonCode"
+      ],
+      "properties": {
+        "schemaVersion": { "const": "palguard.p1.run-summary/1" },
+        "artifactName": { "const": "run-summary.json" },
+        "runId": { "$ref": "#/$defs/runId" },
+        "phase": { "const": "P1" },
+        "executionSuccess": { "type": "boolean" },
+        "allCasesSupported": { "type": "boolean" },
+        "supportState": { "$ref": "#/$defs/supportState" },
+        "cleanupState": { "$ref": "#/$defs/cleanupState" },
+        "hostState": {
+          "enum": [
+            "OBSERVER_HANDLES_CLOSED",
+            "KNOWN",
+            "KNOWN_RETAINED_EVIDENCE",
+            "HOST_STATE_UNKNOWN"
+          ]
+        },
+        "artifacts": {
+          "type": "array",
+          "minItems": 8,
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/artifactHash" },
+          "allOf": [
+            {
+              "contains": {
+                "type": "object",
+                "required": ["artifactName"],
+                "properties": { "artifactName": { "const": "run-manifest.json" } }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["artifactName"],
+                "properties": { "artifactName": { "const": "environment.json" } }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["artifactName"],
+                "properties": { "artifactName": { "const": "primitive-results.jsonl" } }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["artifactName"],
+                "properties": { "artifactName": { "const": "handle-identity.jsonl" } }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["artifactName"],
+                "properties": { "artifactName": { "const": "errors.jsonl" } }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["artifactName"],
+                "properties": { "artifactName": { "const": "cleanup-result.json" } }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["artifactName"],
+                "properties": { "artifactName": { "const": "leftovers.json" } }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["artifactName"],
+                "properties": { "artifactName": { "const": "recovery-result.json" } }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            }
+          ]
+        },
+        "reasonCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "hostState": { "const": "OBSERVER_HANDLES_CLOSED" }
+            },
+            "required": ["hostState"]
+          },
+          "then": {
+            "properties": { "executionSuccess": { "const": false } }
+          }
+        },
+        {
+          "if": {
+            "properties": { "executionSuccess": { "const": true } },
+            "required": ["executionSuccess"]
+          },
+          "then": {
+            "properties": {
+              "hostState": {
+                "enum": ["KNOWN", "KNOWN_RETAINED_EVIDENCE"]
+              },
+              "cleanupState": {
+                "properties": {
+                  "fixture": {
+                    "properties": {
+                      "attempted": { "const": true },
+                      "succeeded": { "const": true }
+                    }
+                  },
+                  "control": {
+                    "properties": {
+                      "attempted": { "const": true },
+                      "succeeded": { "const": true }
+                    }
+                  },
+                  "leftovers": {
+                    "properties": {
+                      "attempted": { "const": true },
+                      "succeeded": { "const": true }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "allCasesSupported": { "const": true } },
+            "required": ["allCasesSupported"]
+          },
+          "then": {
+            "properties": {
+              "executionSuccess": { "const": true },
+              "supportState": {
+                "enum": ["SUPPORTED", "SUPPORTED_LOCAL_BASELINE"]
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}
