@@ -56,6 +56,8 @@
     <ClInclude Include="src\manifest.hpp" />
     <ClInclude Include="src\p0_identity.hpp" />
     <ClInclude Include="src\p0_root_open.hpp" />
+    <ClInclude Include="src\p1_reparse.hpp" />
+    <ClInclude Include="src\p1_volume.hpp" />
     <ClInclude Include="src\support_state.hpp" />
     <ClInclude Include="src\win_handle.hpp" />
   </ItemGroup>
@@ -65,6 +67,8 @@
     <ClCompile Include="src\manifest.cpp" />
     <ClCompile Include="src\p0_identity.cpp" />
     <ClCompile Include="src\p0_root_open.cpp" />
+    <ClCompile Include="src\p1_reparse.cpp" />
+    <ClCompile Include="src\p1_volume.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets" />

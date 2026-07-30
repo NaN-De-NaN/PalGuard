@@ -655,4 +655,131 @@ EvidenceBundleResult WriteEvidenceBundle(const Manifest& manifest,
   }
 }
 
+namespace {
+std::string P1OperationResult(const HandleCloseResult& value) { return CloseJson(value); }
+std::string P1NotAttempted() { return "{\"attempted\":false,\"succeeded\":false,\"rawWin32Error\":null}"; }
+std::string P1CleanupJson(const P1RunObservation& observation) {
+  std::string out="{\"manifest\":"+P1OperationResult(observation.manifestClose)+",\"root\":"+
+      P1OperationResult(observation.root.handle.close_result())+",\"evidenceSink\":"+
+      P1OperationResult(observation.evidenceSink.handle.close_result())+",\"caseHandles\":[";
+  bool first=true;
+  for (const auto& item:observation.reparseCases) for (const auto& step:item.components) {
+    if (!first) out.push_back(',');first=false;
+    out+="{\"caseId\":"+JsonQuote(item.manifestCase.caseId)+",\"componentIndex\":"+std::to_string(step.componentIndex)+
+         ",\"attempted\":"+(step.close.attempted?"true":"false")+",\"succeeded\":"+(step.close.succeeded?"true":"false")+
+         ",\"rawWin32Error\":"+NullableUnsigned(step.close.attempted&&!step.close.succeeded,step.close.rawWin32Error)+"}";
+  }
+  return out+"],\"fixture\":"+P1NotAttempted()+",\"control\":"+P1NotAttempted()+",\"leftovers\":"+P1NotAttempted()+"}";
+}
+std::string P1TagJson(const TagObservation& tag) {
+  if (!tag.success) return "{\"fileAttributes\":null,\"reparseTag\":null,\"isDirectory\":null,\"isReparsePoint\":null,\"rawWin32Error\":"+
+      NullableUnsigned(tag.error.hasRawWin32Error,tag.error.rawWin32Error)+"}";
+  return "{\"fileAttributes\":"+std::to_string(tag.fileAttributes)+",\"reparseTag\":"+std::to_string(tag.reparseTag)+
+      ",\"isDirectory\":"+(((tag.fileAttributes&FILE_ATTRIBUTE_DIRECTORY)!=0U)?"true":"false")+
+      ",\"isReparsePoint\":"+(((tag.fileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)!=0U)?"true":"false")+",\"rawWin32Error\":null}";
+}
+const char* P1CandidateDispositionName(const P1CandidateDisposition value) noexcept {
+  switch(value) {
+    case P1CandidateDisposition::Accepted: return "ACCEPTED";
+    case P1CandidateDisposition::RejectedReparse: return "REJECTED_REPARSE";
+    case P1CandidateDisposition::Unsupported: return "UNSUPPORTED";
+    case P1CandidateDisposition::Failed: return "FAILED";
+    case P1CandidateDisposition::NotApplicable: return "NOT_APPLICABLE";
+  }
+  return "FAILED";
+}
+std::string P1ReparseJson(const P1ReparseCaseObservation& item,const P1ComponentObservation& step) {
+  std::string classification="FAILED";
+  if (step.opened && step.tag.success) classification=(step.tag.fileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)!=0U?"REPARSE_NODE":"ORDINARY";
+  else if (step.candidateAttempted && step.candidateNtStatus==static_cast<std::int32_t>(0xC000050BU)) classification="REPARSE_STATUS_REJECTED";
+  else if (item.supportState==SupportState::Unsupported) classification="UNSUPPORTED";
+  const P1ManifestCase& expected=item.manifestCase;
+  return "{\"profileId\":"+JsonQuote(expected.requestedOperationProfileId)+",\"componentIndex\":"+std::to_string(step.componentIndex)+
+      ",\"component\":"+JsonQuote(step.component)+",\"classification\":"+JsonQuote(classification)+
+      ",\"candidateAttempted\":"+(step.candidateAttempted?"true":"false")+
+      ",\"candidateRawNtStatus\":"+NullableSigned(step.candidateAttempted,step.candidateNtStatus)+
+      ",\"candidateDisposition\":"+JsonQuote(P1CandidateDispositionName(step.candidateDisposition))+
+      ",\"expectedReparseKind\":"+JsonQuote(expected.expectedReparseKind)+
+      ",\"payloadBytesReturned\":"+(step.payload.attempted?std::to_string(step.payload.bytesReturned):"null")+
+      ",\"payloadTag\":"+(step.payload.attempted?std::to_string(step.payload.payloadTag):"null")+
+      ",\"payloadValidated\":"+(step.payload.validated?"true":"false")+
+      ",\"expectedTargetIdentity\":"+(expected.hasExpectedTargetIdentity?FileIdentityJson(expected.expectedTargetIdentity):"null")+
+      ",\"openedIdentityMatchesTarget\":"+(item.hasOpenedIdentityMatch?(item.openedIdentityMatchesTarget?"true":"false"):"null")+
+      ",\"descendantOpenAttempted\":"+(item.descendantOpenAttempted?"true":"false")+
+      ",\"targetReadAttempted\":"+(item.targetReadAttempted?"true":"false")+
+      ",\"redactedSubstituteName\":"+(step.payload.redactedSubstituteName.empty()?"null":JsonQuote(step.payload.redactedSubstituteName))+"}";
+}
+std::string P1VolumeJson(const P1VolumeObservation& value) {
+  std::string names="[";for(std::size_t i=0;i<value.volumePathNames.size();++i){if(i)names.push_back(',');names+=JsonQuote(value.volumePathNames[i]);}names.push_back(']');
+  const bool handleInfo=!value.fileSystemName.empty();
+  return "{\"volumePath\":"+(value.volumePath.empty()?"null":JsonQuote(value.volumePath))+
+      ",\"volumeGuidPath\":"+(value.volumeGuidPath.empty()?"null":JsonQuote(value.volumeGuidPath))+
+      ",\"volumePathNames\":"+names+",\"fileSystemName\":"+(value.fileSystemName.empty()?"null":JsonQuote(value.fileSystemName))+
+      ",\"volumeSerialNumber32\":"+(handleInfo?std::to_string(value.volumeSerialNumber32):"null")+
+      ",\"maximumComponentLength\":"+(handleInfo?std::to_string(value.maximumComponentLength):"null")+
+      ",\"fileSystemFlags\":"+(handleInfo?std::to_string(value.fileSystemFlags):"null")+
+      ",\"finalPathDiagnostic\":"+(value.finalPathDiagnostic.empty()?"null":JsonQuote(value.finalPathDiagnostic))+
+      ",\"rootFileIdentity\":"+(value.hasRootFileIdentity?FileIdentityJson(value.rootFileIdentity):"null")+
+      ",\"getVolumePathNameError\":"+NullableUnsigned(value.hasGetVolumePathNameError,value.getVolumePathNameError)+
+      ",\"getVolumeNameError\":"+NullableUnsigned(value.hasGetVolumeNameError,value.getVolumeNameError)+
+      ",\"getVolumePathNamesError\":"+NullableUnsigned(value.hasGetVolumePathNamesError,value.getVolumePathNamesError)+
+      ",\"getVolumeInformationError\":"+NullableUnsigned(value.hasGetVolumeInformationError,value.getVolumeInformationError)+
+      ",\"getFinalPathError\":"+NullableUnsigned(value.hasGetFinalPathError,value.getFinalPathError)+"}";
+}
+std::string P1Record(const P1Manifest& manifest,const P1RunObservation& run,const ArtifactKind kind,
+                     const std::string_view caseId,const std::string_view evidenceId,const std::string_view operation,
+                     const std::string_view requested,const bool attempted,const bool succeeded,const SupportState state,
+                     const OperationError& error,const P1ComponentObservation* step,const P1ReparseCaseObservation* item,
+                     const P1VolumeObservation* volume) {
+  return "{\"schemaVersion\":\"palguard.p1.evidence/1\",\"artifactName\":"+JsonQuote(ArtifactNameUtf8(kind))+
+      ",\"runId\":"+JsonQuote(manifest.runId)+",\"caseId\":"+JsonQuote(caseId)+",\"evidenceId\":"+JsonQuote(evidenceId)+
+      ",\"phase\":\"P1\",\"operation\":"+JsonQuote(operation)+",\"requestedOperation\":"+JsonQuote(requested)+
+      ",\"attempted\":"+(attempted?"true":"false")+",\"observedSuccess\":"+(succeeded?"true":"false")+
+      ",\"supportState\":"+JsonQuote(ToString(state))+
+      ",\"rawWin32Error\":"+NullableUnsigned(step?step->hasRawWin32Error:error.hasRawWin32Error,step?step->rawWin32Error:error.rawWin32Error)+
+      ",\"rawNtStatus\":"+NullableSigned(step!=nullptr,step?step->rawNtStatus:0)+
+      ",\"rawIoStatus\":"+NullableSigned(step!=nullptr,step?step->rawIoStatus:0)+
+      ",\"cleanupWin32Error\":"+NullableUnsigned(error.hasCleanupWin32Error,error.cleanupWin32Error)+
+      ",\"cleanupNtStatus\":"+NullableSigned(error.hasCleanupNtStatus,error.cleanupNtStatus)+
+      ",\"tagObservation\":"+(step?P1TagJson(step->tag):"null")+
+      ",\"handleIdentity\":"+(step&&step->identity.success?IdentityJson(step->identity):"null")+
+      ",\"reparseObservation\":"+(step&&item?P1ReparseJson(*item,*step):"null")+
+      ",\"volumeObservation\":"+(volume?P1VolumeJson(*volume):"null")+
+      ",\"cleanupState\":"+P1CleanupJson(run)+",\"reasonCode\":"+JsonQuote(ToString(error.family))+"}";
+}
+std::string P1Payload(const P1Manifest& manifest,const P1RunObservation& run,const ArtifactKind kind) {
+  if(kind==ArtifactKind::RunManifest)return manifest.validatedPayload;
+  if(kind==ArtifactKind::Environment)return P1Record(manifest,run,kind,"P1-RUN","P1-RUN","environment","P1_LOCAL_VOLUME_V1",run.volume.attempted,run.volume.observedSuccess,run.volume.supportState,run.volume.error,nullptr,nullptr,&run.volume);
+  if(kind==ArtifactKind::PrimitiveResults||kind==ArtifactKind::HandleIdentity||kind==ArtifactKind::Errors){
+    std::string out;
+    for(const auto& item:run.reparseCases){
+      if(item.components.empty()) out+=P1Record(manifest,run,kind,item.manifestCase.caseId,"WIN-REPARSE-01",kind==ArtifactKind::Errors?"case-error":"reparse-case",item.manifestCase.requestedOperationProfileId,false,item.observedSuccess,item.supportState,item.error,nullptr,nullptr,nullptr)+"\n";
+      else for(const auto& step:item.components) out+=P1Record(manifest,run,kind,item.manifestCase.caseId,"WIN-REPARSE-01",kind==ArtifactKind::HandleIdentity?"handle-identity":"reparse-observation",item.manifestCase.requestedOperationProfileId,step.attempted,item.observedSuccess,item.supportState,item.error,&step,&item,nullptr)+"\n";
+    }
+    out+=P1Record(manifest,run,kind,"LAB-P1-VOLUME-01","WIN-VOLUME-01",kind==ArtifactKind::Errors?"case-error":"local-volume","P1_LOCAL_VOLUME_V1",run.volume.attempted,run.volume.observedSuccess,run.volume.supportState,run.volume.error,nullptr,nullptr,&run.volume)+"\n";return out;
+  }
+  const char* op=kind==ArtifactKind::CleanupResult?"observer-handle-cleanup":kind==ArtifactKind::Leftovers?"controller-leftovers-pending":"controller-recovery-pending";
+  return P1Record(manifest,run,kind,"P1-RUN","P1-RUN",op,"P1_RUN_V1",true,run.observerHandlesClosed,run.supportState,run.error,nullptr,nullptr,nullptr);
+}
+std::string P1Summary(const P1Manifest& manifest,const P1RunObservation& run,const std::vector<ArtifactWriteResult>& artifacts){
+  std::string out="{\"schemaVersion\":\"palguard.p1.run-summary/1\",\"artifactName\":\"run-summary.json\",\"runId\":"+JsonQuote(manifest.runId)+
+      ",\"phase\":\"P1\",\"executionSuccess\":false,\"allCasesSupported\":false,\"supportState\":"+JsonQuote(ToString(run.supportState))+
+      ",\"cleanupState\":"+P1CleanupJson(run)+",\"hostState\":\"OBSERVER_HANDLES_CLOSED\",\"artifacts\":[";
+  for(std::size_t i=0;i<artifacts.size();++i){if(i)out.push_back(',');const auto& a=artifacts[i];out+="{\"artifactName\":"+JsonQuote(ArtifactNameUtf8(a.kind))+",\"sha256\":"+JsonQuote(HexDigest(a.hash.digest))+",\"bytes\":"+std::to_string(a.bytesWritten)+",\"closeSucceeded\":"+(a.success?"true":"false")+"}";}
+  return out+"],\"reasonCode\":"+JsonQuote(ToString(run.error.family))+"}";
+}
+}  // namespace
+
+EvidenceBundleResult WriteP1EvidenceBundle(const P1Manifest& manifest,P1RunObservation& observation) noexcept {
+  EvidenceBundleResult result;constexpr std::array<ArtifactKind,9> kinds{ArtifactKind::RunManifest,ArtifactKind::Environment,ArtifactKind::PrimitiveResults,ArtifactKind::HandleIdentity,ArtifactKind::Errors,ArtifactKind::CleanupResult,ArtifactKind::Leftovers,ArtifactKind::RecoveryResult,ArtifactKind::RunSummary};std::array<WinHandle,9> handles{};
+  if(!observation.evidenceSink.success||!observation.evidenceSink.handle.valid()) {result.error=MakeInputError(ErrorFamily::BoundaryRejected);return result;}
+  try{
+    result.artifacts.reserve(9);
+    for(std::size_t i=0;i<9;++i){OperationError error;if(!OpenArtifactRelative(observation.evidenceSink.handle,kinds[i],handles[i],error)){result.error=error;CloseAll(handles,result.error);return result;}}
+    if(!observation.evidenceSink.handle.Close()){result.error=MakeWin32Error(observation.evidenceSink.handle.close_result().rawWin32Error);CloseAll(handles,result.error);return result;}
+    std::uint64_t total=0;
+    for(std::size_t i=0;i<8;++i){auto artifact=WriteOpenedArtifact(handles[i],kinds[i],P1Payload(manifest,observation,kinds[i]),total);result.artifacts.push_back(artifact);if(!artifact.success){result.error=artifact.error;CloseAll(handles,result.error);return result;}}
+    auto summary=WriteOpenedArtifact(handles[8],ArtifactKind::RunSummary,P1Summary(manifest,observation,result.artifacts),total);result.artifacts.push_back(summary);result.totalBytes=total;result.success=summary.success;result.error.supportState=result.success?SupportState::Supported:SupportState::Failed;result.error.family=result.success?ErrorFamily::HostStateUnknown:ErrorFamily::ArtifactIncomplete;return result;
+  }catch(...){result.error=MakeInputError(ErrorFamily::ObservationLimitExceeded);CloseAll(handles,result.error);return result;}
+}
 }  // namespace palguard::p0

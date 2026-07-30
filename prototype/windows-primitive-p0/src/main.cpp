@@ -58,7 +58,7 @@ namespace {
 
 }  // namespace
 
-[[nodiscard]] int Run(const int argc, wchar_t* const argv[]) noexcept {
+[[nodiscard]] int RunP0(const int argc, wchar_t* const argv[]) noexcept {
   if (argc != 2 || argv == nullptr || argv[1] == nullptr) {
     return 2;
   }
@@ -116,8 +116,44 @@ namespace {
   return EmitEvidenceAndFinish(manifest.manifest, observation, 7);
 }
 
+[[nodiscard]] int RunP1(const int argc, wchar_t* const argv[]) noexcept {
+  if (argc!=3||argv==nullptr||argv[1]==nullptr||argv[2]==nullptr||std::wstring_view(argv[1])!=L"--phase=P1") return 2;
+  std::string runId;if(!ParseRunIdArgument(argv[2],runId))return 2;
+  P1ManifestReadResult manifest=ReadAndValidateP1Manifest(runId);if(!manifest.success||manifest.manifest.cases.size()!=kP1MaximumCases)return 3;
+  P1RunObservation observation;observation.manifestClose=manifest.manifestClose;
+  observation.evidenceSink=OpenRootBootstrap(manifest.manifest.evidencePath,manifest.manifest.expectedEvidenceSinkIdentity);
+  if(!observation.evidenceSink.success)return 4;
+  observation.root=OpenRootBootstrap(manifest.manifest.labRootPath,manifest.manifest.expectedRootIdentity);
+  if(!observation.root.success){observation.error=observation.root.error;observation.supportState=observation.error.supportState;static_cast<void>(observation.evidenceSink.handle.Close());return 5;}
+  bool failed=false;SupportState aggregate=SupportState::Supported;
+  for(const P1ManifestCase& item:manifest.manifest.cases){
+    if(item.caseId=="LAB-P1-VOLUME-01"){
+      observation.volume=ObserveP1LocalVolume(observation.root.handle,manifest.manifest.labRootPath);
+      if(observation.volume.supportState==SupportState::Failed)failed=true;
+      if(aggregate==SupportState::Supported||observation.volume.supportState==SupportState::Failed)aggregate=observation.volume.supportState;
+    }else{
+      P1ReparseCaseObservation result=ObserveP1ReparseCase(observation.root.handle,item);
+      if(result.supportState==SupportState::Failed)failed=true;
+      if(result.supportState!=SupportState::Supported&&aggregate==SupportState::Supported)aggregate=result.supportState;
+      observation.reparseCases.push_back(std::move(result));
+    }
+  }
+  if(!observation.root.handle.Close()){observation.error=MakeWin32Error(observation.root.handle.close_result().rawWin32Error);observation.error.family=ErrorFamily::CleanupFailed;failed=true;}
+  observation.observerHandlesClosed=observation.root.handle.close_result().succeeded&&manifest.manifestClose.succeeded;
+  for(const auto& item:observation.reparseCases)for(const auto& step:item.components)if(step.close.attempted&&!step.close.succeeded)observation.observerHandlesClosed=false;
+  if(!observation.observerHandlesClosed)failed=true;
+  observation.observationCompleted=true;observation.supportState=failed?SupportState::Failed:aggregate;
+  observation.error.supportState=observation.supportState;
+  if(!failed)observation.error.family=ErrorFamily::HostStateUnknown;
+  const EvidenceBundleResult evidence=WriteP1EvidenceBundle(manifest.manifest,observation);
+  if(!evidence.success||failed)return 8;
+  return 0;
+}
 }  // namespace palguard::p0
 
 int wmain(const int argc, wchar_t* const argv[]) noexcept {
-  return palguard::p0::Run(argc, argv);
+  if (argc >= 2 && argv != nullptr && argv[1] != nullptr && std::wstring_view(argv[1]) == L"--phase=P1") {
+    return palguard::p0::RunP1(argc, argv);
+  }
+  return palguard::p0::RunP0(argc, argv);
 }

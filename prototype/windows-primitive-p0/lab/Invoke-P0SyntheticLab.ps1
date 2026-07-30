@@ -4,7 +4,10 @@ param(
     [string]$Mode,
 
     [Parameter()]
-    [string]$ApprovalToken
+    [string]$ApprovalToken,
+
+    [Parameter()]
+    [string]$Phase = 'P0'
 )
 
 Set-StrictMode -Version 3.0
@@ -1852,15 +1855,36 @@ function Invoke-P0Execute {
     }
     return [pscustomobject]$report
 }
+. (Join-Path $PSScriptRoot 'Invoke-P1SyntheticLab.ps1')
+
 Assert-P0Mode -RequestedMode $Mode
-Assert-P0Authorization -RequestedMode $Mode -Token $ApprovalToken
+if (@('P0', 'P1') -cnotcontains $Phase) {
+    [Console]::Error.WriteLine("Unknown phase '$Phase'.")
+    exit 1
+}
+if ($Phase -ceq 'P0') {
+    Assert-P0Authorization -RequestedMode $Mode -Token $ApprovalToken
+}
+else {
+    Assert-P1Authorization -RequestedMode $Mode -Token $ApprovalToken
+}
 
 try {
-    $result = switch -CaseSensitive ($Mode) {
-        'SelfTest' { Invoke-P0SelfTest; break }
-        'Preflight' { Invoke-P0Preflight; break }
-        'Execute' { Invoke-P0Execute; break }
-        'InspectLeftovers' { Get-P0LeftoverInventory; break }
+    $result = if ($Phase -ceq 'P0') {
+        switch -CaseSensitive ($Mode) {
+            'SelfTest' { Invoke-P0SelfTest; break }
+            'Preflight' { Invoke-P0Preflight; break }
+            'Execute' { Invoke-P0Execute; break }
+            'InspectLeftovers' { Get-P0LeftoverInventory; break }
+        }
+    }
+    else {
+        switch -CaseSensitive ($Mode) {
+            'SelfTest' { Invoke-P1SelfTest; break }
+            'Preflight' { Invoke-P1Preflight; break }
+            'Execute' { Invoke-P1Execute; break }
+            'InspectLeftovers' { Get-P1LeftoverInventory; break }
+        }
     }
     $result | ConvertTo-Json -Depth 20
 }
