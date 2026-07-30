@@ -14,8 +14,16 @@
 ```text
 Stage: Stage 2-CNE-J — P1 REPARSE / LOCAL VOLUME END-TO-END
 Stage 2-CNE-J: COMPLETE
+Stage 2-CNE-J-FIX: COMPLETE
+P1 Evidence Finalization Contract: COMPLETE
+Final Runtime Evidence: unchanged
+Additional Observer Executions: 0
+Existing Retained Evidence Modified During FIX: NONE
 Stage Status: COMPLETED
 P0 Runtime Evidence: SUPPORTED
+WIN-ROOT-01: SUPPORTED / HOST_STATE_UNKNOWN
+WIN-OPEN-01: SUPPORTED / HOST_STATE_UNKNOWN
+WIN-ID-01: SUPPORTED / HOST_STATE_UNKNOWN
 P1 Source/Build: COMPLETE
 P1 Synthetic Runtime: COMPLETE
 P1 Observer Executions: 2
@@ -166,15 +174,24 @@ Dependency changed: NO
 Electron / IPC / Preload / Renderer changed: NO
 Native route selected: NO
 Production integration performed: NO
+
+Stage 2-CNE-J-FIX safety record:
+Observer executions: 0
+Fixture creation: NONE
+Existing P0 Evidence modified: NONE
+Existing P1 Evidence modified: NONE
+Unknown entries deleted: NONE
 ```
 
 ## 6. Next Gate and Stop Condition
 
-Stop at Stage 2-CNE-J:
+Stop at Stage 2-CNE-J-FIX:
 
 ```text
-Stage 2-CNE-J: COMPLETE
+Stage 2-CNE-J-FIX: COMPLETE
+P1 Evidence Finalization Contract: COMPLETE
 P1 Observer Executions: 2
+Additional Observer Executions: 0
 Corrective Executions: 1
 Execution Success: true
 All Cases Supported: true

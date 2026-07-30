@@ -45,8 +45,8 @@ The controller entry point is:
 prototype/windows-primitive-p0/lab/Invoke-P0SyntheticLab.ps1
 ```
 
-Supported modes are `SelfTest`, `Preflight`, `Execute`, and
-`InspectLeftovers`. Phase defaults to P0:
+Supported modes are `SelfTest`, `Preflight`, `Execute`, `InspectLeftovers`, and
+`FinalizeEvidence`. Phase defaults to P0:
 
 ```powershell
 -Mode SelfTest
@@ -55,6 +55,41 @@ Supported modes are `SelfTest`, `Preflight`, `Execute`, and
 
 Execute tokens are phase-specific and case-sensitive. A token is rejected for
 every non-Execute mode, and P0/P1 tokens are not interchangeable.
+
+### P1 Evidence finalization
+
+Stage 2-CNE-J-FIX adds a controller-only `FinalizeEvidence` mode for an
+already-retained P1 transitional bundle. It does not launch the observer or
+rerun `Execute`:
+
+```powershell
+& .\prototype\windows-primitive-p0\lab\Invoke-P0SyntheticLab.ps1 `
+  -Mode FinalizeEvidence -Phase P1 `
+  -RunId <exact-32-lowercase-hex-run-id> `
+  -ApprovalToken PALGUARD-P1-FINALIZE-APPROVED
+```
+
+The production boundary is fixed to
+`C:\PalGuard-Lab\stage2-cne-p1\runs\<RunId>`; there is no caller-selected
+path parameter. `RunId` is accepted only with `FinalizeEvidence` and must be
+exactly 32 lowercase hexadecimal characters. P0, unknown phases, other modes,
+and any token mismatch fail closed.
+
+Before any write, the controller verifies the run ownership marker, fixed
+boundary/controller IDs, marker-to-Evidence identity, the run and artifact
+allow-lists, absence of fixture root/control leftovers/reparse entries, all
+manifest and transitional Evidence schemas, matching artifact run IDs, closed
+observer handles, determined case states, and a known leftover state. It then
+builds the three final controller-owned records and `run-summary.json` in
+memory, validates them, writes fsync'd temporary JSON files, atomically replaces
+only those four artifacts, and reads back and revalidates hashes and schemas.
+A replacement failure after any artifact has been replaced reports
+`HOST_STATE_UNKNOWN` and does not retry automatically.
+
+A finalized bundle returns `ALREADY_FINALIZED` with zero writes and stable
+hashes. A mismatched final bundle is rejected. SelfTest exercises copied
+Evidence in a temporary directory; retained P0/P1 Evidence is read-only and
+real P1 Execute/observer execution remains unauthorized.
 
 The P1 observer interface is fixed to:
 

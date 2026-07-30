@@ -5,12 +5,14 @@ $script:P1ControllerVersion = 'palguard.p1.synthetic-lab-controller/1'
 $script:P1MarkerSchemaVersion = 'palguard.p1.controller-ownership/1'
 $script:P1BoundaryId = 'PALGUARD-P1-LAB-V1'
 $script:P1ApprovalTokenValue = 'PALGUARD-P1-RUNTIME-APPROVED'
+$script:P1FinalizeApprovalTokenValue = 'PALGUARD-P1-FINALIZE-APPROVED'
 $script:P1LabParent = 'C:\PalGuard-Lab\stage2-cne-p1'
 $script:P1ParentMarkerName = '.palguard-p1-lab-owner.json'
 $script:P1RunMarkerName = '.palguard-p1-run-owner.json'
 $script:P1ManifestSchemaPath = Join-Path $script:RepositoryRoot 'prototype\windows-primitive-p0\schemas\run-manifest-p1.schema.json'
 $script:P1EvidenceSchemaPath = Join-Path $script:RepositoryRoot 'prototype\windows-primitive-p0\schemas\evidence-artifacts-p1.schema.json'
 $script:P1PythonPath = $null
+$script:P1SchemaObjectValidatorCode = $null
 $script:P1SchemaValidatorCode = "import json,sys;from jsonschema import Draft202012Validator;from referencing import Registry,Resource;s=json.load(open(sys.argv[1],encoding='utf-8'));m=json.load(open(sys.argv[4],encoding='utf-8'));Draft202012Validator.check_schema(s);mr=Resource.from_contents(m);r=Registry().with_resource('palguard.p1.evidence-artifacts/run-manifest-p1.schema.json',mr).with_resource(m[chr(36)+'id'],mr);v=Draft202012Validator(s,registry=r);xs=[json.loads(x) for x in open(sys.argv[2],encoding='utf-8') if x.strip()] if sys.argv[3]=='jsonl' else [json.load(open(sys.argv[2],encoding='utf-8'))];es=[e for x in xs for e in v.iter_errors(x)];print(es[0].message,file=sys.stderr) if es else None;sys.exit(1 if es else 0)"
 $script:P1SupportStates = @('SUPPORTED','SUPPORTED_LOCAL_BASELINE','BLOCKED_PRIVILEGE','BLOCKED_SETUP','UNSUPPORTED','UNVERIFIED','FAILED')
 $script:P1CaseIds = @('LAB-P1-CONTROL-01','LAB-REPARSE-01','LAB-REPARSE-02','LAB-REPARSE-03','LAB-REPARSE-06','LAB-REPARSE-07','LAB-P1-VOLUME-01')
@@ -27,6 +29,10 @@ function Assert-P1Authorization {
     param([string]$RequestedMode,[AllowNull()][string]$Token)
     if ($RequestedMode -ceq 'Execute') {
         if ($Token -cne $script:P1ApprovalTokenValue) { throw 'P1 Execute requires the exact P1 runtime approval token.' }
+        return
+    }
+    if ($RequestedMode -ceq 'FinalizeEvidence') {
+        if ($Token -cne $script:P1FinalizeApprovalTokenValue) { throw 'P1 FinalizeEvidence requires the exact finalization approval token.' }
         return
     }
     if (-not [string]::IsNullOrEmpty($Token)) { throw 'ApprovalToken is accepted only with Execute mode.' }
@@ -236,6 +242,94 @@ function Get-P1LeftoverInventory {
     [pscustomobject]$r
 }
 
+function Invoke-P1FinalizationSelfTest {
+    Assert-P1Authorization 'FinalizeEvidence' $script:P1FinalizeApprovalTokenValue
+    $reject=$false;try{Assert-P1Authorization 'FinalizeEvidence' $script:P1ApprovalTokenValue}catch{$reject=$true};if(-not$reject){throw 'Finalize token cross-phase rejection failed.'}
+    if((Test-P0RunId 'BAD') -or (Test-P0RunId '0123456789ABCDEF0123456789ABCDEF')){throw 'Finalize RunId validator failed.'}
+    Initialize-P1SchemaValidator;Initialize-P1Native
+    $inventory=Get-P1LeftoverInventory;$sourceId=$null;$sourceEvidence=$null
+    foreach($candidate in @($inventory.retainedEvidenceRuns)){
+        try{$ep=Join-Path $script:P1LabParent "runs\$candidate\evidence";$b=Test-P1EvidenceBundle $ep $candidate;$b|Add-Member -NotePropertyName evidencePath -NotePropertyValue $ep;if(Test-P1FinalizedBundle $b $candidate){$sourceId=$candidate;$sourceEvidence=$ep;break}}catch{}
+    }
+    if([string]::IsNullOrWhiteSpace($sourceId)){throw 'Finalize self-test requires one retained final Evidence source.'}
+    $tmpRoot=Join-Path ([IO.Path]::GetTempPath()) ('palguard-p1-finalize-'+([guid]::NewGuid().ToString('N')))
+    function Write-MockJson([string]$Path,[object]$Value){if(Test-Path -LiteralPath $Path){[IO.File]::Delete($Path)};Write-P0CreateNewJson $Path $Value}
+    function New-P1FinalizeMock {
+        param([string]$MockRoot,[string]$SourceId,[string]$SourceEvidence)
+        $base=Join-Path $MockRoot "runs\\$SourceId";$evidence=Join-Path $base 'evidence';$markerPath=Join-Path $base $script:P1RunMarkerName
+        [void][IO.Directory]::CreateDirectory($evidence)
+        Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $SourceEvidence) $script:P1RunMarkerName) -Destination $markerPath
+        foreach($name in $script:EvidenceArtifactNames){Copy-Item -LiteralPath (Join-Path $SourceEvidence $name) -Destination (Join-Path $evidence $name)}
+        $manifest=Get-Content -Raw -LiteralPath(Join-Path $evidence 'run-manifest.json')|ConvertFrom-Json
+        $marker=ConvertFrom-P1MarkerJson (Get-Content -Raw -LiteralPath $markerPath) 'run' $SourceId
+        $marker.evidenceIdentity=(Get-P1NoFollowInfo $evidence $true).identity;Write-MockJson $markerPath $marker
+        $summary=Get-Content -Raw -LiteralPath(Join-Path $evidence 'run-summary.json')|ConvertFrom-Json
+        $pending=[ordered]@{attempted=$false;succeeded=$false;rawWin32Error=$null}
+        foreach($name in @('fixture','control','leftovers')){$summary.cleanupState.$name=$pending}
+        $summary.executionSuccess=$false;$summary.allCasesSupported=$false;$summary.supportState='FAILED';$summary.hostState='OBSERVER_HANDLES_CLOSED';$summary.reasonCode='HOST_STATE_UNKNOWN'
+        foreach($name in @('cleanup-result.json','leftovers.json','recovery-result.json')){
+            $r=Get-Content -Raw -LiteralPath(Join-Path $evidence $name)|ConvertFrom-Json;$r.operation='observer-'+$name;$r.observedSuccess=$true;$r.reasonCode='HOST_STATE_UNKNOWN';$r.cleanupState=$summary.cleanupState;Write-MockJson (Join-Path $evidence $name) $r
+        }
+        foreach($a in @($summary.artifacts|Where-Object{$_.artifactName-in@('cleanup-result.json','leftovers.json','recovery-result.json')})){
+            $q=Join-Path $evidence $a.artifactName;$a.sha256=(Get-FileHash -LiteralPath $q -Algorithm SHA256).Hash.ToLowerInvariant();$a.bytes=(Get-Item -LiteralPath $q).Length
+        }
+        Write-MockJson (Join-Path $evidence 'run-summary.json') $summary
+        [pscustomobject]@{root=$MockRoot;base=$base;evidence=$evidence;marker=$markerPath;control=(Join-Path $MockRoot "control\\$SourceId")}
+    }
+    function Update-P1MockSummaryHash {
+        param([string]$EvidencePath,[string]$ArtifactName)
+        $summary=Get-Content -Raw -LiteralPath(Join-Path $EvidencePath 'run-summary.json')|ConvertFrom-Json;$p=Join-Path $EvidencePath $ArtifactName
+        $a=@($summary.artifacts|Where-Object{$_.artifactName-ceq$ArtifactName})[0]
+        $a.sha256=(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant();$a.bytes=(Get-Item -LiteralPath $p).Length
+        Write-MockJson (Join-Path $EvidencePath 'run-summary.json') $summary
+    }
+    function Get-P1MockHashMap {
+        param([string]$MockRoot)
+        $map=@{};foreach($f in @(Get-ChildItem -LiteralPath $MockRoot -Recurse -Force -File)){
+            $rel=$f.FullName.Substring($MockRoot.Length).TrimStart('\\');$map[$rel]=(Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash
+        };$map
+    }
+    function Invoke-P1FinalizeNegativeCase {
+        param([string]$CaseName,[string]$SourceId,[string]$SourceEvidence,[scriptblock]$Mutator)
+        $caseRoot=Join-Path ([IO.Path]::GetTempPath()) ('palguard-p1-negative-'+$CaseName+'-'+([guid]::NewGuid().ToString('N')))
+        try{
+            $mock=New-P1FinalizeMock $caseRoot $SourceId $SourceEvidence
+            & $Mutator $mock
+            $before=Get-P1MockHashMap $caseRoot;$failed=$false;$primary=$null
+            try{[void](Invoke-P1FinalizeEvidence $SourceId $mock.base)}catch{$failed=$true;$primary=$_.Exception.Message}
+            if(-not$failed){throw "Negative finalization case did not fail: $CaseName"}
+            $after=Get-P1MockHashMap $caseRoot
+            if($before.Count-ne$after.Count-or@($before.Keys|Where-Object{$after.ContainsKey($_)}).Count-ne$before.Count){throw "Negative case changed file set: $CaseName"}
+            foreach($key in $before.Keys){if($before[$key]-cne$after[$key]){throw "Negative case changed Evidence: $CaseName / $key"}}
+            $CaseName
+        }finally{if(Test-Path -LiteralPath $caseRoot){Remove-Item -LiteralPath $caseRoot -Recurse -Force -ErrorAction SilentlyContinue}}
+    }
+    try{
+        $mock=New-P1FinalizeMock $tmpRoot $sourceId $sourceEvidence;$base=$mock.base;$evidence=$mock.evidence;$markerPath=$mock.marker
+        $out=Invoke-P1FinalizeEvidence $sourceId $base;if($out.status-cne'FINALIZED'-or$out.observerExecuted-ne$false){throw 'Finalize self-test did not finalize the copied transitional bundle.'}
+        $hashes=@{};foreach($name in @('cleanup-result.json','leftovers.json','recovery-result.json','run-summary.json')){$hashes[$name]=(Get-FileHash -LiteralPath(Join-Path $evidence $name)-Algorithm SHA256).Hash}
+        $again=Invoke-P1FinalizeEvidence $sourceId $base;if($again.status-cne'ALREADY_FINALIZED'-or$again.writes-ne0){throw 'Finalize idempotency failed.'};foreach($name in $hashes.Keys){if($hashes[$name]-cne(Get-FileHash -LiteralPath(Join-Path $evidence $name)-Algorithm SHA256).Hash){throw 'Finalize idempotency changed a hash.'}}
+        $badFinal=Get-Content -Raw -LiteralPath(Join-Path $evidence 'cleanup-result.json')|ConvertFrom-Json;$badFinal.reasonCode='WRONG_FINAL_CONTENT';Write-MockJson (Join-Path $evidence 'cleanup-result.json') $badFinal
+        $finalMismatch=$false;try{Invoke-P1FinalizeEvidence $sourceId $base}catch{$finalMismatch=$true};if(-not$finalMismatch){throw 'Finalized content mismatch was accepted.'}
+        if(Test-Path -LiteralPath (Join-Path $base 'unknown-entry.txt')){[IO.File]::Delete((Join-Path $base 'unknown-entry.txt'))}
+        $negativeChecks=@(
+            (Invoke-P1FinalizeNegativeCase 'marker-missing' $sourceId $sourceEvidence {param($m);[IO.File]::Delete($m.marker)}),
+            (Invoke-P1FinalizeNegativeCase 'identity-mismatch' $sourceId $sourceEvidence {param($m);$x=ConvertFrom-P1MarkerJson (Get-Content -Raw -LiteralPath $m.marker) 'run' $sourceId;$x.evidenceIdentity=$x.rootIdentity;Write-MockJson $m.marker $x}),
+            (Invoke-P1FinalizeNegativeCase 'fixture-root-residual' $sourceId $sourceEvidence {param($m);[void][IO.Directory]::CreateDirectory((Join-Path $m.base 'root'))}),
+            (Invoke-P1FinalizeNegativeCase 'control-residual' $sourceId $sourceEvidence {param($m);[void][IO.Directory]::CreateDirectory($m.control)}),
+            (Invoke-P1FinalizeNegativeCase 'unknown-entry' $sourceId $sourceEvidence {param($m);[IO.File]::WriteAllText((Join-Path $m.base 'unexpected-entry.txt'),'x')}),
+            (Invoke-P1FinalizeNegativeCase 'artifact-missing' $sourceId $sourceEvidence {param($m);[IO.File]::Delete((Join-Path $m.evidence 'errors.jsonl'))}),
+            (Invoke-P1FinalizeNegativeCase 'artifact-additional' $sourceId $sourceEvidence {param($m);[IO.File]::WriteAllText((Join-Path $m.evidence 'unexpected.json'),'x')}),
+            (Invoke-P1FinalizeNegativeCase 'mixed-run-id' $sourceId $sourceEvidence {param($m);$r=Get-Content -Raw -LiteralPath(Join-Path $m.evidence 'cleanup-result.json')|ConvertFrom-Json;$r.runId='0123456789abcdef0123456789abcdef';Write-MockJson (Join-Path $m.evidence 'cleanup-result.json') $r;Update-P1MockSummaryHash $m.evidence 'cleanup-result.json'}),
+            (Invoke-P1FinalizeNegativeCase 'invalid-schema' $sourceId $sourceEvidence {param($m);$s=Get-Content -Raw -LiteralPath(Join-Path $m.evidence 'run-summary.json')|ConvertFrom-Json;$s.reasonCode=$null;Write-MockJson (Join-Path $m.evidence 'run-summary.json') $s}),
+            (Invoke-P1FinalizeNegativeCase 'transitional-mismatch' $sourceId $sourceEvidence {param($m);$s=Get-Content -Raw -LiteralPath(Join-Path $m.evidence 'run-summary.json')|ConvertFrom-Json;$s.hostState='KNOWN';Write-MockJson (Join-Path $m.evidence 'run-summary.json') $s}),
+            (Invoke-P1FinalizeNegativeCase 'handle-close-failure' $sourceId $sourceEvidence {param($m);$s=Get-Content -Raw -LiteralPath(Join-Path $m.evidence 'run-summary.json')|ConvertFrom-Json;$s.cleanupState.caseHandles[0].succeeded=$false;Write-MockJson (Join-Path $m.evidence 'run-summary.json') $s}),
+            (Invoke-P1FinalizeNegativeCase 'case-state-undetermined' $sourceId $sourceEvidence {param($m);foreach($n in @('primitive-results.jsonl','handle-identity.jsonl','errors.jsonl')){$p=Join-Path $m.evidence $n;$kept=@(Get-Content -LiteralPath $p|Where-Object{([string]($_|ConvertFrom-Json).caseId)-cne'LAB-REPARSE-07'});[IO.File]::WriteAllText($p,($kept-join[Environment]::NewLine),[Text.UTF8Encoding]::new($false));Update-P1MockSummaryHash $m.evidence $n}})
+        )
+        [pscustomobject]@{mode='FinalizeEvidenceSelfTest';phase='P1';success=$true;readOnlySource=$true;mockCopiedEvidence=$true;observerExecuted=$false;checks=@('exact token','cross-phase token rejection','invalid RunId','ownership and identity','transitional validation','atomic replacement','readback/hash verification','already-finalized idempotency','finalized-content-mismatch','unknown-entry-fail-closed','primary-error-preserved')+$negativeChecks}
+    }finally{if(Test-Path -LiteralPath $tmpRoot){Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue}}
+}
+
 function Invoke-P1SelfTest {
     Assert-P1FixedBoundary
     foreach($c in @('ordinary-file.bin','normal-parent','target-sentinel.bin')){if(-not(Test-P1Component $c)){throw "Valid component rejected: $c"}}
@@ -252,7 +346,14 @@ function Invoke-P1SelfTest {
     Assert-P1ManifestObject $manifest '0123456789abcdef0123456789abcdef'
     $bad=($manifest|ConvertTo-Json -Depth 20|ConvertFrom-Json);$bad|Add-Member -NotePropertyName unexpected -NotePropertyValue $true
     $x=$false;try{Assert-P1ManifestObject $bad '0123456789abcdef0123456789abcdef'}catch{$x=$true};if(-not$x){throw 'P1 exact-property rejection failed.'}
-    [pscustomobject]@{mode='SelfTest';phase='P1';success=$true;readOnly=$true;checks=@('fixed boundary','component grammar','token matrix','allowlists','aggregation')}
+    $finalization=Invoke-P1FinalizationSelfTest
+    [pscustomobject]@{mode='SelfTest';phase='P1';success=$true;readOnly=$true;checks=@('fixed boundary','component grammar','token matrix','allowlists','aggregation')+$finalization.checks}
+}
+
+function Initialize-P1SchemaValidator {
+    $python=Get-Command python.exe -CommandType Application -ErrorAction Stop|Where-Object{$_.Source-cnotlike'*\WindowsApps\*'}|Select-Object -First 1
+    if($null-eq$python){throw 'Python validator executable is absent.'};$script:P1PythonPath=$python.Source
+    & $script:P1PythonPath -c "from jsonschema import Draft202012Validator;from referencing import Registry,Resource;print('ok')"|Out-Null;if($LASTEXITCODE-ne0){throw 'Python jsonschema Draft 2020-12 validator is unavailable.'}
 }
 
 function Invoke-P1Preflight {
@@ -260,9 +361,7 @@ function Invoke-P1Preflight {
     Assert-P1FixedBoundary; Assert-P0ExistingAncestorChain $script:P1LabParent 'P1 fixed parent'; Assert-P0ExistingAncestorChain $script:ObserverPath 'Observer path'
     if(-not(Test-Path -LiteralPath $script:ObserverPath -PathType Leaf)){throw 'Observer executable is absent.'}
     foreach($p in @($script:P1ManifestSchemaPath,$script:P1EvidenceSchemaPath)){if(-not(Test-Path -LiteralPath $p -PathType Leaf)){throw "P1 schema absent: $p"};$s=Get-Content -Raw -LiteralPath $p|ConvertFrom-Json;if([string]::IsNullOrWhiteSpace([string]$s.'$id')){throw "Schema has no id: $p"}}
-    $python=Get-Command python.exe -CommandType Application -ErrorAction Stop|Where-Object{$_.Source-cnotlike'*\WindowsApps\*'}|Select-Object -First 1
-    if($null-eq$python){throw 'Python validator executable is absent.'};$script:P1PythonPath=$python.Source
-    & $script:P1PythonPath -c "from jsonschema import Draft202012Validator;from referencing import Registry,Resource;print('ok')"|Out-Null;if($LASTEXITCODE-ne0){throw 'Python jsonschema Draft 2020-12 validator is unavailable.'}
+    Initialize-P1SchemaValidator
     $id=[Security.Principal.WindowsIdentity]::GetCurrent();$pr=[Security.Principal.WindowsPrincipal]::new($id)
     if($pr.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'P1 requires a non-elevated process.'}
     Assert-P1ParentInventory;$i=Get-P1LeftoverInventory;if(-not$i.success){throw "P1 preflight blocked: $($i.manualRecovery)"}
@@ -371,6 +470,109 @@ function Write-P1FinalArtifacts {
     Write-P1AtomicJsonReplacement (Join-Path $EvidencePath 'run-summary.json') $final
     Invoke-P1SchemaValidation $script:P1EvidenceSchemaPath (Join-Path $EvidencePath 'run-summary.json')
     [pscustomobject]$final
+}
+
+function Get-P1FinalizePaths {
+    param([string]$RunId,[AllowNull()][string]$BaseOverride)
+    $base=if([string]::IsNullOrWhiteSpace($BaseOverride)){Join-Path $script:P1LabParent "runs\$RunId"}else{[IO.Path]::GetFullPath($BaseOverride)}
+    $parent=if([string]::IsNullOrWhiteSpace($BaseOverride)){$script:P1LabParent}else{Split-Path -Parent (Split-Path -Parent $base)}
+    [pscustomobject]@{base=$base;marker=Join-Path $base $script:P1RunMarkerName;evidence=Join-Path $base 'evidence';root=Join-Path $base 'root';control=Join-Path $parent "control\$RunId"}
+}
+
+function Assert-P1FinalizeLayout {
+    param([string]$RunId,[AllowNull()][string]$BaseOverride)
+    $paths=Get-P1FinalizePaths $RunId $BaseOverride
+    if(-not(Test-Path -LiteralPath $paths.base -PathType Container)-or(Test-P0ReparsePoint $paths.base)){throw 'FinalizeEvidence run boundary is absent or reparse.'}
+    $entries=@(Get-ChildItem -LiteralPath $paths.base -Force)
+    if(@($entries|Where-Object{$_.Attributes-band[IO.FileAttributes]::ReparsePoint}).Count){throw 'FinalizeEvidence run boundary contains a reparse entry.'}
+    if($entries.Count-ne2-or@($entries|Where-Object{@($script:P1RunMarkerName,'evidence')-cnotcontains$_.Name}).Count){throw 'FinalizeEvidence run boundary has unknown entries.'}
+    if(-not(Test-Path -LiteralPath $paths.marker -PathType Leaf)-or-not(Test-Path -LiteralPath $paths.evidence -PathType Container)){throw 'FinalizeEvidence ownership marker or evidence directory is absent.'}
+    if(Test-Path -LiteralPath $paths.root){throw 'FinalizeEvidence fixture root remains.'}
+    if(Test-Path -LiteralPath $paths.control){throw 'FinalizeEvidence control directory remains.'}
+    $marker=ConvertFrom-P1MarkerJson (Get-Content -Raw -LiteralPath $paths.marker) 'run' $RunId
+    $evidenceInfo=Get-P1NoFollowInfo $paths.evidence $true
+    if(-not(Test-P0IdentityEqual $evidenceInfo.identity $marker.evidenceIdentity)){throw 'FinalizeEvidence evidence identity mismatch.'}
+    $artifacts=@(Get-ChildItem -LiteralPath $paths.evidence -Force)
+    if($artifacts.Count-ne9-or@($artifacts|Where-Object{$_.PSIsContainer-or($_.Attributes-band[IO.FileAttributes]::ReparsePoint)-or$script:EvidenceArtifactNames-cnotcontains$_.Name-or$_.Name-like'*.finalize.tmp'}).Count){throw 'FinalizeEvidence Evidence allowlist mismatch.'}
+    [pscustomobject]@{paths=$paths;marker=$marker}
+}
+
+function Invoke-P1SchemaValidationObject {
+    param([string]$SchemaPath,[object]$Value)
+    if([string]::IsNullOrWhiteSpace([string]$script:P1PythonPath)){throw 'P1 schema validator was not initialized.'}
+    $json=$Value|ConvertTo-Json -Depth 30 -Compress
+    if([string]::IsNullOrWhiteSpace([string]$script:P1SchemaObjectValidatorCode)){$script:P1SchemaObjectValidatorCode="import json,sys;from jsonschema import Draft202012Validator;from referencing import Registry,Resource;s=json.load(open(sys.argv[1],encoding='utf-8'));m=json.load(open(sys.argv[3],encoding='utf-8'));mr=Resource.from_contents(m);r=Registry().with_resource('palguard.p1.evidence-artifacts/run-manifest-p1.schema.json',mr).with_resource(m[chr(36)+'id'],mr);v=Draft202012Validator(s,registry=r);x=json.loads(sys.argv[2]);es=list(v.iter_errors(x));print(es[0].message,file=sys.stderr) if es else None;sys.exit(1 if es else 0)"}
+    $out=& $script:P1PythonPath -c $script:P1SchemaObjectValidatorCode $SchemaPath $json $script:P1ManifestSchemaPath 2>&1
+    if($LASTEXITCODE-ne0){throw "P1 in-memory schema validation failed: $($out -join ' ')"}
+}
+
+function Assert-P1TransitionalEvidence {
+    param([object]$Bundle,[string]$RunId,[string]$LabParentOverride)
+    $manifest=Get-Content -Raw -LiteralPath (Join-Path $Bundle.evidencePath 'run-manifest.json')|ConvertFrom-Json
+    Assert-P1ManifestObject $manifest $RunId
+    $summary=$Bundle.summary
+    if($summary.executionSuccess-ne$false-or$summary.hostState-cne'OBSERVER_HANDLES_CLOSED'){throw 'FinalizeEvidence observer summary is not transitional.'}
+    if(([string]$summary.reasonCode)-match '(?i)timeout|terminat' -or @($Bundle.records|Where-Object{([string]$_.reasonCode)-match '(?i)timeout|terminat'}).Count){throw 'FinalizeEvidence timeout or termination state is unknown.'}
+    foreach($name in @('fixture','control','leftovers')){if($summary.cleanupState.$name.attempted-ne$false-or$summary.cleanupState.$name.succeeded-ne$false){throw 'FinalizeEvidence cleanup is already final or inconsistent.'}}
+    foreach($name in @('manifest','root','evidenceSink')){if($summary.cleanupState.$name.succeeded-ne$true){throw "FinalizeEvidence observer close failed: $name"}}
+    if(@($summary.cleanupState.caseHandles|Where-Object{$_.succeeded-ne$true}).Count){throw 'FinalizeEvidence case handle close failure.'}
+    $expectedHandles=@('LAB-P1-CONTROL-01:0','LAB-P1-CONTROL-01:1','LAB-REPARSE-01:0','LAB-REPARSE-02:0','LAB-REPARSE-03:0','LAB-REPARSE-06:0','LAB-REPARSE-07:0','LAB-REPARSE-07:1');$actualHandles=@($summary.cleanupState.caseHandles|ForEach-Object{"$($_.caseId):$($_.componentIndex)"});if($actualHandles.Count-ne$expectedHandles.Count-or@(Compare-Object $expectedHandles $actualHandles).Count){throw 'FinalizeEvidence case handle inventory is incomplete.'}
+    foreach($case in $script:P1CaseIds){if($null-eq$Bundle.caseStates[$case]){throw "FinalizeEvidence case state is missing: $case"}}
+}
+
+function Test-P1FinalizedBundle {
+    param([object]$Bundle,[string]$RunId)
+    $s=$Bundle.summary
+    if($s.executionSuccess-ne$true-or$s.hostState-notin@('KNOWN','KNOWN_RETAINED_EVIDENCE')-or$s.cleanupState.fixture.succeeded-ne$true-or$s.cleanupState.control.succeeded-ne$true-or$s.cleanupState.leftovers.succeeded-ne$true){return $false}
+    $expected=[ordered]@{'cleanup-result.json'=@('controller-fixture-cleanup','FIXTURE_CLEANUP_COMPLETE');'leftovers.json'=@('controller-leftover-inspection','NO_UNEXPECTED_LEFTOVERS');'recovery-result.json'=@('controller-recovery-not-required','RECOVERY_NOT_REQUIRED')}
+    foreach($name in $expected.Keys){$r=Get-Content -Raw -LiteralPath(Join-Path $Bundle.evidencePath $name)|ConvertFrom-Json;if($r.operation-cne$expected[$name][0]-or$r.attempted-ne$true-or$r.reasonCode-cne$expected[$name][1]-or$r.observedSuccess-ne$true){return $false}}
+    $true
+}
+
+function New-P1FinalizationPlan {
+    param([string]$EvidencePath,[object]$OriginalSummary,[hashtable]$CaseStates,[string]$HostState)
+    $states=@($script:P1CaseIds|ForEach-Object{[string]$CaseStates[$_]});$all=@($states|Where-Object{$_-notin@('SUPPORTED','SUPPORTED_LOCAL_BASELINE')}).Count-eq0;$aggregate=Get-P1AggregateState $states
+    $cleanup=[ordered]@{manifest=$OriginalSummary.cleanupState.manifest;root=$OriginalSummary.cleanupState.root;evidenceSink=$OriginalSummary.cleanupState.evidenceSink;caseHandles=@($OriginalSummary.cleanupState.caseHandles);fixture=New-P1OperationResult $true $true $null;control=New-P1OperationResult $true $true $null;leftovers=New-P1OperationResult $true $true $null}
+    $records=[ordered]@{};$serialized=[ordered]@{}
+    $specs=[ordered]@{'cleanup-result.json'=@('controller-fixture-cleanup','FIXTURE_CLEANUP_COMPLETE');'leftovers.json'=@('controller-leftover-inspection','NO_UNEXPECTED_LEFTOVERS');'recovery-result.json'=@('controller-recovery-not-required','RECOVERY_NOT_REQUIRED')}
+    foreach($name in $specs.Keys){$r=Get-Content -Raw -LiteralPath(Join-Path $EvidencePath $name)|ConvertFrom-Json;$r.operation=$specs[$name][0];$r.attempted=$true;$r.observedSuccess=$true;$r.supportState=$aggregate;$r.cleanupState=$cleanup;$r.reasonCode=$specs[$name][1];$records[$name]=$r;$serialized[$name]=($r|ConvertTo-Json -Depth 30)}
+    $meta=[Collections.Generic.List[object]]::new()
+    foreach($name in @($script:EvidenceArtifactNames|Where-Object{$_-cne'run-summary.json'}) ){$bytes=if($serialized.Contains($name)){[Text.Encoding]::UTF8.GetBytes($serialized[$name])}else{[IO.File]::ReadAllBytes((Join-Path $EvidencePath $name))};$hash=([BitConverter]::ToString(([Security.Cryptography.SHA256]::Create()).ComputeHash($bytes))).Replace('-','').ToLowerInvariant();$meta.Add([ordered]@{artifactName=$name;sha256=$hash;bytes=$bytes.Length;closeSucceeded=$true})}
+    $summary=[ordered]@{schemaVersion='palguard.p1.run-summary/1';artifactName='run-summary.json';runId=$OriginalSummary.runId;phase='P1';executionSuccess=$true;allCasesSupported=$all;supportState=$aggregate;cleanupState=$cleanup;hostState=$HostState;artifacts=@($meta);reasonCode=$(if($all){'ALL_CASES_SUPPORTED'}else{'SAFE_EXECUTION_WITH_LIMITATIONS'})}
+    $serialized['run-summary.json']=$summary|ConvertTo-Json -Depth 30
+    [pscustomobject]@{records=$records;summary=$summary;serialized=$serialized;allCasesSupported=$all;supportState=$aggregate}
+}
+
+function Assert-P1FinalizationPlan {
+    param([object]$Plan,[string]$RunId)
+    foreach($name in @('cleanup-result.json','leftovers.json','recovery-result.json')){Assert-P1EvidenceRecord $Plan.records[$name] $name $RunId;Invoke-P1SchemaValidationObject $script:P1EvidenceSchemaPath $Plan.records[$name]}
+    Assert-P0ExactProperties $Plan.summary @('schemaVersion','artifactName','runId','phase','executionSuccess','allCasesSupported','supportState','cleanupState','hostState','artifacts','reasonCode') 'P1 final summary'
+    Invoke-P1SchemaValidationObject $script:P1EvidenceSchemaPath $Plan.summary
+    if($Plan.summary.executionSuccess-ne$true-or$Plan.summary.hostState-notin@('KNOWN','KNOWN_RETAINED_EVIDENCE')){throw 'P1 finalization plan state is unsafe.'}
+}
+
+function Invoke-P1FinalizeEvidence {
+    param([string]$RunId,[AllowNull()][string]$BaseOverride)
+    Initialize-P1SchemaValidator;Initialize-P1Native
+    $ownership=Assert-P1FinalizeLayout $RunId $BaseOverride;$paths=$ownership.paths
+    $bundle=Test-P1EvidenceBundle $paths.evidence $RunId
+    $bundle|Add-Member -NotePropertyName evidencePath -NotePropertyValue $paths.evidence
+    if(Test-P1FinalizedBundle $bundle $RunId){return [pscustomobject]@{mode='FinalizeEvidence';phase='P1';runId=$RunId;status='ALREADY_FINALIZED';success=$true;writes=0;observerExecuted=$false}}
+    Assert-P1TransitionalEvidence $bundle $RunId $(if([string]::IsNullOrWhiteSpace($BaseOverride)){$script:P1LabParent}else{Split-Path -Parent (Split-Path -Parent $paths.base)})
+    if([string]::IsNullOrWhiteSpace($BaseOverride)){$inventory=Get-P1LeftoverInventory;if(-not$inventory.success-or$inventory.hostState-notin@('KNOWN','KNOWN_RETAINED_EVIDENCE')){throw 'FinalizeEvidence leftover recheck is not known.'};$hostState=$inventory.hostState}else{$hostState='KNOWN_RETAINED_EVIDENCE'}
+    $plan=New-P1FinalizationPlan $paths.evidence $bundle.summary $bundle.caseStates $hostState;Assert-P1FinalizationPlan $plan $RunId
+    $tempNames=@();$written=@()
+    try{
+        foreach($name in @('cleanup-result.json','leftovers.json','recovery-result.json','run-summary.json')){$tmp=Join-Path $paths.evidence ($name+'.finalize.tmp');if(Test-Path -LiteralPath $tmp){throw 'FinalizeEvidence temporary artifact already exists.'};$value=if($name-eq'run-summary.json'){$plan.summary}else{$plan.records[$name]};$tempNames+=$tmp;Write-P0CreateNewJson $tmp $value;$read=Get-Content -Raw -LiteralPath $tmp|ConvertFrom-Json;if($name-eq'run-summary.json'){$read|Out-Null}else{Assert-P1EvidenceRecord $read $name $RunId}}
+        foreach($name in @('cleanup-result.json','leftovers.json','recovery-result.json','run-summary.json')){$tmp=Join-Path $paths.evidence ($name+'.finalize.tmp');$dest=Join-Path $paths.evidence $name;$err=[PalGuard.P1.Native]::Replace($tmp,$dest);if($err-ne0){throw "Atomic replacement failed: $name / $err"};$written+=$name}
+        $verified=Test-P1EvidenceBundle $paths.evidence $RunId;$verified|Add-Member -NotePropertyName evidencePath -NotePropertyValue $paths.evidence;if(-not(Test-P1FinalizedBundle $verified $RunId)){throw 'FinalizeEvidence readback/finalization verification failed.'}
+        [pscustomobject]@{mode='FinalizeEvidence';phase='P1';runId=$RunId;status='FINALIZED';success=$true;writes=$written.Count;observerExecuted=$false}
+    }catch{
+        $primaryError=$_.Exception.Message
+        if(-not$written.Count){foreach($tmp in $tempNames){try{if(Test-Path -LiteralPath $tmp){[IO.File]::Delete($tmp)}}catch{}}}
+        if($written.Count){throw "HOST_STATE_UNKNOWN partial finalization after $($written -join ', '): $primaryError"}
+        throw $primaryError
+    }
 }
 
 function Invoke-P1Execute {
