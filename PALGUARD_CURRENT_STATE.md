@@ -212,38 +212,78 @@ Palworld/Steam environment without a separately approved Stage.
 ## 7. Stage 2-CNE-K — P2 Handle-Bound Enumeration End-to-End (current task)
 
 ```text
+Stage: Stage 2-CNE-K — P2 HANDLE-BOUND ENUMERATION END-TO-END
 Status: BLOCKED_RUNTIME_ATTESTATION
-Implementation: COMPLETE_FOR_REVIEW
+Implementation: COMPLETE
+P2 Controller Pre-Launch Fix: COMPLETE
+
+P2 Controller Execute Attempts: 3
+P2 Observer Executions: 1
+P2 Runtime Authorization: GRANTED_AND_CONSUMED
+Further Runtime Authorization: NOT GRANTED
+
+WIN-ENUM-01: FAILED / RUNTIME_ATTESTATION_INCOMPLETE
+P2 Run ID: e59b9541c4594c66a50a1b554bfc923d
+P2 Runtime Observer SHA-256: 176cfdda1312ab4c071e50e81b5a8928e0b77f91c067219b05c7484852df4bfa
+P2 Final Build Observer SHA-256: 176cfdda1312ab4c071e50e81b5a8928e0b77f91c067219b05c7484852df4bfa
+P2 Run Summary SHA-256: ff2428326b56eab937499b85bcab067fb8d7bbf9658b8955c34f2e86dec6734a
+
+Controller Exit: 1
+Observer Exit: 8
+Timed Out: false
+Output Limit Exceeded: false
+Evidence Artifacts: 9/9 retained transitional Evidence
+JSON / JSONL Parse: PASS
+Draft 2020-12 Schema: PASS
+Artifact Hash / Byte Count: PASS
+Recorded Handle Close: PASS
+Explicit Enumeration End: FAIL (4/7 cases)
+Candidate Reopens: 4 attempted / 4 succeeded
+Candidate Identity Mismatch: 0
+
+Fixture Cleanup: COMPLETE
+Control Cleanup: COMPLETE
+Unexpected Leftovers: NONE
+P2 Host State: KNOWN_RETAINED_EVIDENCE
+P2 Retained Evidence Runs: 1
+
+P0 Retained Evidence: UNCHANGED
+P1 Retained Evidence: UNCHANGED
 Static Containment: ACTIVE
-P2 Observer Executions: 0 (both authorized controller starts stopped before launch)
-P2 Corrective Executions: 1 controller attempt consumed; no third Execute permitted
-P2 Retained Evidence Runs: 0
-P2 Unexpected Leftovers: NONE
-P2 Native Route Decision: NONE
+Native Route Decision: NONE
 Production Integration Authorization: NOT GRANTED
+Next Candidate: P2_RUNTIME_FAILURE_DIAGNOSIS_REQUIRES_SEPARATE_AUTHORIZATION
 ```
 
-The P2 implementation adds the fixed-boundary run manifest, strict P2 schema pair,
-handle-bound `GetFileInformationByHandleEx` enumeration using the extended-directory
-information classes, same-handle restart/continuation observations, parent-relative
-candidate reopen checks, and transitional observer Evidence with controller-side
-fixture cleanup/finalization. P0/P1 source contracts remain unchanged semantically.
+The two historical controller attempts failed before observer launch. Attempt 1
+(`5e751d2f32094bb68aa54f617d05dc1c`) stopped during run-path validation because
+one malformed expression combined two `Test-Path` calls and passed the control path
+as an invalid positional argument. Attempt 2
+(`a9c8eea5acc84ee9928bdb19952d8a34`) created only the empty run layout and then
+stopped during ownership identity capture because `[PalGuard.P1.Native]` had not
+been initialized. Both had `observerProcessCreated=false`,
+`observerProcessStarted=false`, no fixture, no manifest, no schema validation, and
+complete cleanup with no P2 retained Evidence.
 
-Static validation completed:
+The focused controller fix separates run-path checks, initializes the P1 no-follow
+native prerequisite during preflight, validates fixture/manifest/ownership/launch
+state before process creation, separates controller-attempt and observer-execution
+counters, preserves primary errors separately from cleanup errors, and performs
+allowlist-only cleanup with no-follow identity checks immediately before deletion.
+Offline regressions cover both historical failures, the mock launch hook without an
+observer execution, manifest and relative `$ref` schema validation, ownership and
+identity, pre-launch cleanup, unknown-entry fail-closed behavior, and P0/P1/P1
+finalization regressions.
 
-- P2 PowerShell controller parsing, P2 SelfTest, P0/P1 regression SelfTests, and P1 finalization SelfTest: PASS.
-- P2 JSON Schemas: Draft 2020-12 schema checks PASS.
-- Final Release|x64 observer build with v145 / SDK 10.0.26100.0: 0 warnings, 0 errors.
-- P2 Preflight and InspectLeftovers: PASS; fixed synthetic parent contains only its owner marker and empty control/runs containers.
+The single final authorized attempt created and started the observer, but the observer
+returned exit code 8. Its retained Evidence records `supportState=FAILED`, two
+`ARTIFACT_INCOMPLETE` case results, one `UNEXPECTED_WIN32_ERROR` case result, and
+only four of seven cases reaching explicit enumeration end. The observer closed all
+recorded handles; the controller then removed the fixed synthetic fixture and control
+objects and confirmed no unexpected leftovers. P0 and P1 inventory digests remained
+unchanged. The retained transitional Evidence is diagnostic evidence, not a successful
+runtime attestation, and it was not controller-finalized as successful Evidence.
 
-The two authorized P2 controller starts stopped before observer launch: the first
-exposed a controller run-path expression defect; the one corrective start exposed
-missing initialization of the P1 no-follow native helper. Both partial layouts were
-known empty synthetic directories and were removed leaf-first after exact boundary,
-reparse, and emptiness checks. No P2 fixture files, P2 Evidence artifacts, Palworld
-files, save data, Steam data, MOD data, or user data were touched.
-
-P2 runtime Evidence is not attested in this task because no observer process reached
-execution and the authorized primary-plus-one-corrective controller budget is
-consumed. A future P2 runtime attestation requires a separately authorized execution
-budget; do not infer support or all-case success from this implementation-only result.
+No additional Execute is authorized. Do not retry P2, run P0/P1 Execute, finalize P1,
+select a Native Route, begin P3, integrate Electron, or access a real Palworld/Steam,
+MOD, save, or user-data environment without separate authorization.
