@@ -895,6 +895,22 @@ std::string ExpectedP1EvidencePath(const std::string_view runId) {
 }
 std::wstring ExpectedP1ManifestPath(const std::string_view runId) {
   return std::wstring(kP1LabParentPath) + L"\\control\\" + ToWideAscii(runId) + L"\\run-manifest.json";
+}std::string ExpectedP2RootPath(const std::string_view runId) {
+  return "C:\\PalGuard-Lab\\stage2-cne-p2\\runs\\" + std::string(runId) + "\\root";
+}
+std::string ExpectedP2EvidencePath(const std::string_view runId) {
+  return "C:\\PalGuard-Lab\\stage2-cne-p2\\runs\\" + std::string(runId) + "\\evidence";
+}
+std::wstring ExpectedP2ManifestPath(const std::string_view runId) {
+  return std::wstring(kP2LabParentPath) + L"\\control\\" + ToWideAscii(runId) + L"\\run-manifest.json";
+}
+[[nodiscard]] bool IsP2CaseId(const std::string_view value) noexcept {
+  return value == "LAB-NORMAL-03" || value == "LAB-NORMAL-04" || value == "LAB-ENUM-01" ||
+         value == "LAB-ENUM-02" || value == "LAB-ENUM-03" || value == "LAB-ENUM-04" ||
+         value == "LAB-ENUM-REOPEN-01";
+}
+[[nodiscard]] std::string P2DirectoryForCase(const std::string_view caseId) {
+  return caseId == "LAB-NORMAL-03" ? "mixed" : caseId == "LAB-NORMAL-04" ? "empty" : "corpus";
 }
 
 bool ValidateP1CaseContract(const P1ManifestCase& item) noexcept {
@@ -1106,5 +1122,227 @@ P1ManifestReadResult ReadAndValidateP1Manifest(const std::string_view runId) noe
   }
   P1ManifestReadResult parsed=ParseAndValidateP1Manifest(payload,runId); CloseManifestHandle(handle,parsed.error);
   parsed.manifestClose=handle.close_result(); if (!parsed.manifestClose.succeeded) parsed.success=false; return parsed;
+}
+
+P2ManifestReadResult ParseAndValidateP2Manifest(const std::string_view payload,
+                                                const std::string_view expectedRunId) noexcept {
+  P2ManifestReadResult result;
+  if (!IsValidRunId(expectedRunId) || payload.empty() || payload.size() > kManifestMaximumBytes) {
+    result.error = MakeInputError(ErrorFamily::InputInvalid);
+    return result;
+  }
+  JsonValue root;
+  JsonParser parser(payload);
+  if (!parser.Parse(root) || !HasOnlyFields(root, {"schemaVersion", "runId", "createdAt", "controllerBuildId",
+      "environmentTupleId", "labBoundaryId", "labRoot", "labRootRef", "labRootRelativeComponents",
+      "expectedRootType", "expectedRootIdentity", "expectedEvidenceSinkIdentity", "cases", "artifactSinkRef",
+      "ownership", "limits"})) {
+    result.error = MakeInputError(ErrorFamily::InputInvalid);
+    return result;
+  }
+  P2Manifest manifest;
+  if (!GetString(root, "schemaVersion", manifest.schemaVersion) || manifest.schemaVersion != kP2ManifestSchema ||
+      !GetString(root, "runId", manifest.runId) || manifest.runId != expectedRunId ||
+      !GetString(root, "createdAt", manifest.createdAt) || !GetString(root, "controllerBuildId", manifest.controllerBuildId) ||
+      !GetString(root, "environmentTupleId", manifest.environmentTupleId) ||
+      !GetString(root, "labBoundaryId", manifest.labBoundaryId) || manifest.labBoundaryId != kP2BoundaryId ||
+      !GetString(root, "labRoot", manifest.labRoot) || !GetString(root, "labRootRef", manifest.labRootRef) ||
+      !GetString(root, "expectedRootType", manifest.expectedRootType) || manifest.expectedRootType != "directory" ||
+      !GetString(root, "artifactSinkRef", manifest.artifactSinkRef)) {
+    result.error = MakeInputError(ErrorFamily::InputInvalid);
+    return result;
+  }
+  const std::string expectedRoot = ExpectedP2RootPath(expectedRunId);
+  const std::string expectedEvidence = ExpectedP2EvidencePath(expectedRunId);
+  if (manifest.labRoot != expectedRoot || manifest.labRootRef != "runs\\" + std::string(expectedRunId) + "\\root" ||
+      manifest.artifactSinkRef != expectedEvidence) {
+    result.error = MakeInputError(ErrorFamily::BoundaryRejected);
+    return result;
+  }
+  const JsonValue* rootComponents = Field(root, "labRootRelativeComponents");
+  if (rootComponents == nullptr || rootComponents->kind != JsonKind::Array || rootComponents->array.size() != 3U) {
+    result.error = MakeInputError(ErrorFamily::BoundaryRejected);
+    return result;
+  }
+  const std::array<std::string_view, 3> expectedComponents{"runs", expectedRunId, "root"};
+  for (std::size_t index = 0U; index < expectedComponents.size(); ++index) {
+    if (rootComponents->array[index].kind != JsonKind::String ||
+        rootComponents->array[index].scalar != expectedComponents[index]) {
+      result.error = MakeInputError(ErrorFamily::BoundaryRejected);
+      return result;
+    }
+    manifest.labRootRelativeComponents.push_back(rootComponents->array[index].scalar);
+  }
+  if (!ParseExpectedIdentity(Field(root, "expectedRootIdentity"), manifest.expectedRootIdentity) ||
+      !ParseExpectedIdentity(Field(root, "expectedEvidenceSinkIdentity"), manifest.expectedEvidenceSinkIdentity)) {
+    result.error = MakeInputError(ErrorFamily::InputInvalid);
+    return result;
+  }
+  const JsonValue* cases = Field(root, "cases");
+  if (cases == nullptr || cases->kind != JsonKind::Array || cases->array.size() != kP2MaximumCases) {
+    result.error = MakeInputError(ErrorFamily::InputInvalid);
+    return result;
+  }
+  for (const JsonValue& value : cases->array) {
+    if (!HasOnlyFields(value, {"caseId", "evidenceIds", "phase", "directoryComponent",
+        "expectedDirectoryIdentity", "expectedEntries", "requestedOperationProfileId",
+        "expectedSupportDisposition"})) {
+      result.error = MakeInputError(ErrorFamily::InputInvalid);
+      return result;
+    }
+    P2ManifestCase item;
+    std::string disposition;
+    if (!GetString(value, "caseId", item.caseId) || !IsP2CaseId(item.caseId) ||
+        !GetString(value, "phase", item.phase) || item.phase != "P2" ||
+        !GetString(value, "directoryComponent", item.directoryComponent) ||
+        !IsValidChildComponent(item.directoryComponent) || item.directoryComponent != P2DirectoryForCase(item.caseId) ||
+        !ParseExpectedIdentity(Field(value, "expectedDirectoryIdentity"), item.expectedDirectoryIdentity) ||
+        !GetString(value, "requestedOperationProfileId", item.requestedOperationProfileId) ||
+        !GetString(value, "expectedSupportDisposition", disposition) || !ParseP1State(disposition, item.expectedSupportDisposition)) {
+      result.error = MakeInputError(ErrorFamily::InputInvalid);
+      return result;
+    }
+    const JsonValue* evidenceIds = Field(value, "evidenceIds");
+    if (evidenceIds == nullptr || evidenceIds->kind != JsonKind::Array || evidenceIds->array.size() != 1U ||
+        evidenceIds->array[0].kind != JsonKind::String || evidenceIds->array[0].scalar != "WIN-ENUM-01") {
+      result.error = MakeInputError(ErrorFamily::InputInvalid);
+      return result;
+    }
+    item.evidenceIds.push_back("WIN-ENUM-01");
+    const JsonValue* expectedEntries = Field(value, "expectedEntries");
+    if (expectedEntries == nullptr || expectedEntries->kind != JsonKind::Array ||
+        expectedEntries->array.size() > kP2MaximumEntriesPerCase ||
+        (item.caseId == "LAB-NORMAL-04" && !expectedEntries->array.empty()) ||
+        (item.caseId != "LAB-NORMAL-04" && expectedEntries->array.empty())) {
+      result.error = MakeInputError(ErrorFamily::InputInvalid);
+      return result;
+    }
+    for (const JsonValue& entryValue : expectedEntries->array) {
+      if (!HasOnlyFields(entryValue, {"component", "expectedObjectKind", "expectedIdentity"})) {
+        result.error = MakeInputError(ErrorFamily::InputInvalid);
+        return result;
+      }
+      P2ManifestEntry entry;
+      if (!GetString(entryValue, "component", entry.component) || !IsValidChildComponent(entry.component) ||
+          !GetString(entryValue, "expectedObjectKind", entry.expectedObjectKind) ||
+          (entry.expectedObjectKind != "file" && entry.expectedObjectKind != "directory") ||
+          !ParseExpectedIdentity(Field(entryValue, "expectedIdentity"), entry.expectedIdentity) ||
+          std::any_of(item.expectedEntries.begin(), item.expectedEntries.end(),
+                      [&](const P2ManifestEntry& previous) { return previous.component == entry.component; })) {
+        result.error = MakeInputError(ErrorFamily::InputInvalid);
+        return result;
+      }
+      item.expectedEntries.push_back(std::move(entry));
+    }
+    if (std::any_of(manifest.cases.begin(), manifest.cases.end(),
+                    [&](const P2ManifestCase& previous) { return previous.caseId == item.caseId; })) {
+      result.error = MakeInputError(ErrorFamily::InputInvalid);
+      return result;
+    }
+    manifest.cases.push_back(std::move(item));
+  }
+  const JsonValue* ownership = Field(root, "ownership");
+  const JsonValue* destructive = ownership == nullptr ? nullptr : Field(*ownership, "destructiveOperations");
+  if (ownership == nullptr || !HasOnlyFields(*ownership, {"controller", "observer", "destructiveOperations"}) ||
+      !GetString(*ownership, "controller", manifest.ownership.controller) ||
+      !GetString(*ownership, "observer", manifest.ownership.observer) || destructive == nullptr ||
+      destructive->kind != JsonKind::Boolean || destructive->booleanValue) {
+    result.error = MakeInputError(ErrorFamily::BoundaryRejected);
+    return result;
+  }
+  manifest.ownership.destructiveOperations = false;
+  const JsonValue* limits = Field(root, "limits");
+  if (limits == nullptr || !HasOnlyFields(*limits, {"maxManifestBytes", "maxArtifactBytes", "maxRunBytes", "maxCases",
+      "maxChildComponentBytes", "maxEntriesPerCase", "maxComponentBytes", "maxEnumerationBufferBytes",
+      "maxEnumerationCallsPerCase", "maxParsedRecords"})) {
+    result.error = MakeInputError(ErrorFamily::InputInvalid);
+    return result;
+  }
+  auto readLimit = [&](const char* name, std::uint64_t& output) {
+    const JsonValue* value = Field(*limits, name);
+    return value != nullptr && ParseUnsigned(*value, output);
+  };
+  if (!readLimit("maxManifestBytes", manifest.limits.maxManifestBytes) ||
+      !readLimit("maxArtifactBytes", manifest.limits.maxArtifactBytes) ||
+      !readLimit("maxRunBytes", manifest.limits.maxRunBytes) || !readLimit("maxCases", manifest.limits.maxCases) ||
+      !readLimit("maxChildComponentBytes", manifest.limits.maxChildComponentBytes) ||
+      !readLimit("maxEntriesPerCase", manifest.maxEntriesPerCase) || !readLimit("maxComponentBytes", manifest.maxComponentBytes) ||
+      !readLimit("maxEnumerationBufferBytes", manifest.maxEnumerationBufferBytes) ||
+      !readLimit("maxEnumerationCallsPerCase", manifest.maxEnumerationCallsPerCase) ||
+      !readLimit("maxParsedRecords", manifest.maxParsedRecords) ||
+      manifest.limits.maxManifestBytes != kManifestMaximumBytes || manifest.limits.maxArtifactBytes != kArtifactMaximumBytes ||
+      manifest.limits.maxRunBytes != kRunMaximumBytes || manifest.limits.maxCases != kP2MaximumCases ||
+      manifest.limits.maxChildComponentBytes != kMaximumChildComponentBytes ||
+      manifest.maxEntriesPerCase != kP2MaximumEntriesPerCase || manifest.maxComponentBytes != kP2MaximumComponentBytes ||
+      manifest.maxEnumerationBufferBytes != kP2MaximumEnumerationBufferBytes ||
+      manifest.maxEnumerationCallsPerCase != kP2MaximumEnumerationCallsPerCase || manifest.maxParsedRecords != kP2MaximumParsedRecords) {
+    result.error = MakeInputError(ErrorFamily::ObservationLimitExceeded);
+    return result;
+  }
+  manifest.manifestPath = ExpectedP2ManifestPath(expectedRunId);
+  manifest.labRootPath = ToWideAscii(manifest.labRoot);
+  manifest.evidencePath = ToWideAscii(manifest.artifactSinkRef);
+  manifest.validatedPayload.assign(payload);
+  if (manifest.labRootPath.empty() || manifest.evidencePath.empty()) {
+    result.error = MakeInputError(ErrorFamily::BoundaryRejected);
+    return result;
+  }
+  result.success = true;
+  result.manifest = std::move(manifest);
+  result.error.supportState = SupportState::Supported;
+  result.error.family = ErrorFamily::HostStateUnknown;
+  return result;
+}
+
+P2ManifestReadResult ReadAndValidateP2Manifest(const std::string_view runId) noexcept {
+  P2ManifestReadResult result;
+  if (!IsValidRunId(runId)) {
+    result.error = MakeInputError(ErrorFamily::InputInvalid);
+    return result;
+  }
+  const std::wstring path = ExpectedP2ManifestPath(runId);
+  const HANDLE raw = CreateFileW(path.c_str(), profile::kManifestReadDesiredAccess, profile::kManifestReadShareMode,
+                                 nullptr, profile::kManifestReadCreationDisposition, profile::kManifestReadFlags, nullptr);
+  if (raw == INVALID_HANDLE_VALUE) {
+    result.error = MakeWin32Error(GetLastError());
+    return result;
+  }
+  WinHandle handle(raw);
+  const TagObservation tag = QueryTagInfo(handle.get());
+  if (!tag.success || (tag.fileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0U ||
+      (tag.fileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0U || tag.reparseTag != 0U) {
+    result.error = tag.success ? MakeInputError(ErrorFamily::ObjectTypeRejected) : tag.error;
+    CloseManifestHandle(handle, result.error);
+    result.manifestClose = handle.close_result();
+    return result;
+  }
+  LARGE_INTEGER size{};
+  if (!GetFileSizeEx(handle.get(), &size) || size.QuadPart <= 0 ||
+      static_cast<std::uint64_t>(size.QuadPart) > kManifestMaximumBytes ||
+      size.QuadPart > static_cast<LONGLONG>(std::numeric_limits<DWORD>::max())) {
+    result.error = MakeInputError(ErrorFamily::ObservationLimitExceeded);
+    CloseManifestHandle(handle, result.error);
+    result.manifestClose = handle.close_result();
+    return result;
+  }
+  std::string payload(static_cast<std::size_t>(size.QuadPart), '\0');
+  DWORD read = 0;
+  if (!ReadFile(handle.get(), payload.data(), static_cast<DWORD>(payload.size()), &read, nullptr)) {
+    result.error = MakeWin32Error(GetLastError());
+    CloseManifestHandle(handle, result.error);
+    result.manifestClose = handle.close_result();
+    return result;
+  }
+  if (read != payload.size()) {
+    result.error = MakeInputError(ErrorFamily::ArtifactIncomplete);
+    CloseManifestHandle(handle, result.error);
+    result.manifestClose = handle.close_result();
+    return result;
+  }
+  P2ManifestReadResult parsed = ParseAndValidateP2Manifest(payload, runId);
+  CloseManifestHandle(handle, parsed.error);
+  parsed.manifestClose = handle.close_result();
+  if (!parsed.manifestClose.succeeded) parsed.success = false;
+  return parsed;
 }
 }  // namespace palguard::p0

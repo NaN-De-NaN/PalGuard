@@ -3,6 +3,7 @@
 #include "evidence.hpp"
 #include "manifest.hpp"
 #include "p0_root_open.hpp"
+#include "p2_enumeration.hpp"
 
 namespace palguard::p0 {
 namespace {
@@ -152,6 +153,9 @@ namespace {
 }  // namespace palguard::p0
 
 int wmain(const int argc, wchar_t* const argv[]) noexcept {
+  if (argc >= 2 && argv != nullptr && argv[1] != nullptr && std::wstring_view(argv[1]) == L"--phase=P2") {
+    return palguard::p0::RunP2(argc, argv);
+  }
   if (argc >= 2 && argv != nullptr && argv[1] != nullptr && std::wstring_view(argv[1]) == L"--phase=P1") {
     return palguard::p0::RunP1(argc, argv);
   }

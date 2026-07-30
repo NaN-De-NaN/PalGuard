@@ -1859,8 +1859,12 @@ function Invoke-P0Execute {
     return [pscustomobject]$report
 }
 . (Join-Path $PSScriptRoot 'Invoke-P1SyntheticLab.ps1')
+. (Join-Path $PSScriptRoot 'Invoke-P2SyntheticLab.ps1')
 
 Assert-P0Mode -RequestedMode $Mode
+if ($Phase -ceq 'P2') {
+    Assert-P2Mode -RequestedMode $Mode
+}
 if ($Mode -ceq 'FinalizeEvidence') {
     if ($Phase -cne 'P1' -or [string]::IsNullOrWhiteSpace($RunId) -or -not (Test-P0RunId -RunId $RunId)) {
         [Console]::Error.WriteLine('FinalizeEvidence requires Phase P1 and an exact 32-character lowercase hexadecimal RunId.')
@@ -1870,15 +1874,18 @@ if ($Mode -ceq 'FinalizeEvidence') {
     [Console]::Error.WriteLine('RunId is accepted only with FinalizeEvidence.')
     exit 1
 }
-if (@('P0', 'P1') -cnotcontains $Phase) {
+if (@('P0', 'P1', 'P2') -cnotcontains $Phase) {
     [Console]::Error.WriteLine("Unknown phase '$Phase'.")
     exit 1
 }
 if ($Phase -ceq 'P0') {
     Assert-P0Authorization -RequestedMode $Mode -Token $ApprovalToken
 }
-else {
+elseif ($Phase -ceq 'P1') {
     Assert-P1Authorization -RequestedMode $Mode -Token $ApprovalToken
+}
+else {
+    Assert-P2Authorization -RequestedMode $Mode -Token $ApprovalToken
 }
 
 try {
@@ -1890,13 +1897,21 @@ try {
             'InspectLeftovers' { Get-P0LeftoverInventory; break }
         }
     }
-    else {
+    elseif ($Phase -ceq 'P1') {
         switch -CaseSensitive ($Mode) {
             'SelfTest' { Invoke-P1SelfTest; break }
             'Preflight' { Invoke-P1Preflight; break }
             'Execute' { Invoke-P1Execute; break }
             'InspectLeftovers' { Get-P1LeftoverInventory; break }
             'FinalizeEvidence' { Invoke-P1FinalizeEvidence -RunId $RunId; break }
+        }
+    }
+    else {
+        switch -CaseSensitive ($Mode) {
+            'SelfTest' { Invoke-P2SelfTest; break }
+            'Preflight' { Invoke-P2Preflight; break }
+            'Execute' { Invoke-P2Execute; break }
+            'InspectLeftovers' { Get-P2LeftoverInventory; break }
         }
     }
     $result | ConvertTo-Json -Depth 20

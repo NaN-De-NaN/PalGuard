@@ -13,6 +13,8 @@
 
 namespace palguard::p0 {
 
+struct P2RunObservation;
+
 enum class ArtifactKind {
   RunManifest,
   Environment,
@@ -76,6 +78,8 @@ struct P1RunObservation final {
 
 [[nodiscard]] EvidenceBundleResult WriteP1EvidenceBundle(const P1Manifest& manifest,
                                                           P1RunObservation& observation) noexcept;
+[[nodiscard]] EvidenceBundleResult WriteP2EvidenceBundle(const P2Manifest& manifest,
+                                                          P2RunObservation& observation) noexcept;
 [[nodiscard]] const wchar_t* ArtifactFileName(ArtifactKind kind) noexcept;
 [[nodiscard]] HashResult HashSha256(std::string_view payload) noexcept;
 [[nodiscard]] EvidenceBundleResult WriteEvidenceBundle(const Manifest& manifest,

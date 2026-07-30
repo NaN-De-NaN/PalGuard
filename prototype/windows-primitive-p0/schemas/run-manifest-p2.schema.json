@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "palguard.p2.run-manifest/1",
+  "title": "PalGuard P2 handle-bound enumeration run manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion","runId","createdAt","controllerBuildId","environmentTupleId","labBoundaryId","labRoot","labRootRef","labRootRelativeComponents","expectedRootType","expectedRootIdentity","expectedEvidenceSinkIdentity","cases","artifactSinkRef","ownership","limits"],
+  "properties": {
+    "schemaVersion": {"const":"palguard.p2.run-manifest/1"},
+    "runId": {"$ref":"#/$defs/runId"},
+    "createdAt": {"type":"string","minLength":1,"maxLength":128},
+    "controllerBuildId": {"type":"string","minLength":1,"maxLength":128},
+    "environmentTupleId": {"type":"string","minLength":1,"maxLength":128},
+    "labBoundaryId": {"const":"PALGUARD-P2-LAB-V1"},
+    "labRoot": {"type":"string","pattern":"^C:\\\\PalGuard-Lab\\\\stage2-cne-p2\\\\runs\\\\[0-9a-f]{32}\\\\root$"},
+    "labRootRef": {"type":"string","pattern":"^runs\\\\[0-9a-f]{32}\\\\root$"},
+    "labRootRelativeComponents": {"type":"array","prefixItems":[{"const":"runs"},{"$ref":"#/$defs/runId"},{"const":"root"}],"items":false,"minItems":3,"maxItems":3},
+    "expectedRootType": {"const":"directory"},
+    "expectedRootIdentity": {"$ref":"#/$defs/fileIdentity"},
+    "expectedEvidenceSinkIdentity": {"$ref":"#/$defs/fileIdentity"},
+    "cases": {"type":"array","minItems":7,"maxItems":7,"uniqueItems":true,"items":{"$ref":"#/$defs/case"}},
+    "artifactSinkRef": {"type":"string","pattern":"^C:\\\\PalGuard-Lab\\\\stage2-cne-p2\\\\runs\\\\[0-9a-f]{32}\\\\evidence$"},
+    "ownership": {"type":"object","additionalProperties":false,"required":["controller","observer","destructiveOperations"],"properties":{"controller":{"type":"string","minLength":1,"maxLength":128},"observer":{"type":"string","minLength":1,"maxLength":128},"destructiveOperations":{"const":false}}},
+    "limits": {"type":"object","additionalProperties":false,"required":["maxManifestBytes","maxArtifactBytes","maxRunBytes","maxCases","maxChildComponentBytes","maxEntriesPerCase","maxComponentBytes","maxEnumerationBufferBytes","maxEnumerationCallsPerCase","maxParsedRecords"],"properties":{"maxManifestBytes":{"const":1048576},"maxArtifactBytes":{"const":8388608},"maxRunBytes":{"const":67108864},"maxCases":{"const":7},"maxChildComponentBytes":{"const":255},"maxEntriesPerCase":{"const":128},"maxComponentBytes":{"const":510},"maxEnumerationBufferBytes":{"const":1048576},"maxEnumerationCallsPerCase":{"const":128},"maxParsedRecords":{"const":512}}}
+  },
+  "$defs": {
+    "runId":{"type":"string","pattern":"^[0-9a-f]{32}$"},
+    "fileIdentity":{"type":"object","additionalProperties":false,"required":["volumeSerialNumber","fileId128"],"properties":{"volumeSerialNumber":{"type":"string","pattern":"^[0-9a-f]{16}$","patternProperties":{}},"fileId128":{"type":"string","pattern":"^[0-9a-f]{32}$"}}},
+    "component":{"type":"string","minLength":1,"maxLength":255,"pattern":"^(?!\\.\\.?$)(?!\\.)(?!.*[\\\\/:*?\"<>|\\u0000-\\u001f])(?!.*[. ]$)(?!^(?i:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\\..*)?$).+$"},
+    "entry":{"type":"object","additionalProperties":false,"required":["component","expectedObjectKind","expectedIdentity"],"properties":{"component":{"$ref":"#/$defs/component"},"expectedObjectKind":{"enum":["file","directory"]},"expectedIdentity":{"$ref":"#/$defs/fileIdentity"}}},
+    "case":{"type":"object","additionalProperties":false,"required":["caseId","evidenceIds","phase","directoryComponent","expectedDirectoryIdentity","expectedEntries","requestedOperationProfileId","expectedSupportDisposition"],"properties":{"caseId":{"enum":["LAB-NORMAL-03","LAB-NORMAL-04","LAB-ENUM-01","LAB-ENUM-02","LAB-ENUM-03","LAB-ENUM-04","LAB-ENUM-REOPEN-01"]},"evidenceIds":{"const":["WIN-ENUM-01"]},"phase":{"const":"P2"},"directoryComponent":{"$ref":"#/$defs/component"},"expectedDirectoryIdentity":{"$ref":"#/$defs/fileIdentity"},"expectedEntries":{"type":"array","maxItems":128,"uniqueItems":true,"items":{"$ref":"#/$defs/entry"}},"requestedOperationProfileId":{"type":"string","minLength":1,"maxLength":128},"expectedSupportDisposition":{"enum":["SUPPORTED","BLOCKED_SETUP","UNSUPPORTED","UNVERIFIED","FAILED"]}}}
+  }
+}

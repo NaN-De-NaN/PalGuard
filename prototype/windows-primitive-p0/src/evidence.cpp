@@ -1,4 +1,5 @@
 #include "evidence.hpp"
+#include "p2_enumeration.hpp"
 
 #include <algorithm>
 #include <array>
@@ -781,5 +782,213 @@ EvidenceBundleResult WriteP1EvidenceBundle(const P1Manifest& manifest,P1RunObser
     for(std::size_t i=0;i<8;++i){auto artifact=WriteOpenedArtifact(handles[i],kinds[i],P1Payload(manifest,observation,kinds[i]),total);result.artifacts.push_back(artifact);if(!artifact.success){result.error=artifact.error;CloseAll(handles,result.error);return result;}}
     auto summary=WriteOpenedArtifact(handles[8],ArtifactKind::RunSummary,P1Summary(manifest,observation,result.artifacts),total);result.artifacts.push_back(summary);result.totalBytes=total;result.success=summary.success;result.error.supportState=result.success?SupportState::Supported:SupportState::Failed;result.error.family=result.success?ErrorFamily::HostStateUnknown:ErrorFamily::ArtifactIncomplete;return result;
   }catch(...){result.error=MakeInputError(ErrorFamily::ObservationLimitExceeded);CloseAll(handles,result.error);return result;}
+}
+
+namespace {
+
+[[nodiscard]] std::string P2CleanupJson(const P2RunObservation& observation) {
+  std::string out = "{\"manifest\":" + CloseJson(observation.manifestClose) +
+                    ",\"root\":" + CloseJson(observation.root.handle.close_result()) +
+                    ",\"evidenceSink\":" + CloseJson(observation.evidenceSink.handle.close_result()) +
+                    ",\"caseHandles\":[";
+  bool first = true;
+  for (const P2CaseObservation& item : observation.cases) {
+    const HandleCloseResult& close = item.directory.handle.close_result();
+    if (!first) out.push_back(',');
+    first = false;
+    out += "{\"caseId\":" + JsonQuote(item.manifestCase.caseId) +
+           ",\"componentIndex\":0,\"attempted\":" + (close.attempted ? "true" : "false") +
+           ",\"succeeded\":" + (close.succeeded ? "true" : "false") +
+           ",\"rawWin32Error\":" + NullableUnsigned(close.attempted && !close.succeeded, close.rawWin32Error) + "}";
+    for (std::size_t index = 0U; index < item.candidates.size(); ++index) {
+      const HandleCloseResult& candidateClose = item.candidates[index].handleClose;
+      out += ",{\"caseId\":" + JsonQuote(item.manifestCase.caseId) +
+             ",\"componentIndex\":" + std::to_string(index) +
+             ",\"attempted\":" + (candidateClose.attempted ? "true" : "false") +
+             ",\"succeeded\":" + (candidateClose.succeeded ? "true" : "false") +
+             ",\"rawWin32Error\":" + NullableUnsigned(candidateClose.attempted && !candidateClose.succeeded,
+                                                          candidateClose.rawWin32Error) + "}";
+    }
+  }
+  return out + "],\"fixture\":{\"attempted\":false,\"succeeded\":false,\"rawWin32Error\":null},\"control\":{\"attempted\":false,\"succeeded\":false,\"rawWin32Error\":null},\"leftovers\":{\"attempted\":false,\"succeeded\":false,\"rawWin32Error\":null}}";
+}
+
+[[nodiscard]] std::string P2Base(const P2Manifest& manifest, const ArtifactKind artifact,
+                                 const std::string_view caseId, const std::string_view evidenceId,
+                                 const std::string_view operation, const SupportState state,
+                                 const std::string_view reason, const std::string& body,
+                                 const P2RunObservation& observation) {
+  const std::string fields = body.size() >= 2U ? body.substr(1U, body.size() - 2U) : std::string{};
+  return "{\"schemaVersion\":\"palguard.p2.evidence/1\",\"artifactName\":" +
+         JsonQuote(ArtifactNameUtf8(artifact)) + ",\"runId\":" + JsonQuote(manifest.runId) +
+         ",\"caseId\":" + JsonQuote(caseId) + ",\"evidenceId\":" + JsonQuote(evidenceId) +
+         ",\"phase\":\"P2\",\"operation\":" + JsonQuote(operation) +
+         ",\"supportState\":" + JsonQuote(ToString(state)) +
+         ",\"reasonCode\":" + JsonQuote(reason) + (fields.empty() ? std::string{} : "," + fields) +
+         ",\"cleanupState\":" + P2CleanupJson(observation) + "}";
+}
+
+[[nodiscard]] std::string P2CallJson(const P2Manifest& manifest, const P2EnumerationCall& call,
+                                     const ArtifactKind artifact, const P2RunObservation& observation) {
+  return P2Base(manifest, artifact, call.caseId, "WIN-ENUM-01", "directory-enumeration", call.supportState,
+                call.reasonCode,
+                "{\"caseId\":" + JsonQuote(call.caseId) +
+                ",\"directoryIdentity\":" + FileIdentityJson(call.directoryIdentity) +
+                ",\"callIndex\":" + std::to_string(call.callIndex) +
+                ",\"informationClass\":" + std::to_string(call.informationClass) +
+                ",\"restartRequested\":" + (call.restartRequested ? "true" : "false") +
+                ",\"bufferCapacity\":" + std::to_string(call.bufferCapacity) +
+                ",\"rawSucceeded\":" + (call.rawSucceeded ? "true" : "false") +
+                ",\"rawWin32Error\":" + NullableUnsigned(call.hasRawWin32Error, call.rawWin32Error) +
+                ",\"bytesObserved\":" + std::to_string(call.bytesObserved) +
+                ",\"recordsObserved\":" + std::to_string(call.recordsObserved) +
+                ",\"explicitEnd\":" + (call.explicitEnd ? "true" : "false") + "}", observation);
+}
+
+[[nodiscard]] std::string P2CandidateJson(const P2Manifest& manifest, const P2CandidateObservation& candidate,
+                                          const ArtifactKind artifact, const P2RunObservation& observation) {
+  return P2Base(manifest, artifact, candidate.caseId, "WIN-ENUM-01", "candidate-reopen", candidate.supportState,
+                candidate.reasonCode,
+                "{\"caseId\":" + JsonQuote(candidate.caseId) +
+                ",\"sequenceIndex\":" + std::to_string(candidate.sequenceIndex) +
+                ",\"component\":" + JsonQuote(candidate.component) +
+                ",\"candidateAttributes\":" + std::to_string(candidate.candidateAttributes) +
+                ",\"candidateReparseTag\":" + std::to_string(candidate.candidateReparseTag) +
+                ",\"candidateFileId128\":" + JsonQuote(HexFileId(candidate.candidateFileId128)) +
+                ",\"reopenAttempted\":" + (candidate.reopenAttempted ? "true" : "false") +
+                ",\"reopenSucceeded\":" + (candidate.reopenSucceeded ? "true" : "false") +
+                ",\"reopenedObjectKind\":" + (candidate.reopenedObjectKind.empty() ? "null" : JsonQuote(candidate.reopenedObjectKind)) +
+                ",\"reopenedAttributes\":" + std::to_string(candidate.reopenedAttributes) +
+                ",\"reopenedReparseTag\":" + std::to_string(candidate.reopenedReparseTag) +
+                ",\"reopenedFileIdInfo\":" + (candidate.hasReopenedFileIdInfo ? FileIdentityJson(candidate.reopenedFileIdInfo) : "null") +
+                ",\"candidateMatchesHandle\":" + (candidate.candidateMatchesHandle ? "true" : "false") +
+                ",\"handleCloseSucceeded\":" + (candidate.handleClose.succeeded ? "true" : "false") + "}", observation);
+}
+
+[[nodiscard]] std::string P2CaseJson(const P2Manifest& manifest, const P2CaseObservation& item,
+                                     const ArtifactKind artifact, const P2RunObservation& observation) {
+  return P2Base(manifest, artifact, item.manifestCase.caseId, "WIN-ENUM-01", "case-result", item.supportState,
+                ToString(item.error.family),
+                "{\"caseId\":" + JsonQuote(item.manifestCase.caseId) +
+                ",\"directoryComponent\":" + JsonQuote(item.manifestCase.directoryComponent) +
+                ",\"directoryIdentity\":" + (item.directory.identity.success ? FileIdentityJson(item.directory.identity.first) : "null") +
+                ",\"explicitEnd\":" + (item.explicitEnd ? "true" : "false") +
+                ",\"manifestMatches\":" + (item.manifestMatches ? "true" : "false") +
+                ",\"observationSucceeded\":" + (item.observationSucceeded ? "true" : "false") + "}", observation);
+}
+
+[[nodiscard]] std::string P2EnvironmentJson(const P2Manifest& manifest, const P2RunObservation& observation) {
+  return "{\"schemaVersion\":\"palguard.p2.evidence/1\",\"artifactName\":\"environment.json\",\"runId\":" +
+         JsonQuote(manifest.runId) + ",\"caseId\":\"P2-RUN\",\"evidenceId\":\"P2-RUN\",\"phase\":\"P2\",\"operation\":\"environment\",\"environmentTupleId\":" +
+         JsonQuote(manifest.environmentTupleId) + ",\"rootIdentity\":" +
+         (observation.root.identity.success ? FileIdentityJson(observation.root.identity.first) : "null") +
+         ",\"supportState\":" + JsonQuote(ToString(observation.supportState)) +
+         ",\"reasonCode\":" + JsonQuote(ToString(observation.error.family)) +
+         ",\"cleanupState\":" + P2CleanupJson(observation) + "}";
+}
+
+[[nodiscard]] std::string P2PendingJson(const P2Manifest& manifest, const P2RunObservation& observation,
+                                        const ArtifactKind artifact, const std::string_view operation,
+                                        const std::string_view reason) {
+  return "{\"schemaVersion\":\"palguard.p2.evidence/1\",\"artifactName\":" + JsonQuote(ArtifactNameUtf8(artifact)) +
+         ",\"runId\":" + JsonQuote(manifest.runId) + ",\"caseId\":\"P2-RUN\",\"evidenceId\":\"P2-RUN\",\"phase\":\"P2\",\"operation\":" +
+         JsonQuote(operation) + ",\"supportState\":" + JsonQuote(ToString(observation.supportState)) +
+         ",\"reasonCode\":" + JsonQuote(reason) + ",\"cleanupState\":" + P2CleanupJson(observation) + "}";
+}
+
+[[nodiscard]] std::string P2SummaryJson(const P2Manifest& manifest, const P2RunObservation& observation,
+                                         const std::vector<ArtifactWriteResult>& artifacts) {
+  std::string out = "{\"schemaVersion\":\"palguard.p2.run-summary/1\",\"artifactName\":\"run-summary.json\",\"runId\":" +
+                    JsonQuote(manifest.runId) + ",\"phase\":\"P2\",\"executionSuccess\":false,\"allCasesSupported\":false,\"supportState\":" +
+                    JsonQuote(ToString(observation.supportState)) + ",\"cleanupState\":" + P2CleanupJson(observation) +
+                    ",\"hostState\":\"OBSERVER_HANDLES_CLOSED\",\"reasonCode\":" + JsonQuote(ToString(observation.error.family)) +
+                    ",\"artifacts\":[";
+  for (std::size_t index = 0U; index < artifacts.size(); ++index) {
+    if (index != 0U) out.push_back(',');
+    const ArtifactWriteResult& artifact = artifacts[index];
+    out += "{\"artifactName\":" + JsonQuote(ArtifactNameUtf8(artifact.kind)) +
+           ",\"sha256\":" + JsonQuote(HexDigest(artifact.hash.digest)) +
+           ",\"bytes\":" + std::to_string(artifact.bytesWritten) +
+           ",\"closeSucceeded\":" + (artifact.success ? "true" : "false") + "}";
+  }
+  return out + "]}";
+}
+
+[[nodiscard]] std::string P2Payload(const P2Manifest& manifest, const P2RunObservation& observation,
+                                    const ArtifactKind artifact, const std::vector<ArtifactWriteResult>& artifacts) {
+  if (artifact == ArtifactKind::RunManifest) return manifest.validatedPayload;
+  if (artifact == ArtifactKind::Environment) return P2EnvironmentJson(manifest, observation);
+  if (artifact == ArtifactKind::PrimitiveResults || artifact == ArtifactKind::HandleIdentity || artifact == ArtifactKind::Errors) {
+    std::string out;
+    for (const P2CaseObservation& item : observation.cases) {
+      if (artifact == ArtifactKind::PrimitiveResults) {
+        for (const P2EnumerationCall& call : item.calls) out += P2CallJson(manifest, call, artifact, observation) + "\n";
+      } else if (artifact == ArtifactKind::HandleIdentity) {
+        for (const P2CandidateObservation& candidate : item.candidates) out += P2CandidateJson(manifest, candidate, artifact, observation) + "\n";
+      } else if (item.supportState != SupportState::Supported || item.error.family != ErrorFamily::HostStateUnknown) {
+        out += P2CaseJson(manifest, item, artifact, observation) + "\n";
+      }
+    }
+    if (out.empty() && !observation.cases.empty()) out = P2CaseJson(manifest, observation.cases.front(), artifact, observation) + "\n";
+    return out;
+  }
+  if (artifact == ArtifactKind::CleanupResult) return P2PendingJson(manifest, observation, artifact, "observer-handle-cleanup", "OBSERVER_HANDLES_CLOSED");
+  if (artifact == ArtifactKind::Leftovers) return P2PendingJson(manifest, observation, artifact, "controller-leftovers-pending", "CLEANUP_PENDING");
+  if (artifact == ArtifactKind::RecoveryResult) return P2PendingJson(manifest, observation, artifact, "controller-recovery-pending", "RECOVERY_PENDING");
+  return P2SummaryJson(manifest, observation, artifacts);
+}
+
+}  // namespace
+
+EvidenceBundleResult WriteP2EvidenceBundle(const P2Manifest& manifest, P2RunObservation& observation) noexcept {
+  EvidenceBundleResult result;
+  constexpr std::array<ArtifactKind, 9> kinds{ArtifactKind::RunManifest, ArtifactKind::Environment,
+      ArtifactKind::PrimitiveResults, ArtifactKind::HandleIdentity, ArtifactKind::Errors,
+      ArtifactKind::CleanupResult, ArtifactKind::Leftovers, ArtifactKind::RecoveryResult, ArtifactKind::RunSummary};
+  std::array<WinHandle, 9> handles{};
+  if (!observation.evidenceSink.success || !observation.evidenceSink.handle.valid()) {
+    result.error = MakeInputError(ErrorFamily::BoundaryRejected);
+    return result;
+  }
+  try {
+    result.artifacts.reserve(kinds.size());
+    for (std::size_t index = 0U; index < kinds.size(); ++index) {
+      OperationError error;
+      if (!OpenArtifactRelative(observation.evidenceSink.handle, kinds[index], handles[index], error)) {
+        result.error = error;
+        CloseAll(handles, result.error);
+        return result;
+      }
+    }
+    if (!observation.evidenceSink.handle.Close()) {
+      result.error = MakeWin32Error(observation.evidenceSink.handle.close_result().rawWin32Error);
+      result.error.family = ErrorFamily::CleanupFailed;
+      CloseAll(handles, result.error);
+      return result;
+    }
+    std::uint64_t total = 0U;
+    for (std::size_t index = 0U; index < 8U; ++index) {
+      const std::string payload = P2Payload(manifest, observation, kinds[index], result.artifacts);
+      const ArtifactWriteResult artifact = WriteOpenedArtifact(handles[index], kinds[index], payload, total);
+      result.artifacts.push_back(artifact);
+      if (!artifact.success) {
+        result.error = artifact.error;
+        CloseAll(handles, result.error);
+        return result;
+      }
+    }
+    const std::string summary = P2SummaryJson(manifest, observation, result.artifacts);
+    const ArtifactWriteResult artifact = WriteOpenedArtifact(handles[8], ArtifactKind::RunSummary, summary, total);
+    result.artifacts.push_back(artifact);
+    result.totalBytes = total;
+    result.success = artifact.success;
+    result.error.supportState = result.success ? SupportState::Supported : SupportState::Failed;
+    result.error.family = result.success ? ErrorFamily::HostStateUnknown : ErrorFamily::ArtifactIncomplete;
+    return result;
+  } catch (...) {
+    result.error = MakeInputError(ErrorFamily::ObservationLimitExceeded);
+    CloseAll(handles, result.error);
+    return result;
+  }
 }
 }  // namespace palguard::p0

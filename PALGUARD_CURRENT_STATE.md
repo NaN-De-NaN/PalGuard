@@ -98,7 +98,7 @@ Currently authorized and completed:
 Not authorized:
 
 - Another P1 Execute, corrective retest, or observer launch.
-- P2 or later runtime work.
+- P3 or later runtime work.
 - Native route selection or production helper adoption.
 - Electron, IPC, Preload, or Renderer integration.
 - Palworld, Steam, MOD, configuration, save-data, or user-data access.
@@ -208,3 +208,42 @@ Next Candidate: P2_HANDLE_BOUND_ENUMERATION_END_TO_END
 The next candidate is recorded only for planning. Do not execute P1 again, begin
 P2, select a route, integrate Electron, package, sign, release, or access a real
 Palworld/Steam environment without a separately approved Stage.
+
+## 7. Stage 2-CNE-K — P2 Handle-Bound Enumeration End-to-End (current task)
+
+```text
+Status: BLOCKED_RUNTIME_ATTESTATION
+Implementation: COMPLETE_FOR_REVIEW
+Static Containment: ACTIVE
+P2 Observer Executions: 0 (both authorized controller starts stopped before launch)
+P2 Corrective Executions: 1 controller attempt consumed; no third Execute permitted
+P2 Retained Evidence Runs: 0
+P2 Unexpected Leftovers: NONE
+P2 Native Route Decision: NONE
+Production Integration Authorization: NOT GRANTED
+```
+
+The P2 implementation adds the fixed-boundary run manifest, strict P2 schema pair,
+handle-bound `GetFileInformationByHandleEx` enumeration using the extended-directory
+information classes, same-handle restart/continuation observations, parent-relative
+candidate reopen checks, and transitional observer Evidence with controller-side
+fixture cleanup/finalization. P0/P1 source contracts remain unchanged semantically.
+
+Static validation completed:
+
+- P2 PowerShell controller parsing, P2 SelfTest, P0/P1 regression SelfTests, and P1 finalization SelfTest: PASS.
+- P2 JSON Schemas: Draft 2020-12 schema checks PASS.
+- Final Release|x64 observer build with v145 / SDK 10.0.26100.0: 0 warnings, 0 errors.
+- P2 Preflight and InspectLeftovers: PASS; fixed synthetic parent contains only its owner marker and empty control/runs containers.
+
+The two authorized P2 controller starts stopped before observer launch: the first
+exposed a controller run-path expression defect; the one corrective start exposed
+missing initialization of the P1 no-follow native helper. Both partial layouts were
+known empty synthetic directories and were removed leaf-first after exact boundary,
+reparse, and emptiness checks. No P2 fixture files, P2 Evidence artifacts, Palworld
+files, save data, Steam data, MOD data, or user data were touched.
+
+P2 runtime Evidence is not attested in this task because no observer process reached
+execution and the authorized primary-plus-one-corrective controller budget is
+consumed. A future P2 runtime attestation requires a separately authorized execution
+budget; do not infer support or all-case success from this implementation-only result.
