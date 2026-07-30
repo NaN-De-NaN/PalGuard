@@ -2,7 +2,7 @@
 
 - Repository: `NaN-De-NaN/PalGuard`
 - State type: Dynamic repository source of truth
-- Last evidence confirmation: 2026-07-28 (Asia/Tokyo)
+- Last evidence confirmation: 2026-07-30 (Asia/Tokyo)
 - Live Git verification required: Yes
 - Update trigger: Stage, Gate, authorization, or containment change
 
@@ -13,15 +13,25 @@
 ## 1. Current Decision
 
 ```text
-Stage: Stage 2-CNE-F — P0 LAB CONTROLLER SOURCE IMPLEMENTATION
-Stage 2-CNE-F: P0 LAB CONTROLLER SOURCE IMPLEMENTATION
-Stage Status: COMPLETED
+Stage: Stage 2-CNE-G — P0 SYNTHETIC RUNTIME EXECUTION
+Stage 2-CNE-G: BLOCKED_AFTER_SINGLE_EXECUTION
+Stage Status: BLOCKED
 Stage 2-CNE-B: COMPLETE
 Stage 2-CNE-C: COMPLETE
 Stage 2-CNE-D: COMPLETE
 Stage 2-CNE-E: COMPLETE
+Stage 2-CNE-F: COMPLETE
 P0 Source/Build Implementation: COMPLETE
-P0 Runtime Evidence: UNVERIFIED
+P0 Synthetic Runtime Execution: BLOCKED_AFTER_SINGLE_EXECUTION
+Stage 2-CNE-G Runtime Authorization: GRANTED_ONCE_AND_CONSUMED
+P0 Observer Executions: 1
+P0 Runtime Evidence: RECORDED
+Evidence Bundle Validation: PASS
+Fixture Cleanup: COMPLETE
+Control Cleanup: COMPLETE
+Unexpected Leftovers: NONE
+Retained Evidence Runs: 1
+Host State: KNOWN_RETAINED_EVIDENCE
 Stage 2-CNE-D Decision: GO_P0_SOURCE_BUILD_IMPLEMENTATION
 Prototype Implementation Authorization: GRANTED_P0_SOURCE_BUILD_ONLY
 Controller Source Authorization: GRANTED
@@ -34,13 +44,25 @@ Native Route Decision: NONE
 Overall Decision: NO_GO_EVIDENCE_INSUFFICIENT
 Static Containment: ACTIVE
 Implementation Authorization: NOT GRANTED
-Next Gate: GO_P0_CONTROLLER_REVIEW
+Production Integration Authorization: NOT GRANTED
+Next Gate: EXPLICIT_RECOVERY_OR_FIX_AUTHORIZATION_REQUIRED
+WIN-ROOT-01: SUPPORTED / HOST_STATE_UNKNOWN
+WIN-OPEN-01: SUPPORTED / HOST_STATE_UNKNOWN
+WIN-ID-01: SUPPORTED / HOST_STATE_UNKNOWN
+Run ID: eef2e54c5e5e4dc5b368ef4396df2666
+Observer SHA-256: b0700475907ba8aa8c15a88313e1f2ad422fe2bd8386453d1ae0db9665cfd486
+Run Summary SHA-256: ec0de41c08d08dcd1fc70a5cc5b76af1e23deda96b20a9bbcc4bada93751d8a6
+Runtime Date: 2026-07-30 (Asia/Tokyo)
+Execute Exit Code: 1
+Observer Exit Code: null (controller report)
+Run Summary Support State: SUPPORTED
+Run Summary Reason Code: HOST_STATE_UNKNOWN
 ```
 
 Last confirmed Stage reference:
 
 ```text
-Branch: feature/stage2cne-f-p0-lab-controller
+Branch: runtime/stage2cne-g-p0-synthetic-execution
 Primary Document: prototype/windows-primitive-p0/lab/Invoke-P0SyntheticLab.ps1
 ```
 
@@ -124,9 +146,10 @@ Not authorized:
   static build validation. P0 runtime evidence remains `UNVERIFIED`; no
   prototype binary or synthetic lab was executed.
 - Stage 2-CNE-F adds the bounded P0 Synthetic Lab controller source and permits
-  only its read-only `SelfTest`, `Preflight`, and `InspectLeftovers` gates.
-  Fixture creation, prototype runtime execution, and lab execution remain
-  unauthorized.
+  only its read-only SelfTest, Preflight, and InspectLeftovers gates.
+- Stage 2-CNE-G performed one authorized fixed P0 synthetic runtime execution.
+  The controller returned exit code 1 after producing a complete retained
+  Evidence bundle; no retry or source/controller/schema change was made.
 
 ### Current blocker
 
@@ -147,13 +170,13 @@ Blocking evidence areas include:
 - Synthetic Windows filesystem lab results
 - Final supported, unsupported, and unverified environment matrix
 
-## 4. Safety Record for Stage 2-CNE-D
+## 4. Safety Record for Stage 2-CNE-G
 
 ```text
 Save data touched: NO
 Real Palworld environment read: NO
 Real Palworld environment write: NO
-Synthetic filesystem objects created: NO
+Synthetic filesystem objects created: YES — fixed P0 lab fixture only
 Junction/symlink/mount/mapping created: NO
 Native code or prototype implemented: NO
 Dependency changed: NO
@@ -161,31 +184,36 @@ Build or Electron configuration changed: NO
 Package, install, or signing executed: NO
 IPC, preload, or Renderer changed: NO
 Mutation added: NO
-Lab executed: NO
+Lab executed: YES — fixed P0 synthetic lab only
 Native route selected: NO
 ```
 
 ## 5. Next Gate
 
-There is no automatic runtime or lab-execution step after Stage 2-CNE-F.
+There is no automatic runtime or lab-execution step after Stage 2-CNE-G.
 
-The sole next Gate candidate is:
+The next Gate requires explicit recovery or fix authorization:
 
 ```text
-GO_P0_CONTROLLER_REVIEW
+EXPLICIT_RECOVERY_OR_FIX_AUTHORIZATION_REQUIRED
 ```
 
-That Gate may review the bounded controller source and its read-only
-`SelfTest`, `Preflight`, and `InspectLeftovers` behavior. It does not authorize
-`Execute`, binary execution, primitive runtime calls, fixture creation, lab
-execution, dependency addition, route selection, Electron integration,
-production use, or Palworld/Steam access.
+The Stage G Execute authorization was consumed by the single invocation. No
+second Execute, observer launch, cleanup, source/controller/schema fix, route
+selection, Electron integration, production use, or Palworld/Steam access is
+authorized by this record.
 
 ## 6. Stop Condition
 
 Remain at:
 
 ```text
+Stage 2-CNE-G: BLOCKED_AFTER_SINGLE_EXECUTION
+Stage 2-CNE-G Runtime Authorization: GRANTED_ONCE_AND_CONSUMED
+P0 Observer Executions: 1
+P0 Runtime Evidence: RECORDED
+Host State: KNOWN_RETAINED_EVIDENCE
+Retained Evidence Runs: 1
 Native Route Decision: NONE
 Implementation Authorization: NOT GRANTED
 Prototype Implementation Authorization: GRANTED_P0_SOURCE_BUILD_ONLY
@@ -195,10 +223,10 @@ Controller SelfTest/Preflight Authorization: GRANTED
 Synthetic Fixture Creation Authorization: NOT GRANTED
 Lab Execution Authorization: NOT GRANTED
 Static Containment: ACTIVE
+Next Gate: EXPLICIT_RECOVERY_OR_FIX_AUTHORIZATION_REQUIRED
 ```
 
-until the controller is reviewed and any later runtime Stage is explicitly
-approved.
+until explicit recovery or fix authorization is granted.
 
 Do not invoke `Execute`, start runtime execution, create fixtures, execute the
 lab, package, sign, observe a real environment, or add write functionality from
