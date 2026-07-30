@@ -13,18 +13,22 @@
 ## 1. Current Decision
 
 ```text
-Stage: Stage 2-CNE-G — P0 SYNTHETIC RUNTIME EXECUTION
+Stage: Stage 2-CNE-H — P0 RUNTIME RESULT CONTRACT FIX
+Stage 2-CNE-H: COMPLETE
 Stage 2-CNE-G: BLOCKED_AFTER_SINGLE_EXECUTION
-Stage Status: BLOCKED
+Stage Status: COMPLETED
 Stage 2-CNE-B: COMPLETE
 Stage 2-CNE-C: COMPLETE
 Stage 2-CNE-D: COMPLETE
 Stage 2-CNE-E: COMPLETE
 Stage 2-CNE-F: COMPLETE
 P0 Source/Build Implementation: COMPLETE
+P0 Runtime Result Contract Fix: COMPLETE
 P0 Synthetic Runtime Execution: BLOCKED_AFTER_SINGLE_EXECUTION
 Stage 2-CNE-G Runtime Authorization: GRANTED_ONCE_AND_CONSUMED
 P0 Observer Executions: 1
+Additional Observer Executions: 0
+Execute Retry: NOT PERFORMED
 P0 Runtime Evidence: RECORDED
 Evidence Bundle Validation: PASS
 Fixture Cleanup: COMPLETE
@@ -33,6 +37,7 @@ Unexpected Leftovers: NONE
 Retained Evidence Runs: 1
 Host State: KNOWN_RETAINED_EVIDENCE
 Stage 2-CNE-D Decision: GO_P0_SOURCE_BUILD_IMPLEMENTATION
+BCrypt SHA-256 Evidence: HASH_RECORDED_PROVIDER_UNVERIFIED
 Prototype Implementation Authorization: GRANTED_P0_SOURCE_BUILD_ONLY
 Controller Source Authorization: GRANTED
 Controller SelfTest/Preflight Authorization: GRANTED
@@ -45,7 +50,7 @@ Overall Decision: NO_GO_EVIDENCE_INSUFFICIENT
 Static Containment: ACTIVE
 Implementation Authorization: NOT GRANTED
 Production Integration Authorization: NOT GRANTED
-Next Gate: EXPLICIT_RECOVERY_OR_FIX_AUTHORIZATION_REQUIRED
+Next Gate: EXPLICIT_P0_RUNTIME_RETEST_AUTHORIZATION_REQUIRED
 WIN-ROOT-01: SUPPORTED / HOST_STATE_UNKNOWN
 WIN-OPEN-01: SUPPORTED / HOST_STATE_UNKNOWN
 WIN-ID-01: SUPPORTED / HOST_STATE_UNKNOWN
@@ -58,6 +63,14 @@ Observer Exit Code: null (controller report)
 Run Summary Support State: SUPPORTED
 Run Summary Reason Code: HOST_STATE_UNKNOWN
 ```
+
+Root Cause: The controller trusted the `Start-Process -PassThru -NoNewWindow`
+process object's `ExitCode` without first forcing native handle capture. On the
+Stage G host, that property remained `null` after Evidence generation completed.
+Fix: Capture the process handle before waiting, preserve exit-code capture errors
+and primary failures, and derive success and host state from all measured results.
+Validation: SelfTest, mocked result-contract checks, read-only leftover inspection,
+and containment tests pass without another observer execution.
 
 Last confirmed Stage reference:
 
@@ -88,6 +101,7 @@ The runtime remains under Static Containment.
 Currently authorized:
 
 - P0 Synthetic Lab controller source implementation
+- P0 runtime result contract fix and controller SelfTest
 - Controller `SelfTest`, `Preflight`, and `InspectLeftovers` read-only execution
 - Evidence planning
 - Audit and review of the evidence-closure plan
@@ -150,6 +164,10 @@ Not authorized:
 - Stage 2-CNE-G performed one authorized fixed P0 synthetic runtime execution.
   The controller returned exit code 1 after producing a complete retained
   Evidence bundle; no retry or source/controller/schema change was made.
+- Stage 2-CNE-H fixes the controller-only runtime result contract without a
+  second Execute or observer launch. It preserves process exit results and
+  failure reasons, requires every success condition, and reports the inspected
+  post-cleanup host state.
 
 ### Current blocker
 
@@ -190,30 +208,34 @@ Native route selected: NO
 
 ## 5. Next Gate
 
-There is no automatic runtime or lab-execution step after Stage 2-CNE-G.
+There is no automatic runtime or lab-execution step after Stage 2-CNE-H.
 
-The next Gate requires explicit recovery or fix authorization:
+The next Gate requires explicit P0 runtime retest authorization:
 
 ```text
-EXPLICIT_RECOVERY_OR_FIX_AUTHORIZATION_REQUIRED
+EXPLICIT_P0_RUNTIME_RETEST_AUTHORIZATION_REQUIRED
 ```
 
 The Stage G Execute authorization was consumed by the single invocation. No
-second Execute, observer launch, cleanup, source/controller/schema fix, route
-selection, Electron integration, production use, or Palworld/Steam access is
-authorized by this record.
+second Execute, observer launch, runtime retest, route selection, Electron
+integration, production use, or Palworld/Steam access is authorized by this
+record.
 
 ## 6. Stop Condition
 
 Remain at:
 
 ```text
+Stage 2-CNE-H: COMPLETE
 Stage 2-CNE-G: BLOCKED_AFTER_SINGLE_EXECUTION
 Stage 2-CNE-G Runtime Authorization: GRANTED_ONCE_AND_CONSUMED
 P0 Observer Executions: 1
+Additional Observer Executions: 0
+Execute Retry: NOT PERFORMED
 P0 Runtime Evidence: RECORDED
 Host State: KNOWN_RETAINED_EVIDENCE
 Retained Evidence Runs: 1
+BCrypt SHA-256 Evidence: HASH_RECORDED_PROVIDER_UNVERIFIED
 Native Route Decision: NONE
 Implementation Authorization: NOT GRANTED
 Prototype Implementation Authorization: GRANTED_P0_SOURCE_BUILD_ONLY
@@ -223,10 +245,10 @@ Controller SelfTest/Preflight Authorization: GRANTED
 Synthetic Fixture Creation Authorization: NOT GRANTED
 Lab Execution Authorization: NOT GRANTED
 Static Containment: ACTIVE
-Next Gate: EXPLICIT_RECOVERY_OR_FIX_AUTHORIZATION_REQUIRED
+Next Gate: EXPLICIT_P0_RUNTIME_RETEST_AUTHORIZATION_REQUIRED
 ```
 
-until explicit recovery or fix authorization is granted.
+until explicit P0 runtime retest authorization is granted.
 
 Do not invoke `Execute`, start runtime execution, create fixtures, execute the
 lab, package, sign, observe a real environment, or add write functionality from
