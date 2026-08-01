@@ -12,12 +12,14 @@
 ## 1. Current Decision
 
 ```text
-Stage: Stage 2-CNE-M — P2 CONTROLLER-ONLY EVIDENCE FINALIZATION RECOVERY
+Stage: Stage 2-CNE-N — P2 RETAINED EVIDENCE ACCESS-DENIAL AUDIT
 Stage 2-CNE-J: COMPLETE
 Stage 2-CNE-J-FIX: COMPLETE
 Stage 2-CNE-K: BLOCKED_RUNTIME_ATTESTATION
 Stage 2-CNE-KR: BLOCKED_RUNTIME_ATTESTATION
 Stage 2-CNE-L: COMPLETE_OFFLINE
+Stage 2-CNE-M: BLOCKED_EVIDENCE_FINALIZATION
+Stage 2-CNE-N: BLOCKED_ROOT_CAUSE_UNVERIFIED
 P1 Evidence Finalization Contract: COMPLETE
 P1 SelfTest Gate Regression: FIXED
 P1 Runtime Evidence: UNCHANGED
@@ -25,7 +27,7 @@ P1 Retained Evidence Modified: NONE
 Stage 2-CNE-K Offline Closure: COMPLETE
 Stage 2-CNE-L Offline Closure: COMPLETE
 P2 Parent Handle Lifetime Repair: COMPLETE_OFFLINE
-Stage Status: BLOCKED_EVIDENCE_FINALIZATION
+Stage Status: BLOCKED_ROOT_CAUSE_UNVERIFIED
 P0 Runtime Evidence: SUPPORTED
 WIN-ROOT-01: SUPPORTED / HOST_STATE_UNKNOWN
 WIN-OPEN-01: SUPPORTED / HOST_STATE_UNKNOWN
@@ -57,6 +59,12 @@ P2 Observer Executions in Stage 2-CNE-M: 0
 P2 Finalization Executions in Stage 2-CNE-M: 1
 P2 Further Finalization Authorization: NOT GRANTED
 P2 Retained Evidence Modified by Stage 2-CNE-M: NONE
+P2 Stage 2-CNE-N Execute: NONE
+P2 Stage 2-CNE-N Observer Executions: 0
+P2 Stage 2-CNE-N Retained Finalizations: NONE
+P2 Stage 2-CNE-N Target Modifications: NONE
+P2 Stage 2-CNE-N Root Cause: F_UNVERIFIED
+P2 Stage 2-CNE-N Further Finalization: NOT GRANTED
 P0 Retained Evidence: UNCHANGED
 P0 Retained Evidence Runs: 2
 P0 Metadata Inventory SHA-256 Before/After Corrective Run: d60f763672ed96fb1b5169756ecbb290e2923f5e31d7ca6e3b7b990b2d77a9dd
@@ -65,7 +73,7 @@ P1 Primary Retained Run ID: b865581382564fddbb36b5996e3d9cda
 Static Containment: ACTIVE
 Native Route Decision: NONE
 Production Integration Authorization: NOT GRANTED
-Next Candidate: EXPLICIT_ARCHITECTURE_DECISION_REQUIRED
+Next Candidate: EXPLICIT_DECISION_REQUIRED
 ```
 
 The P1 gate regression was isolated to Windows PowerShell 5.1 native argument
@@ -411,3 +419,41 @@ but the one authorized retained-run finalization was blocked before publish by a
 Windows access-denied error while creating the new `leftovers.json` temporary
 file. The retained legacy temporary artifact was preserved and not manually
 deleted. Per the Stage authorization, no finalization retry was performed.
+
+## 10. Stage 2-CNE-N — P2 Retained Evidence Access-Denial Audit (result)
+
+```text
+Stage: Stage 2-CNE-N — P2 RETAINED EVIDENCE ACCESS-DENIAL AUDIT
+Status: BLOCKED_ROOT_CAUSE_UNVERIFIED
+Root Cause: F — UNVERIFIED
+Target Run: 4b832f1f25dc423496a656f0115758be
+Target Evidence: C:\PalGuard-Lab\stage2-cne-p2\runs\4b832f1f25dc423496a656f0115758be\evidence
+```
+
+Read-only audit evidence excludes A (path), B (new-file ACL/owner/attributes),
+D (temp collision), and a deterministic C (controller/directory handle conflict
+was not reproduced in repository-external mocks). E (external policy/process)
+remains possible but unconfirmed: Controlled Folder Access was enabled, with no
+matching Defender event retained for the failure window. The historical exact
+exception/native code, controller/observer handle trace, and actual temporary
+nonce are absent. The required classification is therefore F — UNVERIFIED.
+
+The target inventory is unchanged: 12 entries before and after, identical
+pre/post inventory JSON hash `f96e7aa1290fff5e34e48f5878d03071c491dd94cdf755ba439fb79a9033e321`,
+reparse count 0, and target modifications NONE. ACL/owner/attribute changes,
+legacy temp deletion, P2 Execute, observer executions, and retained finalization
+in Stage 2-CNE-N were all NONE. Static containment is ACTIVE; native and
+production routes remain NONE / NOT GRANTED.
+
+The completed Windows PowerShell 5.1 SelfTest artifact reports P0/P1/P2
+SelfTest and P1/P2 FinalizeEvidence SelfTest PASS with observerExecuted=false.
+A later retry timed out after 34 seconds; its agent-started process was stopped,
+and a subsequent exact read-only inventory remained unchanged. Direct
+containment imports passed 12/12, PowerShell parsing passed for P0/P1/P2, and
+no source fix is authorized under F.
+
+Detailed evidence: `docs/audits/STAGE_2_CNE_N_P2_RETAINED_EVIDENCE_ACCESS_DENIAL_AUDIT.md`.
+Further P2 Execute and FinalizeEvidence remain NOT GRANTED. The next gate is a
+separately authorized diagnostic capture retaining the missing error, nonce,
+handle, and external-policy evidence; no retained-run retry or cleanup is
+permitted.
