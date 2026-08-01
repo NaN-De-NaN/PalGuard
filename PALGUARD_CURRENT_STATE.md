@@ -163,14 +163,14 @@ Unknown entries deleted: NONE
 
 ## 6. Next Gate and Stop Condition
 
-Stop at Stage 2-CNE-K:
+Stop at Stage 2-CNE-K / Stage 2-CNE-KR:
 
 ```text
 Stage 2-CNE-K: BLOCKED_RUNTIME_ATTESTATION
 P2 Final Execute Authorization: GRANTED_AND_CONSUMED
 Further P2 Runtime Authorization: NOT GRANTED
-P2 Observer Executions in this closure: 0
-P2 Retained Evidence Runs: 2
+P2 Observer Executions in this closure: 1
+P2 Retained Evidence Runs: 3
 P2 Host State: KNOWN_RETAINED_EVIDENCE
 Unexpected Leftovers: NONE
 Static Containment: ACTIVE
@@ -178,96 +178,70 @@ Native Route Decision: NONE
 Production Integration Authorization: NOT GRANTED
 ```
 
-The final authorized P2 Execute was consumed once. Do not retry P2, run P0/P1
-Execute, finalize the failed P2 Evidence, select a Native Route, begin P3,
-integrate Electron, or access a real Palworld/Steam environment without a
-separately approved Stage.
-## 7. Stage 2-CNE-K — P2 Handle-Bound Enumeration End-to-End (current task)
+The one authorized P2 Execute was consumed exactly once. Do not retry P2,
+run P0/P1 Execute, finalize the failed P2 Evidence, select a Native Route,
+begin P3, integrate Electron, or access a real Palworld/Steam environment
+without a separately approved Stage.
+
+## 7. Stage 2-CNE-KR — P2 Reopen Evidence Fidelity Recovery (result)
 
 ```text
-Stage: Stage 2-CNE-K — P2 HANDLE-BOUND ENUMERATION END-TO-END
+Stage: Stage 2-CNE-KR — P2 REOPEN EVIDENCE FIDELITY RECOVERY
 Status: BLOCKED_RUNTIME_ATTESTATION
 Offline Analysis: COMPLETE
-Implementation: COMPLETE
-P1 SelfTest Gate Regression: FIXED
-P1 Runtime Evidence: UNCHANGED
-P1 Retained Evidence Modified: NONE
-Transcript Regression: PASS
-P2 Controller Pre-Launch Fix: COMPLETE
-P2 Enumeration End-Semantics Fix: COMPLETE
-P2 Candidate-Reopen Offline Analysis: COMPLETE
-P2 Candidate-Reopen Contract Fix: COMPLETE
-P2 Candidate-Reopen Contract SelfTest: PASS
-P2 Candidate-Reopen Schema: explicit success/failure oneOf; raw error required on failure
-P2 Raw Candidate Records: 150
-P2 Protocol Entries: 150
-P2 Restart Duplicates: 2
-P2 Continuation Duplicates: 0
-P2 Unique Candidate Entries: 148
-P2 Manifest Expected Candidates: 184
-P2 Reopen-Eligible Candidates: 148
-P2 Reopen Attempts: 5
-P2 Reopen Successes: 0
-P2 Reopen Root Cause: FILE_ONLY_OPEN_FOR_DIRECTORY
-P2 Explicit-End Remaining Case: LAB-ENUM-02 / ENUMERATION_TERMINAL_DEFECT
-P2 Explicit-End Classification: call 0; information class 19; buffer 64; records 0; rawWin32Error 24; terminal not promoted
-P2 Retained Evidence Inventory: PRE_POST_IDENTICAL; 9/9 artifacts; no retained Evidence writes
-P2 Offline Observer Executions: 0
+Implementation: COMPLETE (offline contract/schema/SelfTest changes)
+Runtime Attestation: BLOCKED
+P2 Evidence Fidelity Fix Commit: b63a0db
+Focused Review Before Execute: PASS
+P0 SelfTest: PASS; read-only
+P1 SelfTest: PASS; read-only
+P1 FinalizeEvidence SelfTest: PASS; read-only
+P2 Candidate-Reopen Contract SelfTest: PASS; read-only
 P2 Offline Release|x64 Build: PASS; 0 warnings; 0 errors
-P2 Offline Observer SHA-256: 712799a9ea40ac88563bde2c1589bef772af29f3808a89eb9c773b8d8f84cac4
+P2 Offline Observer SHA-256: a2019bb7ceff5ec7c269192e377ec0f58fee8ae9fecd0efb291387982b86c37a
 P2 Offline Preflight: PASS
 P2 Offline InspectLeftovers: PASS; UNKNOWN_ENTRIES=0
 P2 Offline Containment: PASS; direct-import 9/9; npm runner blocked by spawn EPERM
-
-P2 Controller Execute Attempts (historical): 3
-P2 Controller Execute Attempts (final): 1
-P2 Controller Execute Attempts (total): 4
-P2 Observer Executions (historical): 1
-P2 Observer Executions (final): 1
-P2 Observer Executions (total): 2
 P2 Runtime Authorization: GRANTED_AND_CONSUMED
+P2 Execute Count in this closure: 1
+P2 Execute Retry: NONE
 Further Runtime Authorization: NOT GRANTED
 
 WIN-ENUM-01: FAILED / RUNTIME_ATTESTATION_INCOMPLETE
-P2 Final Run ID: 10bb6243222a4851839c0ab87350e403
-P2 Runtime Observer SHA-256: 90ae867e0edf7fbbdde9e4be247d3d06192b476e3e12cb015ae14e263533d3d1
-P2 Final Build Observer SHA-256: 90ae867e0edf7fbbdde9e4be247d3d06192b476e3e12cb015ae14e263533d3d1
-P2 Run Summary SHA-256: 866d16ec2121c63fc04915600f93dd3185e7a375f6f3d069144c223c5b34c9e3
+P2 Final Run ID: 6d77c0f129464719b3526cb5de1bfecf
+P2 Runtime Run Summary SHA-256: 8bdee264bb861efcccb6e7498e5036c015fc71b946ef5331897a81b4f080d2293
 Controller Exit: 1
 Observer Process Created: true
 Observer Process Started: true
+Observer Launch Hook Reached: true
 Observer Exit: 8
 Timed Out: false
 Output Limit Exceeded: false
-
-Cases: 7
-Support States: LAB-NORMAL-03 FAILED; LAB-NORMAL-04 SUPPORTED; LAB-ENUM-01 FAILED; LAB-ENUM-02 UNVERIFIED; LAB-ENUM-03 FAILED; LAB-ENUM-04 FAILED; LAB-ENUM-REOPEN-01 FAILED
-Enumeration Calls: 19
-Terminal Raw Results: rawWin32Error 18 for 6 cases; rawWin32Error 24 for LAB-ENUM-02
-Explicit Enumeration End: 6/7
-Observed Candidate Names: 148
-Candidate Reopens: 5 attempted / 0 succeeded
-Missing / Unexpected / Duplicate: not aggregated because observer failed
-Identity Mismatch: 0 observed
-Unexpected Reparse: 0 observed
-Path Fallback: 0 observed
-
-Evidence Artifacts: 9/9 present
-JSON / JSONL Parse: PASS
-Draft 2020-12 Schema: BLOCKED — handle-identity.jsonl candidate-reopen rejected record failed schema validation
-Artifact Hash / Byte Count / Recorded Handle Close: PASS
+Fixture Creation: COMPLETE
+Manifest Written: COMPLETE
+Schema Validation Before Launch: COMPLETE
+Controller Cleanup: COMPLETE
+Post-Execute InspectLeftovers: PASS; UNKNOWN_ENTRIES=0
+Controller Host State: KNOWN_RETAINED_EVIDENCE
+Run Summary Host State: OBSERVER_HANDLES_CLOSED
+Runtime Evidence Artifacts: 9/9 present
 Controller Evidence Validation: NOT COMPLETED
 Execution Success: false
-All Cases Supported: false
 Support State: FAILED
 
-Fixture Cleanup: COMPLETE (controller cleanup)
-Control Cleanup: COMPLETE
-Unexpected Leftovers: NONE
-P2 Host State: KNOWN_RETAINED_EVIDENCE
-P2 Retained Evidence Runs: 2
-Historical P2 Evidence: RETAINED_UNCHANGED
+Candidate-Reopen Evidence Records: 6
+Candidate Parent Handle Valid: 0/6
+Actual Open Attempts: 0
+Actual Reopen Successes: 0
+Failure Stage: INITIAL_OPEN for 6/6 records
+Recorded rawWin32Error: 0 with openAttempts=[]; no actual OS open error was captured
+Handle-Close Evidence: not reached for candidate reopen
+P2 Runtime Schema: BLOCKED — candidate-reopen record rejected by evidence-artifacts-p2.schema.json
 
+P2 Historical Evidence: RETAINED_UNCHANGED
+Historical Baseline Files: 20
+Historical Files Changed: 0
+Current Retained P2 Runs: 10bb6243222a4851839c0ab87350e403; e59b9541c4594c66a50a1b554bfc923d; 6d77c0f129464719b3526cb5de1bfecf
 P0 Retained Evidence: UNCHANGED
 P1 Retained Evidence: UNCHANGED
 Static Containment: ACTIVE
@@ -276,22 +250,19 @@ Production Integration Authorization: NOT GRANTED
 Next Candidate: P2_RUNTIME_FAILURE_DIAGNOSIS_REQUIRES_SEPARATE_AUTHORIZATION
 ```
 
-The final P2 run created and started the observer, reached the launch hook, and
-recorded all seven cases. Six cases reached explicit terminal observation with
-raw Win32 result 18; `LAB-ENUM-02` returned raw Win32 result 24 and remained
-`UNVERIFIED` without an explicit end. Five candidate reopen attempts were
-recorded and all five failed closed as `LAB_ENTRY_DISAPPEARED`; no identity
-mismatch, unexpected reparse, or path fallback was observed.
+The offline fidelity contract fix, strict schema variants, SelfTest gates, Release|x64
+build, preflight, and focused review all passed. The single authorized runtime
+Execute started the observer and reached its launch hook, but the observer exited
+8 before controller Evidence validation and finalization. The retained runtime
+bundle is diagnostic evidence only.
 
-The controller retained 9/9 artifacts and confirmed cleanup/leftovers, but the
-observer exit code 8 prevented controller Evidence validation and finalization.
-Manual read-only checks confirmed artifact hashes, byte counts, and recorded
-handle-close metadata. The retained `handle-identity.jsonl` contains a
-`candidate-reopen` rejected record that fails the P2 schema, so this run is
-runtime diagnostic evidence only and cannot be attested as successful.
+The six retained `candidate-reopen` records show `parentHandleValid=false`,
+`openAttempts=[]`, `failureStage=INITIAL_OPEN`, and `rawWin32Error=0`. Static
+inspection shows the enumeration path closes `current.directory.handle` before
+calling `OpenP2CandidateRelative`; the same ordering is present in base commit
+`d1eaeb5`. This is the remaining runtime blocker, not a successful reopen result.
 
-Historical P2 run `e59b9541c4594c66a50a1b554bfc923d` remains unchanged. No
-additional Execute, retry, observer launch, manual Evidence repair, or
-FinalizeEvidence operation was performed.
-
-Stage 2-CNE-K offline candidate-reopen contract closure completed read-only. The retained run was analyzed without modifying any Evidence artifact; the five rejected candidate records remain historical runtime evidence and are intentionally not finalized. No Observer execution, P2 Execute, native route, production integration, or real-environment write occurred in this closure.
+The runtime bundle was not manually repaired or finalized. No post-runtime source
+fix, observer launch, or retry was performed. Historical P2 Evidence remained
+byte-for-byte unchanged, cleanup and leftover inspection completed, and no real
+Palworld, Steam, save-data, game-file, or user-data write occurred.
