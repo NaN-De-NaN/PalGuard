@@ -16,9 +16,9 @@ Stage: Stage 2-CNE-K — P2 HANDLE-BOUND ENUMERATION END-TO-END
 Stage 2-CNE-J: COMPLETE
 Stage 2-CNE-J-FIX: COMPLETE
 P1 Evidence Finalization Contract: COMPLETE
-Final Runtime Evidence: unchanged
-Additional Observer Executions: 0
-Existing Retained Evidence Modified During FIX: NONE
+P1 SelfTest Gate Regression: FIXED
+P1 Runtime Evidence: UNCHANGED
+P1 Retained Evidence Modified: NONE
 Stage 2-CNE-K Offline Closure: COMPLETE
 Stage Status: BLOCKED_RUNTIME_ATTESTATION
 P0 Runtime Evidence: SUPPORTED
@@ -31,13 +31,6 @@ P1 Observer Executions: 2
 P1 Primary Executions: 1
 P1 Corrective Executions: 1
 P1 Runtime Authorization: GRANTED_AND_CONSUMED
-Corrective Execute Controller Exit Code: 1 (schema registry defect after observer/cleanup)
-Corrective Finalization Exit Code: 0 (observer not re-executed)
-Observer Exit Code: 0
-Timed Out: false
-Output Limit Exceeded: false
-Execution Success: true
-All Cases Supported: true
 WIN-REPARSE-01: SUPPORTED
 WIN-VOLUME-01: SUPPORTED_LOCAL_BASELINE
 LAB-P1-CONTROL-01: SUPPORTED
@@ -47,9 +40,6 @@ LAB-REPARSE-03: SUPPORTED
 LAB-REPARSE-06: SUPPORTED
 LAB-REPARSE-07: SUPPORTED
 LAB-P1-VOLUME-01: SUPPORTED_LOCAL_BASELINE
-Fixture Cleanup: COMPLETE
-Control Cleanup: COMPLETE
-Unexpected Leftovers: NONE
 P1 Retained Evidence Runs: 2
 P1 Host State: KNOWN_RETAINED_EVIDENCE
 P0 Retained Evidence: UNCHANGED
@@ -57,36 +47,23 @@ P0 Retained Evidence Runs: 2
 P0 Metadata Inventory SHA-256 Before/After Corrective Run: d60f763672ed96fb1b5169756ecbb290e2923f5e31d7ca6e3b7b990b2d77a9dd
 P1 Final Run ID: 0f7d752697524177841cfbb8b009ae95
 P1 Primary Retained Run ID: b865581382564fddbb36b5996e3d9cda
-Corrective Runtime Observer SHA-256: 20130d7d8ebe05bdd5e14feb8c574f86e13ce90eca360cab58ba0246990296e7
-Final Build Observer SHA-256: cbba500905484cf0aed6abf7a8c5c4e2e3f459f26c2884b4bb19ac0b975faea1
-Run Summary SHA-256: acdcb6a9f6181cc30ae53e212824e4e9fcf89da5391efa8b7a37d70af675d99c
-Evidence Artifacts: 9/9
-Evidence Schema Validation: PASS
-Artifact Hash / Handle Close Validation: PASS
-BCrypt SHA-256 Evidence: HASH_RECORDED_PROVIDER_UNVERIFIED
-Native Route Decision: NONE
 Static Containment: ACTIVE
+Native Route Decision: NONE
 Production Integration Authorization: NOT GRANTED
 Next Candidate: P2_RUNTIME_FAILURE_DIAGNOSIS_REQUIRES_SEPARATE_AUTHORIZATION
 ```
 
-Strict review invalidated the primary success attestation because the initial
-controller/observer implementation did not fully close ordinary-object cleanup
-identity checks, reparse payload print-name bounds, Draft 2020-12 validation,
-controller-owned final Evidence, or experimental `OBJ_DONT_REPARSE` Evidence.
-Those deterministic defects were corrected and the one authorized corrective
-observer execution was consumed.
+The P1 gate regression was isolated to Windows PowerShell 5.1 native argument
+marshalling: JSON passed as a Python argv value lost its double quotes and caused
+`JSONDecodeError` during in-memory finalization-plan validation. The controller now
+writes the object to a repository-external temporary JSON file and reuses the
+existing strict Draft 2020-12 path; the temporary file is removed in `finally`.
+P1 retained Evidence and P0/P1 inventories remain unchanged.
 
-The corrective observer exited 0 and every reparse case classified the reparse
-node without matching the target identity, opening the requested descendant, or
-reading target content. The controller then stopped after safe cleanup because
-the validator registry lacked the Evidence schema's relative manifest `$ref`.
-The retained 9/9 artifacts validated after the registry correction, and the same
-corrective run was completed by controller-only atomic finalization and rehash;
-no third observer execution occurred. The fixed-root volume result remains
-`SUPPORTED_LOCAL_BASELINE`, and the DWORD volume serial was not compared with
-the `FILE_ID_INFO` 64-bit serial.
-
+The one authorized final P2 Execute created and started the observer, but the
+observer exited 8 and the controller returned a failed attestation. The run is
+retained diagnostically, with cleanup and leftover inspection complete; no retry
+or Evidence finalization was performed.
 ## 2. Current Product Boundary
 
 Currently authorized and completed:
@@ -186,30 +163,25 @@ Unknown entries deleted: NONE
 
 ## 6. Next Gate and Stop Condition
 
-Stop at Stage 2-CNE-J-FIX:
+Stop at Stage 2-CNE-K:
 
 ```text
-Stage 2-CNE-J-FIX: COMPLETE
-P1 Evidence Finalization Contract: COMPLETE
-P1 Observer Executions: 2
-Additional Observer Executions: 0
-Corrective Executions: 1
-Execution Success: true
-All Cases Supported: true
-Fixture Cleanup: COMPLETE
+Stage 2-CNE-K: BLOCKED_RUNTIME_ATTESTATION
+P2 Final Execute Authorization: GRANTED_AND_CONSUMED
+Further P2 Runtime Authorization: NOT GRANTED
+P2 Observer Executions in this closure: 1
+P2 Retained Evidence Runs: 2
+P2 Host State: KNOWN_RETAINED_EVIDENCE
 Unexpected Leftovers: NONE
-P1 Host State: KNOWN_RETAINED_EVIDENCE
-P0 Retained Evidence: UNCHANGED
-Native Route Decision: NONE
 Static Containment: ACTIVE
+Native Route Decision: NONE
 Production Integration Authorization: NOT GRANTED
-Next Candidate: P2_HANDLE_BOUND_ENUMERATION_END_TO_END
 ```
 
-The next candidate is recorded only for planning. Do not execute P1 again, begin
-P2, select a route, integrate Electron, package, sign, release, or access a real
-Palworld/Steam environment without a separately approved Stage.
-
+The final authorized P2 Execute was consumed once. Do not retry P2, run P0/P1
+Execute, finalize the failed P2 Evidence, select a Native Route, begin P3,
+integrate Electron, or access a real Palworld/Steam environment without a
+separately approved Stage.
 ## 7. Stage 2-CNE-K — P2 Handle-Bound Enumeration End-to-End (current task)
 
 ```text
@@ -217,46 +189,61 @@ Stage: Stage 2-CNE-K — P2 HANDLE-BOUND ENUMERATION END-TO-END
 Status: BLOCKED_RUNTIME_ATTESTATION
 Offline Analysis: COMPLETE
 Implementation: COMPLETE
+P1 SelfTest Gate Regression: FIXED
+P1 Runtime Evidence: UNCHANGED
+P1 Retained Evidence Modified: NONE
 Transcript Regression: PASS
 P2 Controller Pre-Launch Fix: COMPLETE
 P2 Enumeration End-Semantics Fix: COMPLETE
 
 P2 Controller Execute Attempts (historical): 3
-P2 Observer Executions in this closure: 0
-Retained Historical P2 Observer Executions: 1
+P2 Controller Execute Attempts (final): 1
+P2 Controller Execute Attempts (total): 4
+P2 Observer Executions (historical): 1
+P2 Observer Executions (final): 1
+P2 Observer Executions (total): 2
 P2 Runtime Authorization: GRANTED_AND_CONSUMED
 Further Runtime Authorization: NOT GRANTED
 
 WIN-ENUM-01: FAILED / RUNTIME_ATTESTATION_INCOMPLETE
-P2 Run ID: e59b9541c4594c66a50a1b554bfc923d
-P2 Runtime Observer SHA-256: 176cfdda1312ab4c071e50e81b5a8928e0b77f91c067219b05c7484852df4bfa
+P2 Final Run ID: 10bb6243222a4851839c0ab87350e403
+P2 Runtime Observer SHA-256: 90ae867e0edf7fbbdde9e4be247d3d06192b476e3e12cb015ae14e263533d3d1
 P2 Final Build Observer SHA-256: 90ae867e0edf7fbbdde9e4be247d3d06192b476e3e12cb015ae14e263533d3d1
-P2 Run Summary SHA-256: ff2428326b56eab937499b85bcab067fb8d7bbf9658b8955c34f2e86dec6734a
-Pre-analysis Evidence Inventory SHA-256: 5e81efa25cc192480394fd6082f219d0e5c5ae55a9811cfc36fd703e1da880ad
-Post-analysis Evidence Inventory SHA-256: 5e81efa25cc192480394fd6082f219d0e5c5ae55a9811cfc36fd703e1da880ad
-Evidence Modified: NONE
-
+P2 Run Summary SHA-256: 866d16ec2121c63fc04915600f93dd3185e7a375f6f3d069144c223c5b34c9e3
 Controller Exit: 1
-Observer Exit: 8 (retained historical run)
+Observer Process Created: true
+Observer Process Started: true
+Observer Exit: 8
 Timed Out: false
 Output Limit Exceeded: false
-Evidence Artifacts: 9/9 retained transitional Evidence
-JSON / JSONL Parse: PASS
-Draft 2020-12 Schema: PASS
-Artifact Hash / Byte Count: PASS
-Recorded Handle Close: PASS
-Explicit Enumeration End: FAIL (4/7 cases in retained run)
-Candidate Reopens: 4 attempted / 4 succeeded
-Candidate Identity Mismatch: 0
-Offline Corrected Runtime Result: NOT ATTESTED
 
-Offline Transcript Root Cause: OBSERVER_STATE_MACHINE_DEFECT
-Fixture Creation in this closure: NONE
-Fixture Cleanup: COMPLETE (historical run)
-Control Cleanup: COMPLETE (historical run)
+Cases: 7
+Support States: LAB-NORMAL-03 FAILED; LAB-NORMAL-04 SUPPORTED; LAB-ENUM-01 FAILED; LAB-ENUM-02 UNVERIFIED; LAB-ENUM-03 FAILED; LAB-ENUM-04 FAILED; LAB-ENUM-REOPEN-01 FAILED
+Enumeration Calls: 19
+Terminal Raw Results: rawWin32Error 18 for 6 cases; rawWin32Error 24 for LAB-ENUM-02
+Explicit Enumeration End: 6/7
+Observed Candidate Names: 148
+Candidate Reopens: 5 attempted / 0 succeeded
+Missing / Unexpected / Duplicate: not aggregated because observer failed
+Identity Mismatch: 0 observed
+Unexpected Reparse: 0 observed
+Path Fallback: 0 observed
+
+Evidence Artifacts: 9/9 present
+JSON / JSONL Parse: PASS
+Draft 2020-12 Schema: BLOCKED — handle-identity.jsonl candidate-reopen rejected record failed schema validation
+Artifact Hash / Byte Count / Recorded Handle Close: PASS
+Controller Evidence Validation: NOT COMPLETED
+Execution Success: false
+All Cases Supported: false
+Support State: FAILED
+
+Fixture Cleanup: COMPLETE (controller cleanup)
+Control Cleanup: COMPLETE
 Unexpected Leftovers: NONE
 P2 Host State: KNOWN_RETAINED_EVIDENCE
-P2 Retained Evidence Runs: 1
+P2 Retained Evidence Runs: 2
+Historical P2 Evidence: RETAINED_UNCHANGED
 
 P0 Retained Evidence: UNCHANGED
 P1 Retained Evidence: UNCHANGED
@@ -266,44 +253,20 @@ Production Integration Authorization: NOT GRANTED
 Next Candidate: P2_RUNTIME_FAILURE_DIAGNOSIS_REQUIRES_SEPARATE_AUTHORIZATION
 ```
 
-The two historical controller attempts failed before observer launch. Attempt 1
-(`5e751d2f32094bb68aa54f617d05dc1c`) stopped during run-path validation because
-one malformed expression combined two `Test-Path` calls and passed the control path
-as an invalid positional argument. Attempt 2
-(`a9c8eea5acc84ee9928bdb19952d8a34`) created only the empty run layout and then
-stopped during ownership identity capture because `[PalGuard.P1.Native]` had not
-been initialized. Both had `observerProcessCreated=false`,
-`observerProcessStarted=false`, no fixture, no manifest, no schema validation, and
-complete cleanup with no P2 retained Evidence.
+The final P2 run created and started the observer, reached the launch hook, and
+recorded all seven cases. Six cases reached explicit terminal observation with
+raw Win32 result 18; `LAB-ENUM-02` returned raw Win32 result 24 and remained
+`UNVERIFIED` without an explicit end. Five candidate reopen attempts were
+recorded and all five failed closed as `LAB_ENTRY_DISAPPEARED`; no identity
+mismatch, unexpected reparse, or path fallback was observed.
 
-The focused controller fix separates run-path checks, initializes the P1 no-follow
-native prerequisite during preflight, validates fixture/manifest/ownership/launch
-state before process creation, separates controller-attempt and observer-execution
-counters, preserves primary errors separately from cleanup errors, and performs
-allowlist-only cleanup with no-follow identity checks immediately before deletion.
-Offline regressions cover both historical failures, the mock launch hook without an
-observer execution, manifest and relative `$ref` schema validation, ownership and
-identity, pre-launch cleanup, unknown-entry fail-closed behavior, and P0/P1/P1
-finalization regressions.
+The controller retained 9/9 artifacts and confirmed cleanup/leftovers, but the
+observer exit code 8 prevented controller Evidence validation and finalization.
+Manual read-only checks confirmed artifact hashes, byte counts, and recorded
+handle-close metadata. The retained `handle-identity.jsonl` contains a
+`candidate-reopen` rejected record that fails the P2 schema, so this run is
+runtime diagnostic evidence only and cannot be attested as successful.
 
-The single final authorized attempt created and started the observer, but the observer
-returned exit code 8. Its retained Evidence records `supportState=FAILED`, two
-`ARTIFACT_INCOMPLETE` case results, one `UNEXPECTED_WIN32_ERROR` case result, and
-only four of seven cases reaching explicit enumeration end. The observer closed all
-recorded handles; the controller then removed the fixed synthetic fixture and control
-objects and confirmed no unexpected leftovers. The retained transitional Evidence is
-diagnostic evidence, not a successful runtime attestation, and it was not
-controller-finalized as successful Evidence.
-
-Offline closure classified the defect as an observer state-machine defect. The source
-now requires context-qualified terminal recognition, continues protocol-only empty
-batches on the same handle, performs one restart probe before ordinary continuation,
-keeps unknown errors fail-closed without converting them to terminal, rejects stale
-success/error state, validates candidate sets and reopen identity, and separates
-execution success from aggregate support. The exact retained raw values and missing
-parser dimensions are preserved as transcript regression inputs; no corrected P2
-observer execution, fixture creation, or Evidence finalization was performed.
-
-No additional Execute is authorized. Do not retry P2, run P0/P1 Execute, finalize P1,
-select a Native Route, begin P3, integrate Electron, or access a real Palworld/Steam,
-MOD, save, or user-data environment without separate authorization.
+Historical P2 run `e59b9541c4594c66a50a1b554bfc923d` remains unchanged. No
+additional Execute, retry, observer launch, manual Evidence repair, or
+FinalizeEvidence operation was performed.
