@@ -12,12 +12,12 @@
 ## 1. Current Decision
 
 ```text
-Stage: Stage 2-CNE-L — P2 PARENT HANDLE LIFETIME REPAIR
+Stage: Stage 2-CNE-M — P2 CONTROLLER-ONLY EVIDENCE FINALIZATION RECOVERY
 Stage 2-CNE-J: COMPLETE
 Stage 2-CNE-J-FIX: COMPLETE
 Stage 2-CNE-K: BLOCKED_RUNTIME_ATTESTATION
 Stage 2-CNE-KR: BLOCKED_RUNTIME_ATTESTATION
-Stage 2-CNE-L: BLOCKED_RUNTIME_ATTESTATION
+Stage 2-CNE-L: COMPLETE_OFFLINE
 P1 Evidence Finalization Contract: COMPLETE
 P1 SelfTest Gate Regression: FIXED
 P1 Runtime Evidence: UNCHANGED
@@ -25,12 +25,12 @@ P1 Retained Evidence Modified: NONE
 Stage 2-CNE-K Offline Closure: COMPLETE
 Stage 2-CNE-L Offline Closure: COMPLETE
 P2 Parent Handle Lifetime Repair: COMPLETE_OFFLINE
-Stage Status: BLOCKED_RUNTIME_ATTESTATION
+Stage Status: BLOCKED_EVIDENCE_FINALIZATION
 P0 Runtime Evidence: SUPPORTED
 WIN-ROOT-01: SUPPORTED / HOST_STATE_UNKNOWN
 WIN-OPEN-01: SUPPORTED / HOST_STATE_UNKNOWN
 WIN-ID-01: SUPPORTED / HOST_STATE_UNKNOWN
-WIN-ENUM-01: BLOCKED_RUNTIME_ATTESTATION
+WIN-ENUM-01: BLOCKED_EVIDENCE_FINALIZATION
 P1 Source/Build: COMPLETE
 P1 Synthetic Runtime: COMPLETE
 P1 Observer Executions: 2
@@ -52,6 +52,11 @@ P2 Stage 2-CNE-L Execute: GRANTED_AND_CONSUMED_ONCE
 P2 Stage 2-CNE-L Execute Retry: NONE
 P2 Further Runtime Authorization: NOT GRANTED
 P2 Current Diagnostic Run: 4b832f1f25dc423496a656f0115758be
+P2 Controller Finalization: ATTEMPTED_ONCE_FAILED_BEFORE_PUBLISH
+P2 Observer Executions in Stage 2-CNE-M: 0
+P2 Finalization Executions in Stage 2-CNE-M: 1
+P2 Further Finalization Authorization: NOT GRANTED
+P2 Retained Evidence Modified by Stage 2-CNE-M: NONE
 P0 Retained Evidence: UNCHANGED
 P0 Retained Evidence Runs: 2
 P0 Metadata Inventory SHA-256 Before/After Corrective Run: d60f763672ed96fb1b5169756ecbb290e2923f5e31d7ca6e3b7b990b2d77a9dd
@@ -347,3 +352,62 @@ because controller evidence finalization left a temporary artifact, so the
 bundle was not manually repaired or finalized. No retry, post-runtime source
 fix, P0/P1 Execute, historical Evidence edit, unknown-entry deletion, or real
 Palworld/Steam/save-data access occurred.
+## 9. Stage 2-CNE-M — P2 Controller-Only Evidence Finalization Recovery (result)
+
+```text
+Stage: Stage 2-CNE-M — P2 CONTROLLER-ONLY EVIDENCE FINALIZATION RECOVERY
+Status: BLOCKED_EVIDENCE_FINALIZATION
+Offline Analysis: COMPLETE
+Implementation: COMPLETE — controller-only finalization source/mode/schema/self-test
+Runtime Observer Executions in this Stage: 0
+P2 Execute: NONE
+
+P2 Final Run ID: 4b832f1f25dc423496a656f0115758be
+
+Root Cause Reproduced Offline:
+Failing operation: [System.IO.File]::Replace($source,$destination,$null,$true)
+Method overload: System.IO.File.Replace(string,string,string,bool)
+Source: cleanup-result.json.p2-finalize.tmp
+Destination: cleanup-result.json
+Backup path state: null
+Exact invalid value: null backup path
+Source fix: same-directory PalGuard.P1.Native.Replace -> MoveFileExW(REPLACE_EXISTING|WRITE_THROUGH), with no backup argument
+
+Pre-Finalization Gates:
+P0 SelfTest: PASS
+P1 SelfTest: PASS; P1 FinalizeEvidence SelfTest: PASS
+P2 SelfTest: PASS; P2 FinalizeEvidence SelfTest: PASS
+P2 Preflight: PASS; non-elevated
+P2 InspectLeftovers: PASS; UNKNOWN_ENTRIES=0
+PowerShell 5.1/7 parse: PASS
+Draft 2020-12 schema parse: PASS
+direct-import containment: PASS; 9/9 tests
+
+Controller-Only Finalization: ATTEMPTED_ONCE
+Exit: 1
+Failure: access denied creating the new same-directory temporary file for leftovers.json
+Temporary inventory after failure: cleanup-result.json.p2-finalize.tmp
+Publish phase: NOT REACHED; no final artifact was partially updated
+Observer executions: 0
+Finalization retries: NONE
+
+Read-Only Post-Failure Verification:
+Evidence inventory: 84 files before / 84 after
+Historical P0/P1/P2 inventory changes: NONE
+Target retained run changes: NONE
+Existing transitional Evidence: PRESERVED
+Unknown entries deleted: NONE
+
+Static Containment: ACTIVE
+Native Route Decision: NONE
+Production Integration Authorization: NOT GRANTED
+Further P2 Execute: NOT AUTHORIZED
+Further P2 Finalization: NOT AUTHORIZED
+Next Gate: EXPLICIT_DECISION_REQUIRED
+```
+
+The source recovery path and repository-external regression coverage are complete,
+but the one authorized retained-run finalization was blocked before publish by a
+Windows access-denied error while creating the new `leftovers.json` temporary
+file. The retained legacy temporary artifact was preserved and not manually
+deleted. Per the Stage authorization, no finalization retry was performed.
