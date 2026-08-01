@@ -562,7 +562,10 @@
           "then": {
             "properties": {
               "operation": {
-                "const": "observer-handle-cleanup"
+                "enum": [
+                  "observer-handle-cleanup",
+                  "controller-fixture-cleanup"
+                ]
               }
             }
           }
@@ -581,7 +584,10 @@
           "then": {
             "properties": {
               "operation": {
-                "const": "controller-leftovers-pending"
+                "enum": [
+                  "controller-leftovers-pending",
+                  "controller-leftover-inspection"
+                ]
               }
             }
           }
@@ -600,7 +606,10 @@
           "then": {
             "properties": {
               "operation": {
-                "const": "controller-recovery-pending"
+                "enum": [
+                  "controller-recovery-pending",
+                  "controller-recovery-not-required"
+                ]
               }
             }
           }
@@ -1118,6 +1127,17 @@
         },
         "phase": {
           "const": "P2"
+        },
+        "observerExecutionSuccess": {
+          "type": "boolean"
+        },
+        "evidenceFinalizationSuccess": {
+          "type": "boolean"
+        },
+        "observerExitCode": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
         },
         "executionSuccess": {
           "type": "boolean"

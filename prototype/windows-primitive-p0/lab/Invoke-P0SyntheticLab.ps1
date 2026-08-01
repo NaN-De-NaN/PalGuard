@@ -1866,8 +1866,8 @@ if ($Phase -ceq 'P2') {
     Assert-P2Mode -RequestedMode $Mode
 }
 if ($Mode -ceq 'FinalizeEvidence') {
-    if ($Phase -cne 'P1' -or [string]::IsNullOrWhiteSpace($RunId) -or -not (Test-P0RunId -RunId $RunId)) {
-        [Console]::Error.WriteLine('FinalizeEvidence requires Phase P1 and an exact 32-character lowercase hexadecimal RunId.')
+    if (@('P1', 'P2') -cnotcontains $Phase -or [string]::IsNullOrWhiteSpace($RunId) -or -not (Test-P0RunId -RunId $RunId)) {
+        [Console]::Error.WriteLine('FinalizeEvidence requires Phase P1 or P2 and an exact 32-character lowercase hexadecimal RunId.')
         exit 1
     }
 } elseif (-not [string]::IsNullOrWhiteSpace($RunId)) {
@@ -1912,6 +1912,7 @@ try {
             'Preflight' { Invoke-P2Preflight; break }
             'Execute' { Invoke-P2Execute; break }
             'InspectLeftovers' { Get-P2LeftoverInventory; break }
+            'FinalizeEvidence' { Invoke-P2FinalizeEvidence -RunId $RunId; break }
         }
     }
     $result | ConvertTo-Json -Depth 20

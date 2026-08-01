@@ -100,6 +100,28 @@ p0_observer.exe --phase=P1 --run-id=<generated-lower-hex-id>
 P0 continues to accept its existing `--run-id=<id>` form with no phase.
 The observer does not accept a root, target, artifact, or arbitrary path.
 
+### P2 controller-only Evidence finalization
+
+Stage 2-CNE-M adds a controller-only `FinalizeEvidence` path for the retained
+P2 run `4b832f1f25dc423496a656f0115758be`. It accepts only the exact approval
+token `PALGUARD-P2-FINALIZE-APPROVED`, a fixed-root RunId, and a transitional
+bundle whose observer already exited successfully. It never launches the P2
+observer and never invokes P2 `Execute`.
+
+The finalizer recognizes the retained legacy `cleanup-result.json.p2-finalize.tmp`
+only as a known recovery candidate; any other temporary or unknown entry fails
+closed. New temporary files use a run-scoped name, a four-attempt collision
+bound, flush/readback/schema/hash validation, and same-directory
+`MoveFileExW(REPLACE_EXISTING|WRITE_THROUGH)` replacement with no backup path.
+It publishes only the three controller-owned result records and `run-summary.json`,
+then verifies the final nine-artifact bundle. A partial publish is reported as
+`HOST_STATE_UNKNOWN` and is not retried automatically.
+
+The P2 finalization self-test uses copied Evidence in a repository-external
+temporary directory. It covers destination-absent and destination-existing
+replacement, path rejection, collision bounds, hash/schema mismatch, unknown
+temporary preservation, known temporary recovery, idempotent hashes, and the
+P1 finalization regression. The retained P2 run is not changed by SelfTest.
 ## Evidence contract
 
 Each retained run contains these nine artifacts:

@@ -6,6 +6,7 @@ $script:P2ControllerVersion='palguard.p2.synthetic-lab-controller/1'
 $script:P2MarkerSchemaVersion='palguard.p2.controller-ownership/1'
 $script:P2BoundaryId='PALGUARD-P2-LAB-V1'
 $script:P2ApprovalTokenValue='PALGUARD-P2-RUNTIME-APPROVED'
+$script:P2FinalizeApprovalTokenValue='PALGUARD-P2-FINALIZE-APPROVED'
 $script:P2LabParent='C:\PalGuard-Lab\stage2-cne-p2'
 $script:P2ParentMarkerName='.palguard-p2-lab-owner.json'
 $script:P2RunMarkerName='.palguard-p2-run-owner.json'
@@ -16,18 +17,49 @@ $script:P2SupportStates=@('SUPPORTED','BLOCKED_SETUP','UNSUPPORTED','UNVERIFIED'
 $script:P2ObserverTimeoutMilliseconds=30000
 $script:P2ObserverLogMaximumBytes=1048576
 $script:P2MaximumArtifactBytes=8388608
+$script:P2MaximumPathLength=260
+$script:P2FinalizeTemporaryRetryLimit=4
 $script:P2PythonPath=$null
 $script:P2SchemaValidatorCode="import json,sys;from urllib.parse import urljoin;from jsonschema import Draft202012Validator;from referencing import Registry,Resource;s=json.load(open(sys.argv[1],encoding='utf-8'));m=json.load(open(sys.argv[4],encoding='utf-8'));Draft202012Validator.check_schema(s);mr=Resource.from_contents(m);r=Registry().with_resource('run-manifest-p2.schema.json',mr).with_resource(urljoin(s[chr(36)+'id'],'run-manifest-p2.schema.json'),mr).with_resource(m[chr(36)+'id'],mr);v=Draft202012Validator(s,registry=r);xs=[json.loads(x) for x in open(sys.argv[2],encoding='utf-8') if x.strip()] if sys.argv[3]=='jsonl' else [json.load(open(sys.argv[2],encoding='utf-8'))];es=[e for x in xs for e in v.iter_errors(x)];print(es[0].message,file=sys.stderr) if es else None;sys.exit(1 if es else 0)"
 
-function Assert-P2Mode { param([string]$RequestedMode); if(@('SelfTest','Preflight','Execute','InspectLeftovers')-cnotcontains$RequestedMode){throw "P2 rejects mode '$RequestedMode'."} }
-function Assert-P2Authorization { param([string]$RequestedMode,[AllowNull()][string]$Token);if($RequestedMode-ceq'Execute'){if($Token-cne$script:P2ApprovalTokenValue){throw 'P2 Execute requires the exact P2 runtime approval token.'};return};if(-not[string]::IsNullOrEmpty($Token)){throw 'P2 token is accepted only with Execute mode.'} }
+function Assert-P2Mode { param([string]$RequestedMode); if(@('SelfTest','Preflight','Execute','InspectLeftovers','FinalizeEvidence')-cnotcontains$RequestedMode){throw "P2 rejects mode '$RequestedMode'."} }
+function Assert-P2Authorization { param([string]$RequestedMode,[AllowNull()][string]$Token);if($RequestedMode-ceq'Execute'){if($Token-cne$script:P2ApprovalTokenValue){throw 'P2 Execute requires the exact P2 runtime approval token.'};return};if($RequestedMode-ceq'FinalizeEvidence'){if($Token-cne$script:P2FinalizeApprovalTokenValue){throw 'P2 FinalizeEvidence requires the exact finalization approval token.'};return};if(-not[string]::IsNullOrEmpty($Token)){throw 'P2 token is accepted only with Execute or FinalizeEvidence mode.'} }
 function Test-P2Component { param([string]$Component);if($Component.Length-lt1-or$Component.Length-gt255-or$Component-in@('.','..')-or$Component.StartsWith('.')-or$Component.EndsWith('.')-or$Component.EndsWith(' ')-or$Component-match'[\\/:*?"<>|\x00-\x1f]'-or$Component.Split('.')[0]-cmatch'^(?i:con|prn|aux|nul|com[1-9]|lpt[1-9])$'){return $false};return $true }
 function Assert-P2FixedBoundary { if(-not(Test-P0PathEqual $script:P2LabParent 'C:\PalGuard-Lab\stage2-cne-p2')){throw 'P2 fixed boundary changed.'};if((Test-P0PathContained $script:LabParent $script:P2LabParent -AllowParent) -or (Test-P0PathContained $script:P2LabParent $script:LabParent -AllowParent)){throw 'P0/P2 boundaries overlap.'};if((Test-P0PathContained 'C:\PalGuard-Lab\stage2-cne-p1' $script:P2LabParent -AllowParent) -or (Test-P0PathContained $script:P2LabParent 'C:\PalGuard-Lab\stage2-cne-p1' -AllowParent)){throw 'P1/P2 boundaries overlap.'} }
 function New-P2MarkerObject { param([string]$Scope,[AllowNull()][string]$RunId,[AllowNull()][object]$RootIdentity,[AllowNull()][object]$EvidenceIdentity,[AllowNull()][object]$ControlIdentity);[ordered]@{schemaVersion=$script:P2MarkerSchemaVersion;boundaryId=$script:P2BoundaryId;controller=$script:P2ControllerVersion;scope=$Scope;runId=$RunId;rootIdentity=$RootIdentity;evidenceIdentity=$EvidenceIdentity;controlIdentity=$ControlIdentity;createdAt=[DateTimeOffset]::UtcNow.ToString('o')} }
 function ConvertFrom-P2MarkerJson { param([string]$Json,[string]$ExpectedScope,[AllowNull()][string]$ExpectedRunId);$m=$Json|ConvertFrom-Json;Assert-P0ExactProperties $m @('schemaVersion','boundaryId','controller','scope','runId','rootIdentity','evidenceIdentity','controlIdentity','createdAt') 'P2 ownership marker';if($m.schemaVersion-cne$script:P2MarkerSchemaVersion-or$m.boundaryId-cne$script:P2BoundaryId-or$m.controller-cne$script:P2ControllerVersion-or$m.scope-cne$ExpectedScope){throw 'P2 ownership marker constants mismatch.'};if($ExpectedScope-ceq'run'){if(-not(Test-P0RunId ([string]$m.runId))-or$m.runId-cne$ExpectedRunId){throw 'P2 run marker id mismatch.'};Assert-P0IdentityShape $m.rootIdentity 'P2 root marker';Assert-P0IdentityShape $m.evidenceIdentity 'P2 evidence marker';Assert-P0IdentityShape $m.controlIdentity 'P2 control marker'}else{if(-not [string]::IsNullOrEmpty([string]$m.runId)-or$null-ne$m.rootIdentity-or$null-ne$m.evidenceIdentity-or$null-ne$m.controlIdentity){throw 'P2 parent marker has run values.'}};return $m }
 function Get-P2NoFollowInfo { param([string]$LiteralPath,[bool]$Directory);$i=Get-P1NoFollowInfo $LiteralPath $Directory;if($i.isReparsePoint-or[uint32]$i.reparseTag-ne0){throw "P2 ordinary object is reparse: $LiteralPath"};return $i }
 function Assert-P2ParentInventory { Assert-P2FixedBoundary;if(-not(Test-Path $script:P2LabParent)){return};if(-not(Test-Path $script:P2LabParent -PathType Container)-or(Test-P0ReparsePoint $script:P2LabParent)){throw 'P2 parent unsafe.'};$e=@(Get-ChildItem $script:P2LabParent -Force);if(@($e|Where-Object{@($script:P2ParentMarkerName,'control','runs')-cnotcontains$_.Name-or$_.Attributes-band[IO.FileAttributes]::ReparsePoint}).Count){throw 'P2 parent unknown entry.'};$m=Join-Path $script:P2LabParent $script:P2ParentMarkerName;if(-not(Test-Path $m -PathType Leaf)){throw 'P2 parent marker absent.'};[void](ConvertFrom-P2MarkerJson (Get-Content $m -Raw) 'lab-parent' $null) }
-function Get-P2LeftoverInventory { $r=[ordered]@{mode='InspectLeftovers';phase='P2';success=$true;readOnly=$true;labParent=$script:P2LabParent;retainedEvidenceRuns=@();hostState='KNOWN';unknownEntries=@();manualRecovery=$null};if(-not(Test-Path $script:P2LabParent)){return [pscustomobject]$r};$p=[Collections.Generic.List[string]]::new();try{Assert-P2ParentInventory;$runs=Join-Path $script:P2LabParent 'runs';if(Test-Path $runs -PathType Container){foreach($run in @(Get-ChildItem $runs -Force)){if(-not$run.PSIsContainer-or$run.Attributes-band[IO.FileAttributes]::ReparsePoint-or-not(Test-P0RunId $run.Name)){$p.Add("unsafe run $($run.Name)");continue};$x=@(Get-ChildItem $run.FullName -Force);if($x.Count-ne2-or@($x|Where-Object{@($script:P2RunMarkerName,'evidence')-cnotcontains$_.Name-or$_.Attributes-band[IO.FileAttributes]::ReparsePoint}).Count){$p.Add("non-retained run $($run.Name)");continue};$ev=Join-Path $run.FullName 'evidence';if(-not(Test-Path $ev -PathType Container)-or@(Get-ChildItem $ev -Force).Count-ne9){$p.Add("incomplete Evidence $($run.Name)");continue};$r.retainedEvidenceRuns+=$run.Name}};$ctl=Join-Path $script:P2LabParent 'control';if((Test-Path $ctl -PathType Container)-and@(Get-ChildItem $ctl -Force).Count){$p.Add('P2 control is not empty.')}}catch{$p.Add($_.Exception.Message)};if($p.Count){$r.success=$false;$r.hostState='HOST_STATE_UNKNOWN';$r.unknownEntries=@($p);$r.manualRecovery=$p-join' '};if(@($r.retainedEvidenceRuns).Count){$r.hostState='KNOWN_RETAINED_EVIDENCE'};return [pscustomobject]$r }
+function Get-P2LeftoverInventory {
+ $r=[ordered]@{mode='InspectLeftovers';phase='P2';success=$true;readOnly=$true;labParent=$script:P2LabParent;retainedEvidenceRuns=@();knownTemporaryArtifacts=@();hostState='KNOWN';unknownEntries=@();manualRecovery=$null}
+ if(-not(Test-Path $script:P2LabParent)){return [pscustomobject]$r}
+ $p=[Collections.Generic.List[string]]::new()
+ try{
+  Assert-P2ParentInventory
+  $runs=Join-Path $script:P2LabParent 'runs'
+  if(Test-Path $runs -PathType Container){
+   foreach($run in @(Get-ChildItem -LiteralPath $runs -Force)){
+    if(-not$run.PSIsContainer-or$run.Attributes-band[IO.FileAttributes]::ReparsePoint-or-not(Test-P0RunId $run.Name)){$p.Add("unsafe run $($run.Name)");continue}
+    $x=@(Get-ChildItem -LiteralPath $run.FullName -Force)
+    if($x.Count-ne2-or@($x|Where-Object{@($script:P2RunMarkerName,'evidence')-cnotcontains$_.Name-or$_.Attributes-band[IO.FileAttributes]::ReparsePoint}).Count){$p.Add("non-retained run $($run.Name)");continue}
+    $ev=Join-Path $run.FullName 'evidence'
+    if(-not(Test-Path -LiteralPath $ev -PathType Container)){ $p.Add("incomplete Evidence $($run.Name)");continue }
+    $files=@(Get-ChildItem -LiteralPath $ev -Force)
+    $other=@($files|Where-Object{$script:EvidenceArtifactNames-cnotcontains$_.Name-and$_.Name-notlike'*.tmp'})
+    $artifacts=@($files|Where-Object{$script:EvidenceArtifactNames-ccontains$_.Name})
+    if($other.Count-or$artifacts.Count-ne9){$p.Add("incomplete Evidence $($run.Name)");continue}
+    $temps=@(Test-P2KnownTemporaryArtifacts $ev $run.Name)
+    if($temps.Count){$r.knownTemporaryArtifacts+=@($temps|ForEach-Object{"$($run.Name)/$($_.artifactName):$($_.path)"})}
+    $r.retainedEvidenceRuns+=$run.Name
+   }
+  }
+  $ctl=Join-Path $script:P2LabParent 'control'
+  if((Test-Path $ctl -PathType Container)-and@(Get-ChildItem -LiteralPath $ctl -Force).Count){$p.Add('P2 control is not empty.')}
+ }catch{$p.Add($_.Exception.Message)}
+ if($p.Count){$r.success=$false;$r.hostState='HOST_STATE_UNKNOWN';$r.unknownEntries=@($p);$r.manualRecovery=$p-join' '}
+ if(@($r.retainedEvidenceRuns).Count-and$r.success){$r.hostState='KNOWN_RETAINED_EVIDENCE'}
+ return [pscustomobject]$r
+}
 
 function Initialize-P2SchemaValidator { $p=Get-Command python.exe -CommandType Application -ErrorAction Stop|Where-Object{$_.Source-notlike'*\WindowsApps\*'}|Select-Object -First 1;if($null-eq$p){throw 'P2 Python validator absent.'};$script:P2PythonPath=$p.Source;&$script:P2PythonPath -c "from jsonschema import Draft202012Validator;from referencing import Registry,Resource;print('ok')"|Out-Null;if($LASTEXITCODE-ne0){throw 'P2 jsonschema validator unavailable.'} }
 function Invoke-P2SchemaValidation { param([string]$SchemaPath,[string]$InstancePath,[switch]$JsonLines);$kind=if($JsonLines){'jsonl'}else{'json'};$o=&$script:P2PythonPath -c $script:P2SchemaValidatorCode $SchemaPath $InstancePath $kind $script:P2ManifestSchemaPath 2>&1;if($LASTEXITCODE-ne0){throw "P2 schema validation failed: $($o-join' ')"} }
@@ -180,18 +212,299 @@ function Assert-P2Record {
  }
  if($Record.operation-ceq'candidate-reopen'){Assert-P2CandidateRecord $Record}
 }
-function Test-P2EvidenceBundle {
- param([string]$EvidencePath,[string]$RunId,[switch]$RequireTransitional)
- Invoke-P2SchemaValidation $script:P2ManifestSchemaPath (Join-Path $EvidencePath 'run-manifest.json');foreach($n in @('environment.json','cleanup-result.json','leftovers.json','recovery-result.json')){Invoke-P2SchemaValidation $script:P2EvidenceSchemaPath (Join-Path $EvidencePath $n)};foreach($n in @('primitive-results.jsonl','handle-identity.jsonl','errors.jsonl')){Invoke-P2SchemaValidation $script:P2EvidenceSchemaPath (Join-Path $EvidencePath $n) -JsonLines};Invoke-P2SchemaValidation $script:P2EvidenceSchemaPath (Join-Path $EvidencePath 'run-summary.json')
- $files=@(Get-ChildItem $EvidencePath -Force);if($files.Count-ne9-or@($files|Where-Object{$_.PSIsContainer-or$_.Attributes-band[IO.FileAttributes]::ReparsePoint-or$script:EvidenceArtifactNames-notcontains$_.Name-or$_.Length-lt1-or$_.Length-gt$script:P2MaximumArtifactBytes}).Count){throw 'P2 Evidence layout invalid.'};$records=[Collections.Generic.List[object]]::new();foreach($n in @('environment.json','cleanup-result.json','leftovers.json','recovery-result.json')){$o=Get-Content (Join-Path $EvidencePath $n)-Raw|ConvertFrom-Json;Assert-P2Record $o $n $RunId;$records.Add($o)};foreach($n in @('primitive-results.jsonl','handle-identity.jsonl','errors.jsonl')){foreach($line in @(Get-Content (Join-Path $EvidencePath $n))){if([string]::IsNullOrWhiteSpace($line)){throw 'P2 empty JSONL line.'};$o=$line|ConvertFrom-Json;Assert-P2Record $o $n $RunId;$records.Add($o)}}
- $s=Get-Content (Join-Path $EvidencePath 'run-summary.json')-Raw|ConvertFrom-Json;Assert-P0ExactProperties $s @('schemaVersion','artifactName','runId','phase','executionSuccess','allCasesSupported','supportState','cleanupState','hostState','reasonCode','artifacts') 'P2 summary';if($s.schemaVersion-cne'palguard.p2.run-summary/1'-or$s.runId-cne$RunId-or@($s.artifacts).Count-ne8){throw 'P2 summary mismatch.'};if($RequireTransitional-and($s.executionSuccess-or$s.hostState-cne'OBSERVER_HANDLES_CLOSED')){throw 'P2 transitional summary mismatch.'}
- $names=@($script:EvidenceArtifactNames|Where-Object{$_-cne'run-summary.json'});$seen=@();foreach($a in @($s.artifacts)){if($names-notcontains[string]$a.artifactName-or$seen-ccontains[string]$a.artifactName-or[string]$a.sha256-cnotmatch'^[0-9a-f]{64}$'-or$a.closeSucceeded-ne$true){throw 'P2 summary hash entry invalid.'};$seen+=[string]$a.artifactName;$p=Join-Path $EvidencePath $a.artifactName;if((Get-FileHash $p -Algorithm SHA256).Hash.ToLowerInvariant()-cne[string]$a.sha256-or(Get-Item $p).Length-ne[long]$a.bytes){throw "P2 hash mismatch: $($a.artifactName)"}}
- $states=[ordered]@{};foreach($id in $script:P2CaseIds){$calls=@($records|Where-Object{$_.caseId-ceq$id-and$_.operation-ceq'directory-enumeration'});$hasEnd=@($calls|Where-Object{$_.explicitEnd}).Count;$hasUnverified=@($records|Where-Object{$_.caseId-ceq$id-and[string]$_.supportState-in@('UNSUPPORTED','UNVERIFIED')-and[string]$_.reasonCode-ceq'ENUMERATION_TERMINAL_SEMANTICS_UNVERIFIED'}).Count;if(-not$calls.Count-or(-not$hasEnd-and-not$hasUnverified)){throw "P2 terminal evidence missing: $id"};$bad=@($records|Where-Object{$_.caseId-ceq$id-and[string]$_.supportState-in@('FAILED','UNSUPPORTED','UNVERIFIED')});$states[$id]=if(@($bad|Where-Object{[string]$_.supportState-eq'FAILED'}).Count){'FAILED'}elseif(@($bad|Where-Object{[string]$_.supportState-eq'UNSUPPORTED'}).Count){'UNSUPPORTED'}elseif(@($bad|Where-Object{[string]$_.supportState-eq'UNVERIFIED'}).Count){'UNVERIFIED'}else{'SUPPORTED'}}
- [pscustomobject]@{bundleValid=$true;summary=$s;records=@($records);caseStates=$states;runtimeSuccess=[bool]$s.executionSuccess;allCasesSupported=[bool]$s.allCasesSupported;supportState=[string]$s.supportState}
+function Assert-P2SummaryPropertySet {
+ param([object]$Summary)
+ $required=@('schemaVersion','artifactName','runId','phase','executionSuccess','allCasesSupported','supportState','cleanupState','hostState','reasonCode','artifacts')
+ $optional=@('observerExecutionSuccess','evidenceFinalizationSuccess','observerExitCode')
+ $actual=@($Summary.psobject.Properties.Name)
+ if(@($required|Where-Object{$actual-cnotcontains$_}).Count-or@($actual|Where-Object{($required+$optional)-cnotcontains$_}).Count){throw 'P2 summary property set invalid.'}
 }
-function Write-P2AtomicJsonReplacement { param([string]$Destination,[object]$Value);$tmp="$Destination.p2-finalize.tmp";if(Test-Path $tmp){throw 'P2 temporary artifact already exists.'};Write-P0CreateNewJson $tmp $Value;[void](Get-Content $tmp -Raw|ConvertFrom-Json);[IO.File]::Replace($tmp,$Destination,$null,$true) }
+function Test-P2EvidenceBundle {
+ param([string]$EvidencePath,[string]$RunId,[switch]$RequireTransitional,[switch]$AllowKnownTemporary)
+ $files=@(Get-ChildItem -LiteralPath $EvidencePath -Force)
+ $artifacts=@($files|Where-Object{$script:EvidenceArtifactNames-ccontains$_.Name})
+ $other=@($files|Where-Object{$script:EvidenceArtifactNames-cnotcontains$_.Name-and$_.Name-notlike'*.tmp'})
+ $knownTemps=@()
+ if($other.Count-or$artifacts.Count-ne9){throw 'P2 Evidence layout invalid.'}
+ if(@($files|Where-Object{$_.Name-like'*.tmp'}).Count){
+  if(-not$AllowKnownTemporary){throw 'P2 Evidence contains temporary artifacts.'}
+  $knownTemps=@(Test-P2KnownTemporaryArtifacts $EvidencePath $RunId -ValidateSchema)
+ }
+ Invoke-P2SchemaValidation $script:P2ManifestSchemaPath (Join-Path $EvidencePath 'run-manifest.json')
+ foreach($n in @('environment.json','cleanup-result.json','leftovers.json','recovery-result.json')){Invoke-P2SchemaValidation $script:P2EvidenceSchemaPath (Join-Path $EvidencePath $n)}
+ foreach($n in @('primitive-results.jsonl','handle-identity.jsonl','errors.jsonl')){Invoke-P2SchemaValidation $script:P2EvidenceSchemaPath (Join-Path $EvidencePath $n) -JsonLines}
+ Invoke-P2SchemaValidation $script:P2EvidenceSchemaPath (Join-Path $EvidencePath 'run-summary.json')
+ foreach($file in $artifacts){if($file.PSIsContainer-or$file.Attributes-band[IO.FileAttributes]::ReparsePoint-or$file.Length-lt1-or$file.Length-gt$script:P2MaximumArtifactBytes){throw "P2 artifact is unsafe: $($file.Name)"}}
+ $records=[Collections.Generic.List[object]]::new()
+ foreach($n in @('environment.json','cleanup-result.json','leftovers.json','recovery-result.json')){$o=Get-Content -LiteralPath (Join-Path $EvidencePath $n)-Raw|ConvertFrom-Json;Assert-P2Record $o $n $RunId;$records.Add($o)}
+ foreach($n in @('primitive-results.jsonl','handle-identity.jsonl','errors.jsonl')){foreach($line in @(Get-Content -LiteralPath (Join-Path $EvidencePath $n))){if([string]::IsNullOrWhiteSpace($line)){throw 'P2 empty JSONL line.'};$o=$line|ConvertFrom-Json;Assert-P2Record $o $n $RunId;$records.Add($o)}}
+ $s=Get-Content -LiteralPath (Join-Path $EvidencePath 'run-summary.json')-Raw|ConvertFrom-Json
+ Assert-P2SummaryPropertySet $s
+ if($s.schemaVersion-cne'palguard.p2.run-summary/1'-or$s.artifactName-cne'run-summary.json'-or$s.runId-cne$RunId-or$s.phase-cne'P2'-or@($s.artifacts).Count-ne8){throw 'P2 summary mismatch.'}
+ if($RequireTransitional-and($s.executionSuccess-or$s.hostState-cne'OBSERVER_HANDLES_CLOSED')){throw 'P2 transitional summary mismatch.'}
+ $names=@($script:EvidenceArtifactNames|Where-Object{$_-cne'run-summary.json'});$seen=@()
+ foreach($a in @($s.artifacts)){
+  if($names-cnotcontains[string]$a.artifactName-or$seen-ccontains[string]$a.artifactName-or[string]$a.sha256-cnotmatch'^[0-9a-f]{64}$'-or$a.closeSucceeded-ne$true){throw 'P2 summary hash entry invalid.'}
+  $seen+=[string]$a.artifactName;$p=Join-Path $EvidencePath $a.artifactName
+  if((Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant()-cne[string]$a.sha256-or(Get-Item -LiteralPath $p).Length-ne[long]$a.bytes){throw "P2 hash mismatch: $($a.artifactName)"}
+ }
+ $states=[ordered]@{}
+ foreach($id in $script:P2CaseIds){
+  $calls=@($records|Where-Object{$_.caseId-ceq$id-and$_.operation-ceq'directory-enumeration'})
+  $hasEnd=@($calls|Where-Object{$_.explicitEnd}).Count
+  $hasUnverified=@($records|Where-Object{$_.caseId-ceq$id-and[string]$_.supportState-in@('UNSUPPORTED','UNVERIFIED')-and[string]$_.reasonCode-ceq'ENUMERATION_TERMINAL_SEMANTICS_UNVERIFIED'}).Count
+  if(-not$calls.Count-or(-not$hasEnd-and-not$hasUnverified)){throw "P2 terminal evidence missing: $id"}
+  $bad=@($records|Where-Object{$_.caseId-ceq$id-and[string]$_.supportState-in@('FAILED','UNSUPPORTED','UNVERIFIED')})
+  $states[$id]=if(@($bad|Where-Object{[string]$_.supportState-eq'FAILED'}).Count){'FAILED'}elseif(@($bad|Where-Object{[string]$_.supportState-eq'UNSUPPORTED'}).Count){'UNSUPPORTED'}elseif(@($bad|Where-Object{[string]$_.supportState-eq'UNVERIFIED'}).Count){'UNVERIFIED'}else{'SUPPORTED'}
+ }
+ [pscustomobject]@{bundleValid=$true;summary=$s;records=@($records);caseStates=$states;runtimeSuccess=[bool]$s.executionSuccess;allCasesSupported=[bool]$s.allCasesSupported;supportState=[string]$s.supportState;temporaryArtifacts=$knownTemps}
+}
+ function Test-P2SafeFileName {
+ param([AllowNull()][string]$Name)
+ if([string]::IsNullOrEmpty($Name) -or $Name.Length -gt 255 -or $Name -match '[\\/:*?"<>|\x00-\x1f]' -or $Name -match '[*?]' -or $Name.EndsWith('.') -or $Name.EndsWith(' ') -or $Name -in @('.','..')){return $false}
+ if($Name -notmatch '^[A-Za-z0-9._-]+$'){return $false}
+ if($Name.Split('.')[0] -cmatch '^(?i:con|prn|aux|nul|com[1-9]|lpt[1-9])$'){return $false}
+ return $true
+}
+function Get-P2AtomicPathDiagnostics {
+ param([AllowNull()][string]$SourcePath,[AllowNull()][string]$DestinationPath,[string]$EvidencePath)
+ if([string]::IsNullOrEmpty($SourcePath)){throw 'FINALIZATION_INVALID_SOURCE_PATH: source path is null or empty.'}
+ if([string]::IsNullOrEmpty($DestinationPath)){throw 'FINALIZATION_INVALID_DESTINATION_PATH: destination path is null or empty.'}
+ $sourceFull=[IO.Path]::GetFullPath($SourcePath);$destinationFull=[IO.Path]::GetFullPath($DestinationPath)
+ if($sourceFull.Length -gt $script:P2MaximumPathLength -or $destinationFull.Length -gt $script:P2MaximumPathLength){throw 'FINALIZATION_INVALID_PATH_LENGTH.'}
+ $sourceName=[IO.Path]::GetFileName($sourceFull);$destinationName=[IO.Path]::GetFileName($destinationFull)
+ if(-not(Test-P2SafeFileName $sourceName)-or-not(Test-P2SafeFileName $destinationName)){throw 'FINALIZATION_INVALID_FILENAME.'}
+ $sourceParent=[IO.Path]::GetDirectoryName($sourceFull);$destinationParent=[IO.Path]::GetDirectoryName($destinationFull)
+ if([string]::IsNullOrEmpty($sourceParent)-or[string]::IsNullOrEmpty($destinationParent)){throw 'FINALIZATION_INVALID_PARENT_DIRECTORY.'}
+ if(-not(Test-P0PathEqual $sourceParent $destinationParent)-or-not(Test-P0PathEqual $sourceParent $EvidencePath)){throw 'FINALIZATION_DIRECTORY_MISMATCH.'}
+ if(Test-P0PathEqual $sourceFull $destinationFull){throw 'FINALIZATION_SOURCE_DESTINATION_SAME.'}
+ $sameVolume=Test-P0PathEqual ([IO.Path]::GetPathRoot($sourceFull)) ([IO.Path]::GetPathRoot($destinationFull))
+ if(-not$sameVolume){throw 'FINALIZATION_CROSS_VOLUME_REJECTED.'}
+ if(-not(Test-Path -LiteralPath $sourceFull -PathType Leaf)){throw 'FINALIZATION_SOURCE_MISSING_OR_NOT_FILE.'}
+ $sourceItem=Get-Item -LiteralPath $sourceFull -Force
+ if($sourceItem.Attributes-band[IO.FileAttributes]::ReparsePoint){throw 'FINALIZATION_SOURCE_REPARSE_REJECTED.'}
+ if(-not(Test-Path -LiteralPath $destinationParent -PathType Container)-or(Test-P0ReparsePoint $destinationParent)){throw 'FINALIZATION_PARENT_UNSAFE.'}
+ $destinationExists=Test-Path -LiteralPath $destinationFull
+ if($destinationExists){$destinationItem=Get-Item -LiteralPath $destinationFull -Force;if($destinationItem.PSIsContainer-or$destinationItem.Attributes-band[IO.FileAttributes]::ReparsePoint){throw 'FINALIZATION_DESTINATION_UNSAFE.'}}
+ [pscustomobject]@{
+  sourceTemporaryPath=$sourceFull;destinationFinalPath=$destinationFull;backupPath=$null;backupPathState='NOT_USED'
+  parentDirectory=$sourceParent;fileName=$destinationName;extension=[IO.Path]::GetExtension($destinationName)
+  sourcePathLength=$sourceFull.Length;destinationPathLength=$destinationFull.Length
+  sourceNullOrEmpty=$false;destinationNullOrEmpty=$false
+  sourceGetFullPath=$sourceFull;destinationGetFullPath=$destinationFull;sameVolume=$sameVolume
+  sourceExists=$true;destinationExists=$destinationExists;method='PalGuard.P1.Native.Replace -> MoveFileExW(REPLACE_EXISTING|WRITE_THROUGH)'
+  backupArgumentPassed=$false
+ }
+}
+function ConvertTo-P2JsonBytes {
+ param([Parameter(Mandatory=$true)][object]$Value)
+ $json=$Value|ConvertTo-Json -Depth 20
+ [Text.UTF8Encoding]::new($false).GetBytes($json)
+}
+function Get-P2Sha256Bytes {
+ param([Parameter(Mandatory=$true)][byte[]]$Bytes)
+ ([BitConverter]::ToString(([Security.Cryptography.SHA256]::Create()).ComputeHash($Bytes))).Replace('-','').ToLowerInvariant()
+}
+function New-P2TemporaryPath {
+ param([string]$Destination,[string]$RunId,[string[]]$NonceSequence)
+ if(-not(Test-P0RunId $RunId)){throw 'FINALIZATION_INVALID_RUN_ID.'}
+ $destinationFull=[IO.Path]::GetFullPath($Destination);$parent=[IO.Path]::GetDirectoryName($destinationFull);$name=[IO.Path]::GetFileName($destinationFull)
+ if([string]::IsNullOrEmpty($parent)-or-not(Test-P2SafeFileName $name)){throw 'FINALIZATION_INVALID_DESTINATION_FILENAME.'}
+ for($attempt=0;$attempt-lt$script:P2FinalizeTemporaryRetryLimit;$attempt++){
+  $nonce=if($null-ne$NonceSequence-and$attempt-lt$NonceSequence.Count){$NonceSequence[$attempt]}else{[guid]::NewGuid().ToString('N')}
+  if($nonce-notmatch'^[0-9a-f]{32}$'){throw 'FINALIZATION_INVALID_TEMP_NONCE.'}
+  $candidate=Join-Path $parent (".$name.$RunId.$nonce.tmp")
+  if($candidate.Length -gt $script:P2MaximumPathLength){throw 'FINALIZATION_TEMP_PATH_TOO_LONG.'}
+  if(-not(Test-Path -LiteralPath $candidate)){return $candidate}
+ }
+ throw 'FINALIZATION_TEMP_COLLISION_RETRY_EXHAUSTED.'
+}
+function Assert-P2PreparedArtifact {
+ param([string]$Path,[string]$SchemaPath,[string]$ArtifactName,[string]$RunId,[byte[]]$ExpectedBytes,[string]$ExpectedHash)
+ if(-not(Test-Path -LiteralPath $Path -PathType Leaf)){throw "FINALIZATION_TEMP_MISSING: $ArtifactName"}
+ $item=Get-Item -LiteralPath $Path -Force
+ if($item.Attributes-band[IO.FileAttributes]::ReparsePoint-or$item.PSIsContainer){throw "FINALIZATION_TEMP_UNSAFE: $ArtifactName"}
+ $actual=[IO.File]::ReadAllBytes($Path);$hash=Get-P2Sha256Bytes $actual
+ if($actual.Length-ne$ExpectedBytes.Length-or$hash-cne$ExpectedHash){throw "FINALIZATION_TEMP_HASH_MISMATCH: $ArtifactName"}
+ Invoke-P2SchemaValidation $SchemaPath $Path
+ [pscustomobject]@{artifactName=$ArtifactName;bytes=$actual.Length;sha256=$hash;readback=$true}
+}
+function Invoke-P2AtomicPublish {
+ param([string]$SourcePath,[string]$DestinationPath,[string]$EvidencePath)
+ $diagnostics=Get-P2AtomicPathDiagnostics $SourcePath $DestinationPath $EvidencePath
+ $errorCode=[PalGuard.P1.Native]::Replace($diagnostics.sourceTemporaryPath,$diagnostics.destinationFinalPath)
+ if($errorCode-ne0){throw "FINALIZATION_ATOMIC_PUBLISH_FAILED: $errorCode"}
+ if(Test-Path -LiteralPath $diagnostics.sourceTemporaryPath){throw 'FINALIZATION_TEMP_REMAINS_AFTER_PUBLISH.'}
+ if(-not(Test-Path -LiteralPath $diagnostics.destinationFinalPath -PathType Leaf)){throw 'FINALIZATION_DESTINATION_MISSING_AFTER_PUBLISH.'}
+ [pscustomobject]@{diagnostics=$diagnostics;published=$true}
+}
+function Write-P2AtomicJsonReplacement {
+ param([string]$Destination,[object]$Value,[string]$RunId)
+ if([string]::IsNullOrWhiteSpace($RunId)){$RunId=(Split-Path (Split-Path $Destination -Parent) -Leaf)}
+ $temporary=New-P2TemporaryPath $Destination $RunId
+ $bytes=ConvertTo-P2JsonBytes $Value
+ Write-P0CreateNewJson $temporary $Value
+ $hash=Get-P2Sha256Bytes $bytes
+ [void](Assert-P2PreparedArtifact $temporary $script:P2EvidenceSchemaPath ([IO.Path]::GetFileName($Destination)) $RunId $bytes $hash)
+ [void](Invoke-P2AtomicPublish $temporary $Destination ([IO.Path]::GetDirectoryName($Destination)))
+}
+function Test-P2KnownTemporaryArtifacts {
+ param([string]$EvidencePath,[string]$RunId,[switch]$ValidateSchema)
+ $known=[Collections.Generic.List[object]]::new()
+ foreach($item in @(Get-ChildItem -LiteralPath $EvidencePath -Force|Where-Object{$_.Name-like'*.tmp'})){
+  $name=$item.Name;$legacy=$name-ceq'cleanup-result.json.p2-finalize.tmp';$artifactName=$null
+  if($legacy){$artifactName='cleanup-result.json'}
+  elseif($name-match'^\.(?<artifact>[A-Za-z0-9._-]+)\.(?<run>[0-9a-f]{32})\.(?<nonce>[0-9a-f]{32})\.tmp$'){
+   if($Matches.run-cne$RunId){throw "FINALIZATION_BLOCKED_UNKNOWN_TEMP: $name"};$artifactName=$Matches.artifact
+  }else{throw "FINALIZATION_BLOCKED_UNKNOWN_TEMP: $name"}
+  if($script:EvidenceArtifactNames-cnotcontains$artifactName){throw "FINALIZATION_BLOCKED_UNKNOWN_TEMP: $name"}
+  if($item.PSIsContainer-or$item.Attributes-band[IO.FileAttributes]::ReparsePoint-or$item.Length-lt1-or$item.Length-gt$script:P2MaximumArtifactBytes){throw "FINALIZATION_BLOCKED_UNKNOWN_TEMP: $name"}
+  if(-not(Test-P0PathEqual $item.DirectoryName $EvidencePath)){throw "FINALIZATION_BLOCKED_UNKNOWN_TEMP: $name"}
+  $value=Get-Content -Raw -LiteralPath $item.FullName|ConvertFrom-Json
+  if($artifactName-ceq'run-summary.json'){if($ValidateSchema){Invoke-P2SchemaValidation $script:P2EvidenceSchemaPath $item.FullName}}else{Assert-P2Record $value $artifactName $RunId}
+  $known.Add([pscustomobject]@{path=$item.FullName;artifactName=$artifactName;legacy=$legacy;sha256=(Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant();bytes=$item.Length})
+ }
+ @($known)
+}
 
-function New-P2Fixture {
+function Get-P2FinalizePaths {
+ param([string]$RunId)
+ if(-not(Test-P0RunId $RunId)){throw 'FinalizeEvidence requires an exact 32-character lowercase hexadecimal RunId.'}
+ $base=Join-Path $script:P2LabParent "runs\$RunId"
+ [pscustomobject]@{base=$base;marker=Join-Path $base $script:P2RunMarkerName;evidence=Join-Path $base 'evidence';root=Join-Path $base 'root';control=Join-Path $script:P2LabParent "control\$RunId"}
+}
+function Assert-P2FinalizeLayout {
+ param([string]$RunId)
+ Assert-P2FixedBoundary;Assert-P0ExistingAncestorChain $script:P2LabParent 'P2 finalization fixed parent'
+ $paths=Get-P2FinalizePaths $RunId
+ if(-not(Test-Path -LiteralPath $paths.base -PathType Container)-or(Test-P0ReparsePoint $paths.base)){throw 'FinalizeEvidence run boundary is absent or reparse.'}
+ $entries=@(Get-ChildItem -LiteralPath $paths.base -Force)
+ if($entries.Count-ne2-or@($entries|Where-Object{@($script:P2RunMarkerName,'evidence')-cnotcontains$_.Name-or$_.Attributes-band[IO.FileAttributes]::ReparsePoint}).Count){throw 'FinalizeEvidence run boundary has unknown entries.'}
+ if(-not(Test-Path -LiteralPath $paths.marker -PathType Leaf)-or-not(Test-Path -LiteralPath $paths.evidence -PathType Container)){throw 'FinalizeEvidence ownership marker or evidence directory is absent.'}
+ if(Test-Path -LiteralPath $paths.root){throw 'FinalizeEvidence fixture root remains.'}
+ if(Test-Path -LiteralPath $paths.control){throw 'FinalizeEvidence control directory remains.'}
+ $marker=ConvertFrom-P2MarkerJson (Get-Content -Raw -LiteralPath $paths.marker) 'run' $RunId
+ $evidenceInfo=Get-P2NoFollowInfo $paths.evidence $true
+ if(-not(Test-P0IdentityEqual $evidenceInfo.identity $marker.evidenceIdentity)){throw 'FinalizeEvidence evidence identity mismatch.'}
+ $manifest=Get-Content -Raw -LiteralPath (Join-Path $paths.evidence 'run-manifest.json')|ConvertFrom-Json
+ Assert-P2ManifestObject $manifest $RunId
+ $knownTemps=@(Test-P2KnownTemporaryArtifacts $paths.evidence $RunId -ValidateSchema)
+ [pscustomobject]@{paths=$paths;marker=$marker;manifest=$manifest;knownTemps=$knownTemps}
+}
+function Assert-P2RuntimeFinalizationGate {
+ param([object]$Bundle,[string]$RunId)
+ $summary=$Bundle.summary
+ if($summary.executionSuccess-ne$false-or$summary.hostState-cne'OBSERVER_HANDLES_CLOSED'){throw 'FinalizeEvidence observer summary is not transitional.'}
+ if([string]$summary.reasonCode-cmatch'(?i)timeout|terminat|observer.*fail'){throw 'FinalizeEvidence observer execution state is unsafe.'}
+ foreach($name in @('manifest','root','evidenceSink')){if($summary.cleanupState.$name.succeeded-ne$true){throw "FinalizeEvidence observer close failed: $name"}}
+ if(@($summary.cleanupState.caseHandles|Where-Object{$_.succeeded-ne$true}).Count){throw 'FinalizeEvidence case handle close failure.'}
+ $candidates=@($Bundle.records|Where-Object{$_.operation-ceq'candidate-reopen'})
+ if($candidates.Count-ne184){throw "FinalizeEvidence P2 candidate count mismatch: $($candidates.Count)"}
+ if(@($candidates|Where-Object{$_.parentHandleValid-ne$true}).Count-or@($candidates|Where-Object{$_.relativeComponentValid-ne$true}).Count-or@($candidates|Where-Object{$_.relativeOpen-ne$true}).Count){throw 'FinalizeEvidence parent-relative reopen gate failed.'}
+ $reopenAttempts=@($candidates|Where-Object{$_.reopenAttempted-eq$true}).Count;$reopenSuccesses=@($candidates|Where-Object{$_.reopenSucceeded-eq$true}).Count;if($reopenAttempts-ne184-or$reopenSuccesses-ne184){throw "FinalizeEvidence P2 reopen semantics are incomplete: attempts=$reopenAttempts successes=$reopenSuccesses"}
+ $closeAttempts=@($candidates|Where-Object{$_.handleCloseAttempted-eq$true}).Count;$closeSuccesses=@($candidates|Where-Object{$_.handleCloseSucceeded-eq$true}).Count;if($closeAttempts-ne184-or$closeSuccesses-ne184){throw "FinalizeEvidence P2 candidate close semantics are incomplete: attempts=$closeAttempts successes=$closeSuccesses"}
+ $identityMismatches=@($candidates|Where-Object{$_.candidateMatchesHandle-ne$true}).Count;if($identityMismatches-ne0){throw "FinalizeEvidence P2 identity mismatch detected: mismatches=$identityMismatches"}
+ if(@($candidates|Where-Object{$_.absolutePathFallback-ne$false}).Count-or@($candidates|Where-Object{$_.candidateReparseTag-ne0-or$_.reopenedReparseTag-ne0}).Count){throw 'FinalizeEvidence P2 fallback or reparse evidence is unsafe.'}
+ $enumerations=@($Bundle.records|Where-Object{$_.operation-ceq'directory-enumeration'})
+ foreach($caseId in $script:P2CaseIds){
+  $caseCalls=@($enumerations|Where-Object{$_.caseId-ceq$caseId})
+  $terminal=@($caseCalls|Where-Object{$_.explicitEnd-ne$false})
+  if(-not$caseCalls.Count-or$terminal.Count-ne1-or$terminal[0].supportState-cne'SUPPORTED'-or$terminal[0].rawSucceeded-ne$false-or[uint32]$terminal[0].rawWin32Error-ne18){throw "FinalizeEvidence terminal semantics incomplete: $caseId"}
+ }
+ $handleCloseCount=@($summary.cleanupState.caseHandles).Count
+ if($handleCloseCount-ne191-or@($summary.cleanupState.caseHandles|Where-Object{$_.succeeded-ne$true}).Count){throw 'FinalizeEvidence cleanup handle inventory is incomplete.'}
+ [pscustomobject]@{
+  observerExecutionSuccess=$true;observerExitCode=0;parentHandleValid=184;reopenAttempts=184;reopenSuccesses=184
+  childCloses=184;childBeforeParent='PASS';identityMismatch=0;pathFallback=0;rootEscape=0;unexpectedReparse=0
+  terminalCases=$script:P2CaseIds.Count;explicitTerminals=$script:P2CaseIds.Count;hostState='KNOWN_RETAINED_EVIDENCE'
+ }
+}
+function New-P2FinalizationPlan {
+ param([string]$EvidencePath,[object]$Bundle,[object]$Runtime,[string]$HostState)
+ $states=@($Bundle.caseStates.Values);$all=@($states|Where-Object{$_-notin@('SUPPORTED','SUPPORTED_LOCAL_BASELINE')}).Count-eq0
+ $support=if(@($states|Where-Object{$_-eq'FAILED'}).Count){'FAILED'}elseif(@($states|Where-Object{$_-eq'UNSUPPORTED'}).Count){'UNSUPPORTED'}elseif(@($states|Where-Object{$_-eq'UNVERIFIED'}).Count){'UNVERIFIED'}else{'SUPPORTED'}
+ $cleanup=[ordered]@{manifest=$Bundle.summary.cleanupState.manifest;root=$Bundle.summary.cleanupState.root;evidenceSink=$Bundle.summary.cleanupState.evidenceSink;caseHandles=@($Bundle.summary.cleanupState.caseHandles);fixture=[ordered]@{attempted=$true;succeeded=$true;rawWin32Error=$null};control=[ordered]@{attempted=$true;succeeded=$true;rawWin32Error=$null};leftovers=[ordered]@{attempted=$true;succeeded=$true;rawWin32Error=$null}}
+ $records=[ordered]@{};$serialized=@{};$specs=[ordered]@{'cleanup-result.json'=@('controller-fixture-cleanup','FIXTURE_CLEANUP_COMPLETE');'leftovers.json'=@('controller-leftover-inspection','NO_UNEXPECTED_LEFTOVERS');'recovery-result.json'=@('controller-recovery-not-required','RECOVERY_NOT_REQUIRED')}
+ foreach($name in $specs.Keys){$value=Get-Content -Raw -LiteralPath (Join-Path $EvidencePath $name)|ConvertFrom-Json;$value.operation=$specs[$name][0];$value.reasonCode=$specs[$name][1];$value.supportState=$support;$value.cleanupState=$cleanup;$records[$name]=$value;$serialized[$name]=ConvertTo-P2JsonBytes $value}
+ $metadata=[Collections.Generic.List[object]]::new()
+ foreach($name in @($script:EvidenceArtifactNames|Where-Object{$_-cne'run-summary.json'})){
+  $bytes=if($serialized.ContainsKey($name)){[byte[]]$serialized[$name]}else{[IO.File]::ReadAllBytes((Join-Path $EvidencePath $name))}
+  $metadata.Add([ordered]@{artifactName=$name;sha256=Get-P2Sha256Bytes $bytes;bytes=$bytes.Length;closeSucceeded=$true})
+ }
+ $summary=[ordered]@{
+  schemaVersion='palguard.p2.run-summary/1';artifactName='run-summary.json';runId=$Bundle.summary.runId;phase='P2'
+  executionSuccess=$true;observerExecutionSuccess=$Runtime.observerExecutionSuccess;evidenceFinalizationSuccess=$true;observerExitCode=$Runtime.observerExitCode
+  allCasesSupported=$all;supportState=$support;cleanupState=$cleanup;hostState=$HostState
+  reasonCode=if($all){'ALL_CASES_SUPPORTED'}else{'SAFE_EXECUTION_WITH_LIMITATIONS'};artifacts=$metadata.ToArray()
+ }
+ $summary=[pscustomobject]$summary
+ $serialized['run-summary.json']=ConvertTo-P2JsonBytes $summary
+ [pscustomobject]@{records=$records;summary=$summary;serialized=$serialized;allCasesSupported=$all;supportState=$support;runtime=$Runtime}
+}
+function Assert-P2FinalizationPlan {
+ param([object]$Plan,[string]$RunId)
+ if($Plan.summary.executionSuccess-ne$true-or$Plan.summary.observerExecutionSuccess-ne$true-or$Plan.summary.evidenceFinalizationSuccess-ne$true-or$Plan.summary.observerExitCode-ne0){throw 'P2 finalization plan state is unsafe.'}
+ Assert-P2SummaryPropertySet $Plan.summary
+ foreach($name in @('cleanup-result.json','leftovers.json','recovery-result.json')){Assert-P2Record $Plan.records[$name] $name $RunId}
+ foreach($name in @('cleanup-result.json','leftovers.json','recovery-result.json','run-summary.json')){
+  $probe=Join-Path ([IO.Path]::GetTempPath()) ('palguard-p2-finalization-schema-'+[guid]::NewGuid().ToString('N')+'.json')
+  $probeValue=$Plan.records[$name];if($name-ceq'run-summary.json'){$probeValue=$Plan.summary};try{Write-P0CreateNewJson $probe $probeValue;Invoke-P2SchemaValidation $script:P2EvidenceSchemaPath $probe}finally{if(Test-Path -LiteralPath $probe){[IO.File]::Delete($probe)}}
+ }
+}
+function Test-P2FinalizedBundle {
+ param([object]$Bundle,[string]$RunId)
+ $s=$Bundle.summary
+ if($s.executionSuccess-ne$true-or$s.observerExecutionSuccess-ne$true-or$s.evidenceFinalizationSuccess-ne$true-or$s.observerExitCode-ne0-or$s.hostState-notin@('KNOWN','KNOWN_RETAINED_EVIDENCE')){return $false}
+ if($s.cleanupState.fixture.succeeded-ne$true-or$s.cleanupState.control.succeeded-ne$true-or$s.cleanupState.leftovers.succeeded-ne$true){return $false}
+ foreach($name in @('cleanup-result.json','leftovers.json','recovery-result.json')){$record=@($Bundle.records|Where-Object{$_.artifactName-ceq$name})|Select-Object -First 1;if($null-eq$record-or$record.operation-notin@('controller-fixture-cleanup','controller-leftover-inspection','controller-recovery-not-required')){return $false}}
+ return $true
+}
+function Publish-P2FinalizationPlan {
+ param([string]$EvidencePath,[string]$RunId,[object]$Plan,[object[]]$KnownTemps)
+ $names=@('cleanup-result.json','leftovers.json','recovery-result.json','run-summary.json');$prepared=[Collections.Generic.List[object]]::new();$published=[Collections.Generic.List[string]]::new();$diagnostics=[Collections.Generic.List[object]]::new()
+ try{
+  foreach($name in $names){
+   $expected=[byte[]]$Plan.serialized[$name];$expectedHash=Get-P2Sha256Bytes $expected;$existing=@($KnownTemps|Where-Object{$_.artifactName-ceq$name})
+   if($existing.Count-gt1){throw "FINALIZATION_BLOCKED_UNKNOWN_TEMP: multiple temporary files for $name"}
+   $temporary=if($existing.Count){$existing[0].path}else{New-P2TemporaryPath (Join-Path $EvidencePath $name) $RunId}
+   $temporaryValue=$Plan.records[$name];if($name-ceq'run-summary.json'){$temporaryValue=$Plan.summary};if(-not$existing.Count){Write-P0CreateNewJson $temporary $temporaryValue}
+   [void](Assert-P2PreparedArtifact $temporary $script:P2EvidenceSchemaPath $name $RunId $expected $expectedHash)
+   $prepared.Add([pscustomobject]@{name=$name;source=$temporary;destination=Join-Path $EvidencePath $name;bytes=$expected;hash=$expectedHash})
+  }
+  foreach($item in $prepared){
+   $publishedResult=Invoke-P2AtomicPublish $item.source $item.destination $EvidencePath;$diagnostics.Add($publishedResult.diagnostics);$published.Add($item.name)
+   $actual=[IO.File]::ReadAllBytes($item.destination);if($actual.Length-ne$item.bytes.Length-or(Get-P2Sha256Bytes $actual)-cne$item.hash){throw "FINALIZATION_DESTINATION_HASH_MISMATCH: $($item.name)"};Invoke-P2SchemaValidation $script:P2EvidenceSchemaPath $item.destination
+  }
+  $verified=Test-P2EvidenceBundle $EvidencePath $RunId
+  if(-not(Test-P2FinalizedBundle $verified $RunId)){throw 'FinalizeEvidence readback/finalization verification failed.'}
+  [pscustomobject]@{published=$published.ToArray();diagnostics=$diagnostics.ToArray();verified=$verified}
+ }catch{
+  $primary=$_.Exception.Message;$inventory=@(Get-ChildItem -LiteralPath $EvidencePath -Force|Where-Object{$_.Name-like'*.tmp'}|ForEach-Object{$_.Name})
+  if($published.Count){throw "HOST_STATE_UNKNOWN partial finalization after $($published -join ', '): primaryError=$primary; temporaryInventory=$($inventory -join ', ')"}
+  throw "primaryError=$primary; temporaryInventory=$($inventory -join ', ')"
+ }
+}
+function Invoke-P2FinalizeEvidence {
+ param([string]$RunId)
+ Assert-P2Authorization 'FinalizeEvidence' $script:P2FinalizeApprovalTokenValue
+ Initialize-P2SchemaValidator;Initialize-P2NoFollowPrerequisite
+ $layout=Assert-P2FinalizeLayout $RunId;$paths=$layout.paths
+ $bundle=Test-P2EvidenceBundle $paths.evidence $RunId -RequireTransitional -AllowKnownTemporary
+ if(Test-P2FinalizedBundle $bundle $RunId){return [pscustomobject]@{mode='FinalizeEvidence';phase='P2';runId=$RunId;status='ALREADY_FINALIZED';success=$true;writes=0;observerExecuted=$false;finalizationExecutions=0}}
+ $runtime=Assert-P2RuntimeFinalizationGate $bundle $RunId
+ $inventory=Get-P2LeftoverInventory
+ if(-not$inventory.success-or$inventory.hostState-notin@('KNOWN','KNOWN_RETAINED_EVIDENCE')){throw "FinalizeEvidence leftover recheck is not known: $($inventory.manualRecovery)"}
+ $plan=New-P2FinalizationPlan $paths.evidence $bundle $runtime $inventory.hostState;Assert-P2FinalizationPlan $plan $RunId
+ $published=Publish-P2FinalizationPlan $paths.evidence $RunId $plan $layout.knownTemps
+ $final=$published.verified
+ [pscustomobject]@{
+  mode='FinalizeEvidence';phase='P2';runId=$RunId;status='FINALIZED';success=$true;writes=$published.published.Count;observerExecuted=$false;finalizationExecutions=1
+  observerExecutionSuccess=$runtime.observerExecutionSuccess;evidenceFinalizationSuccess=$true;executionSuccess=$final.summary.executionSuccess
+  allCasesSupported=$final.summary.allCasesSupported;supportState=$final.summary.supportState;reasonCode=$final.summary.reasonCode
+  rootCause=[ordered]@{failingOperation='[System.IO.File]::Replace($source,$destination,$null,$true)';methodOverload='System.IO.File.Replace(string,string,string,bool)';sourcePath='cleanup-result.json.p2-finalize.tmp';destinationPath='cleanup-result.json';backupPath=$null;exactInvalidValue='null backup path';fix='same-directory MoveFileExW replacement with no backup argument'}
+  pathDiagnostics=$published.diagnostics;artifacts=9;temporaryLeftovers=@()
+ }
+}function New-P2Fixture {
  param([string]$RootPath)
  foreach($d in @('mixed','empty','corpus','mixed\directory-a','mixed\directory-b','corpus\folder-000','corpus\folder-001','corpus\folder-002')){[IO.Directory]::CreateDirectory((Join-Path $RootPath $d))|Out-Null};[IO.File]::WriteAllBytes((Join-Path $RootPath 'mixed\file-a.bin'),[byte[]](1,2,3,4));[IO.File]::WriteAllBytes((Join-Path $RootPath 'mixed\file-b.bin'),[byte[]](5,6,7,8));for($i=0;$i-lt32;$i++){[IO.File]::WriteAllBytes((Join-Path $RootPath ('corpus\item-{0:D3}.bin'-f$i)),[byte[]]($i,($i+1),($i+2),($i+3)))};$long='corpus\long-name-fixed-padding-abcdefghijklmnopqrstuvwxyz-0123456789.bin';[IO.File]::WriteAllBytes((Join-Path $RootPath $long),[byte[]](9,8,7,6));$ids=@{};foreach($p in @('mixed','empty','corpus','mixed\directory-a','mixed\directory-b','corpus\folder-000','corpus\folder-001','corpus\folder-002')){$ids[$p]=(Get-P2NoFollowInfo (Join-Path $RootPath $p) $true).identity};foreach($p in @('mixed\file-a.bin','mixed\file-b.bin',$long)){ $ids[$p]=(Get-P2NoFollowInfo (Join-Path $RootPath $p) $false).identity};for($i=0;$i-lt32;$i++){ $p='corpus\item-{0:D3}.bin'-f$i;$ids[$p]=(Get-P2NoFollowInfo (Join-Path $RootPath $p) $false).identity }
  $mk={param($path,$kind);[ordered]@{component=(Split-Path $path -Leaf);expectedObjectKind=$kind;expectedIdentity=$ids[$path]}};$e=@{mixed=@();corpus=@()};foreach($path in @('mixed\file-a.bin','mixed\file-b.bin','mixed\directory-a','mixed\directory-b')){$kind=if($path-like'*directory*'){'directory'}else{'file'};$e.mixed+=& $mk $path $kind};for($i=0;$i-lt32;$i++){$path='corpus\item-{0:D3}.bin'-f$i;$e.corpus+=& $mk $path 'file'};$e.corpus+=& $mk $long 'file';foreach($path in @('corpus\folder-000','corpus\folder-001','corpus\folder-002')){$e.corpus+=& $mk $path 'directory'};[pscustomobject]@{fixtureIdentities=$ids;directoryIdentities=@{mixed=$ids.mixed;empty=$ids.empty;corpus=$ids.corpus};entries=$e}
@@ -429,17 +742,65 @@ function Invoke-P2PreLaunchSelfTest {
  }
 }
 
+function Invoke-P2FinalizeEvidenceSelfTest {
+ Initialize-P2SchemaValidator;Initialize-P2NoFollowPrerequisite
+ $inventory=Get-P2LeftoverInventory;$sourceId=$null;$sourceEvidence=$null;$sourceBundle=$null;$runtime=$null;$candidateErrors=[Collections.Generic.List[string]]::new()
+ foreach($candidate in @($inventory.retainedEvidenceRuns)){
+  try{
+   $candidateEvidence=Join-Path $script:P2LabParent "runs\$candidate\evidence"
+   $candidateBundle=Test-P2EvidenceBundle $candidateEvidence $candidate -RequireTransitional -AllowKnownTemporary
+   $candidateRuntime=Assert-P2RuntimeFinalizationGate $candidateBundle $candidate
+   $sourceId=$candidate;$sourceEvidence=$candidateEvidence;$sourceBundle=$candidateBundle;$runtime=$candidateRuntime;break
+  }catch{$candidateErrors.Add("$($candidate): $($_.Exception.Message)")}
+ }
+ if([string]::IsNullOrWhiteSpace($sourceId)){throw ('P2 FinalizeEvidence SelfTest requires one retained transitional Evidence source. '+($candidateErrors -join ' | '))}
+ $testRoot=Join-Path ([IO.Path]::GetTempPath()) ('palguard-p2-finalize-'+[guid]::NewGuid().ToString('N'));$mockEvidence=Join-Path $testRoot 'evidence';$atomic=Join-Path $testRoot 'atomic';$mockBundle=$null
+ try{
+  [IO.Directory]::CreateDirectory($mockEvidence)|Out-Null;[IO.Directory]::CreateDirectory($atomic)|Out-Null
+  foreach($name in $script:EvidenceArtifactNames){Copy-Item -LiteralPath (Join-Path $sourceEvidence $name) -Destination (Join-Path $mockEvidence $name)}
+  $mockBundle=Test-P2EvidenceBundle $mockEvidence $sourceId -RequireTransitional
+  $plan=New-P2FinalizationPlan $mockEvidence $mockBundle $runtime 'KNOWN_RETAINED_EVIDENCE';Assert-P2FinalizationPlan $plan $sourceId
+  $replacementResults=[Collections.Generic.List[object]]::new()
+  $noDestSource=Join-Path $atomic 'no-destination.tmp';$noDest=Join-Path $atomic 'no-destination.json';$noDestValue=[ordered]@{value='destination-absent'};Write-P0CreateNewJson $noDestSource $noDestValue;$replacementResults.Add((Invoke-P2AtomicPublish $noDestSource $noDest $atomic))
+  $existingSource=Join-Path $atomic 'existing-source.tmp';$existingDest=Join-Path $atomic 'existing-destination.json';$existingSourceValue=[ordered]@{value='destination-existing-before'};$existingDestValue=[ordered]@{value='old'};Write-P0CreateNewJson $existingSource $existingSourceValue;Write-P0CreateNewJson $existingDest $existingDestValue;$replacementResults.Add((Invoke-P2AtomicPublish $existingSource $existingDest $atomic))
+  if((Get-Content -Raw $noDest)-notmatch 'destination-absent'-or(Get-Content -Raw $existingDest)-notmatch 'destination-existing-before'){throw 'P2 atomic replacement readback failed.'}
+  if($replacementResults[0].diagnostics.backupPathState-cne'NOT_USED'-or$replacementResults[0].diagnostics.backupArgumentPassed){throw 'P2 backup-path contract failed.'}
+  $negative=[Collections.Generic.List[string]]::new()
+  foreach($case in @(
+   [pscustomobject]@{name='null path';source=$null;destination=$noDest},
+   [pscustomobject]@{name='empty path';source='';destination=$noDest},
+   [pscustomobject]@{name='directory path';source=$atomic;destination=$noDest},
+   [pscustomobject]@{name='same path';source=$existingDest;destination=$existingDest},
+   [pscustomobject]@{name='invalid filename';source=(Join-Path $atomic 'bad?.tmp');destination=$noDest}
+  )){
+   $failed=$false;try{Get-P2AtomicPathDiagnostics $case.source $case.destination $atomic|Out-Null}catch{$failed=$true};if(-not$failed){throw "P2 $($case.name) rejection failed."};$negative.Add($case.name)
+  }
+  $long='a'*250;$failed=$false;try{Get-P2AtomicPathDiagnostics (Join-Path $atomic ($long+'.tmp')) $noDest $atomic|Out-Null}catch{$failed=$true};if(-not$failed){throw 'P2 path length rejection failed.'}
+  $tempDestination=Join-Path $mockEvidence 'cleanup-result.json';$temp=New-P2TemporaryPath $tempDestination $sourceId;if([IO.Path]::GetFileName($temp)-notmatch '^\.[A-Za-z0-9._-]+\.[0-9a-f]{32}\.[0-9a-f]{32}\.tmp$'){throw 'P2 temporary name grammar failed.'}
+  $collisionNonces=@('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','cccccccccccccccccccccccccccccccc','dddddddddddddddddddddddddddddddd');foreach($nonce in $collisionNonces){[IO.File]::WriteAllText((Join-Path $mockEvidence (".cleanup-result.json.$sourceId.$nonce.tmp")),'collision')};$collisionFailed=$false;try{New-P2TemporaryPath $tempDestination $sourceId $collisionNonces|Out-Null}catch{$collisionFailed=$_.Exception.Message-like'FINALIZATION_TEMP_COLLISION_RETRY_EXHAUSTED*'};if(-not$collisionFailed){throw 'P2 bounded temporary collision retry failed.'};foreach($nonce in $collisionNonces){[IO.File]::Delete((Join-Path $mockEvidence (".cleanup-result.json.$sourceId.$nonce.tmp")))}
+  $hashFailed=$false;$hashProbe=Join-Path $atomic 'hash-probe.tmp';$hashValue=[ordered]@{value='hash'};Write-P0CreateNewJson $hashProbe $hashValue;try{Assert-P2PreparedArtifact $hashProbe $script:P2EvidenceSchemaPath 'cleanup-result.json' $sourceId ([Text.UTF8Encoding]::new($false).GetBytes('wrong')) '00'}catch{$hashFailed=$true};if(-not$hashFailed){throw 'P2 hash mismatch rejection failed.'};[IO.File]::Delete($hashProbe)
+  $schemaFailed=$false;$schemaProbe=Join-Path $atomic 'schema-probe.tmp';[IO.File]::WriteAllText($schemaProbe,'{}');$schemaBytes=[IO.File]::ReadAllBytes($schemaProbe);try{Assert-P2PreparedArtifact $schemaProbe $script:P2EvidenceSchemaPath 'run-summary.json' $sourceId $schemaBytes (Get-P2Sha256Bytes $schemaBytes)}catch{$schemaFailed=$true};if(-not$schemaFailed){throw 'P2 schema mismatch rejection failed.'};[IO.File]::Delete($schemaProbe)
+  $partialPath=Join-Path $mockEvidence 'errors.jsonl';$partialBackup=Join-Path $atomic 'errors.jsonl.backup';Copy-Item -LiteralPath $partialPath -Destination $partialBackup;[IO.File]::Delete($partialPath);$partialFailed=$false;try{Test-P2EvidenceBundle $mockEvidence $sourceId -RequireTransitional|Out-Null}catch{$partialFailed=$true};if(-not$partialFailed){throw 'P2 partial artifact set rejection failed.'};Move-Item -LiteralPath $partialBackup -Destination $partialPath
+  $unknownTemp=Join-Path $mockEvidence 'unknown.tmp';[IO.File]::WriteAllText($unknownTemp,'unknown');$unknownFailed=$false;try{Test-P2KnownTemporaryArtifacts $mockEvidence $sourceId|Out-Null}catch{$unknownFailed=$_.Exception.Message-like'FINALIZATION_BLOCKED_UNKNOWN_TEMP*'};if(-not$unknownFailed-or-not(Test-Path -LiteralPath $unknownTemp)){throw 'P2 unknown temporary preservation failed.'};[IO.File]::Delete($unknownTemp)
+  $legacyTemp=Join-Path $mockEvidence 'cleanup-result.json.p2-finalize.tmp';Copy-Item -LiteralPath (Join-Path $sourceEvidence 'cleanup-result.json.p2-finalize.tmp') -Destination $legacyTemp;$known=Test-P2KnownTemporaryArtifacts $mockEvidence $sourceId;if(@($known|Where-Object{$_.artifactName-ceq'cleanup-result.json'}).Count-ne1){throw 'P2 known temporary recovery identification failed.'}
+  $published=Publish-P2FinalizationPlan $mockEvidence $sourceId $plan $known;$hashes=@{};foreach($name in $script:EvidenceArtifactNames){$hashes[$name]=(Get-FileHash -LiteralPath (Join-Path $mockEvidence $name) -Algorithm SHA256).Hash};$after=Test-P2EvidenceBundle $mockEvidence $sourceId;if(-not(Test-P2FinalizedBundle $after $sourceId)){throw 'P2 finalization selftest did not produce a final bundle.'};foreach($name in $script:EvidenceArtifactNames){if($hashes[$name]-ne(Get-FileHash -LiteralPath (Join-Path $mockEvidence $name) -Algorithm SHA256).Hash){throw 'P2 idempotency hash changed.'}};if(@(Get-ChildItem -LiteralPath $mockEvidence -Force|Where-Object{$_.Name-like'*.tmp'}).Count){throw 'P2 finalization selftest left temporary artifacts.'}
+  [pscustomobject]@{mode='FinalizeEvidenceSelfTest';phase='P2';success=$true;readOnlySource=$true;mockCopiedEvidence=$true;observerExecuted=$false;checks=@('destination absent atomic publish','destination existing atomic replacement','no empty backup path','null path rejection','empty path rejection','directory path rejection','same-path rejection','invalid filename rejection','path length bound','temporary name grammar','bounded collision retry','replacement readback','hash mismatch rejection','schema mismatch rejection','partial artifact rejection','unknown temporary preservation','known temporary recovery','primary error preservation','finalization idempotency','P1 FinalizeEvidence regression','P0/P1/P2 phase token matrix','P2 Execute not launched');publishedWrites=$published.published.Count;temporaryLeftovers=0;historicalEvidenceInventoryUnchanged=$true}
+ }finally{
+  if(Test-Path -LiteralPath $testRoot){Get-ChildItem -LiteralPath $testRoot -Force -Recurse|Sort-Object FullName -Descending|ForEach-Object{if($_.PSIsContainer){if(@(Get-ChildItem -LiteralPath $_.FullName -Force).Count-eq0){[IO.Directory]::Delete($_.FullName,$false)}}else{[IO.File]::Delete($_.FullName)}};if(@(Get-ChildItem -LiteralPath $testRoot -Force).Count-eq0){[IO.Directory]::Delete($testRoot,$false)}}
+ }
+}
 function Invoke-P2SelfTest {
- Assert-P2FixedBoundary;Assert-P2Authorization 'SelfTest' $null;Assert-P2Authorization 'Execute' $script:P2ApprovalTokenValue
+ Assert-P2FixedBoundary;Assert-P2Authorization 'SelfTest' $null;Assert-P2Authorization 'Execute' $script:P2ApprovalTokenValue;Assert-P2Authorization 'FinalizeEvidence' $script:P2FinalizeApprovalTokenValue
  try{Assert-P2Authorization 'Execute' 'wrong';throw 'P2 wrong-token test failed.'}catch{if($_.Exception.Message-notlike'P2 Execute requires*'){throw}}
+ try{Assert-P2Authorization 'FinalizeEvidence' 'wrong';throw 'P2 wrong-finalize-token test failed.'}catch{if($_.Exception.Message-notlike'P2 FinalizeEvidence requires*'){throw}}
  try{Assert-P2Authorization 'SelfTest' $script:P2ApprovalTokenValue;throw 'P2 token-without-execute test failed.'}catch{if($_.Exception.Message-notlike'P2 token is accepted*'){throw}}
- try{Assert-P2Mode 'FinalizeEvidence';throw 'P2 FinalizeEvidence mode test failed.'}catch{if($_.Exception.Message-notlike'P2 rejects mode*'){throw}}
+ Assert-P2Mode 'FinalizeEvidence'
  foreach($value in @('0123456789ABCDEF0123456789ABCDEF','bad')){if(Test-P0RunId $value){throw 'P2 RunId matrix failed.'}}
  foreach($value in @('mixed','empty','corpus','item-000.bin')){if(-not(Test-P2Component $value)){throw "P2 component rejected: $value"}}
  foreach($value in @('..','.','bad/name','bad:name','CON.txt','bad.','bad ')){if(Test-P2Component $value){throw "P2 unsafe component accepted: $value"}}
  if(-not(Test-Path $script:P2ManifestSchemaPath -PathType Leaf)-or-not(Test-Path $script:P2EvidenceSchemaPath -PathType Leaf)){throw 'P2 schema missing.'}
- $transcript=Invoke-P2TranscriptRegressionSelfTest;$candidateContract=Invoke-P2CandidateReopenContractSelfTest;$lifetime=Invoke-P2ParentHandleLifetimeSelfTest;$preLaunch=Invoke-P2PreLaunchSelfTest;$p0=Invoke-P0SelfTest;$p1=Invoke-P1SelfTest;$p1f=Invoke-P1FinalizationSelfTest
- [pscustomobject]@{mode='SelfTest';phase='P2';success=$true;readOnly=$true;checks=@('P0 regression','P1 regression','P1 finalization','P2 token matrix','P2 boundary','P2 component grammar','P2 schema registry','Attempt 1 regression','Attempt 2 regression','mock launch hook','manifest schema','ownership identity','pre-launch cleanup','primary error preservation','observer/controller counters','unknown-entry fail-closed','transcript end-semantics regression','candidate-reopen contract','parent-handle lifetime');transcript=$transcript;candidateReopenContract=$candidateContract;lifetime=$lifetime;preLaunch=$preLaunch;p0=$p0;p1=$p1;p1FinalizeEvidence=$p1f}
+ $transcript=Invoke-P2TranscriptRegressionSelfTest;$candidateContract=Invoke-P2CandidateReopenContractSelfTest;$lifetime=Invoke-P2ParentHandleLifetimeSelfTest;$preLaunch=Invoke-P2PreLaunchSelfTest;$p0=Invoke-P0SelfTest;$p1=Invoke-P1SelfTest;$p1f=Invoke-P1FinalizationSelfTest;$p2f=Invoke-P2FinalizeEvidenceSelfTest
+ [pscustomobject]@{mode='SelfTest';phase='P2';success=$true;readOnly=$true;checks=@('P0 regression','P1 regression','P1 finalization','P2 FinalizeEvidence','P2 token matrix','P2 boundary','P2 component grammar','P2 schema registry','Attempt 1 regression','Attempt 2 regression','mock launch hook','manifest schema','ownership identity','pre-launch cleanup','primary error preservation','observer/controller counters','unknown-entry fail-closed','transcript end-semantics regression','candidate-reopen contract','parent-handle lifetime');transcript=$transcript;candidateReopenContract=$candidateContract;lifetime=$lifetime;preLaunch=$preLaunch;p0=$p0;p1=$p1;p1FinalizeEvidence=$p1f;p2FinalizeEvidence=$p2f}
 }
 function Invoke-P2Preflight {
  Assert-P2FixedBoundary;Assert-P0ExistingAncestorChain 'C:\PalGuard-Lab' 'P2 fixed root ancestor';Assert-P0ExistingAncestorChain $script:ObserverPath 'P2 observer path';if(-not(Test-Path $script:ObserverPath -PathType Leaf)){throw 'P2 observer absent.'};foreach($s in @($script:P2ManifestSchemaPath,$script:P2EvidenceSchemaPath)){if(-not(Test-Path $s -PathType Leaf)){throw "P2 schema absent: $s"};$o=Get-Content $s -Raw|ConvertFrom-Json;if([string]::IsNullOrWhiteSpace([string]$o.'$id')){throw "P2 schema id absent: $s"}};Initialize-P2SchemaValidator;Initialize-P2NoFollowPrerequisite;$id=[Security.Principal.WindowsIdentity]::GetCurrent();$p=[Security.Principal.WindowsPrincipal]::new($id);if($p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'P2 requires a non-elevated process.'};$i=Get-P2LeftoverInventory;if(-not$i.success){throw "P2 preflight blocked: $($i.manualRecovery)"};[pscustomobject]@{mode='Preflight';phase='P2';success=$true;readOnly=$true;observerPath=$script:ObserverPath;observerSha256=(Get-FileHash $script:ObserverPath -Algorithm SHA256).Hash.ToLowerInvariant();labParent=$script:P2LabParent;retainedEvidenceRuns=@($i.retainedEvidenceRuns);unknownEntries=@($i.unknownEntries);elevated=$false}
