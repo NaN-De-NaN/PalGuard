@@ -210,10 +210,12 @@ bool IsValidP2Component(const std::wstring_view component) noexcept {
 bool ParseP2DirectoryBuffer(const std::vector<std::uint8_t>& buffer,
                             std::vector<P2ParsedDirectoryEntry>& entries,
                             std::uint64_t& bytesConsumed,
-                            OperationError& error) noexcept {
+                            OperationError& error,
+                            P2ParserTrace* trace) noexcept {
   entries.clear();
   bytesConsumed = 0U;
   error = {};
+  if (trace != nullptr) *trace = {};
   try {
     const std::size_t headerSize = offsetof(FILE_ID_EXTD_DIR_INFO, FileName);
     if (buffer.size() < headerSize) {
@@ -231,6 +233,7 @@ bool ParseP2DirectoryBuffer(const std::vector<std::uint8_t>& buffer,
       const auto* info = reinterpret_cast<const FILE_ID_EXTD_DIR_INFO*>(buffer.data() + offset);
       const std::uint64_t next = info->NextEntryOffset;
       const std::uint64_t nameBytes = info->FileNameLength;
+      if (trace != nullptr) trace->nextEntryOffsets.push_back(static_cast<std::uint32_t>(next));
       if ((nameBytes & 1U) != 0U || nameBytes == 0U || nameBytes > kP2MaximumComponentBytes ||
           nameBytes > std::numeric_limits<std::size_t>::max() - headerSize) {
         error = MakeInputError(ErrorFamily::InputInvalid);
@@ -293,6 +296,10 @@ bool ParseP2DirectoryBuffer(const std::vector<std::uint8_t>& buffer,
             return false;
           }
         }
+        if (trace != nullptr) {
+          trace->finalRecordOffset = offset;
+          trace->accepted = true;
+        }
         return true;
       }
       if (static_cast<std::size_t>(next) < span || offset + static_cast<std::size_t>(next) <= offset) {
@@ -330,7 +337,8 @@ P2RunObservation ObserveP2(const P2Manifest& manifest) noexcept {
       static_cast<void>(observation.evidenceSink.handle.Close());
       return observation;
     }
-    bool failed = false;
+
+    bool fatalFailure = false;
     for (const P2ManifestCase& manifestCase : manifest.cases) {
       P2CaseObservation current;
       current.manifestCase = manifestCase;
@@ -338,7 +346,8 @@ P2RunObservation ObserveP2(const P2Manifest& manifest) noexcept {
       if (!current.directory.success) {
         current.supportState = current.directory.error.supportState;
         current.error = current.directory.error;
-        failed = true;
+        current.reasonCode = ToString(current.error.family);
+        fatalFailure = true;
         observation.cases.push_back(std::move(current));
         continue;
       }
@@ -346,11 +355,13 @@ P2RunObservation ObserveP2(const P2Manifest& manifest) noexcept {
           !IsDirectory(current.directory.tag) || !IsOrdinary(current.directory.tag)) {
         current.supportState = SupportState::Failed;
         current.error = MakeInputError(ErrorFamily::RootIdentityMismatch);
-        failed = true;
+        current.reasonCode = "ROOT_IDENTITY_MISMATCH";
+        fatalFailure = true;
         static_cast<void>(current.directory.handle.Close());
         observation.cases.push_back(std::move(current));
         continue;
       }
+
       std::vector<P2ParsedDirectoryEntry> finalEntries;
       const bool isSmallBuffer = manifestCase.caseId == "LAB-ENUM-02";
       const bool isRestart = manifestCase.caseId == "LAB-ENUM-03";
@@ -359,16 +370,24 @@ P2RunObservation ObserveP2(const P2Manifest& manifest) noexcept {
       std::size_t growths = 0U;
       std::size_t informationClass = kFileIdExtdDirectoryInfo;
       bool restartRequested = false;
-      bool firstCall = true;
+      bool restartCompleted = false;
       std::wstring restartFirst;
+      P2EnumerationState state = P2EnumerationState::NotStarted;
       bool done = false;
+      bool caseFatal = false;
+      bool caseUnverified = false;
+
       while (!done) {
         if (current.calls.size() >= kP2MaximumEnumerationCallsPerCase) {
           current.error = MakeInputError(ErrorFamily::ObservationLimitExceeded);
-          current.supportState = SupportState::Failed;
-          failed = true;
+          current.error.supportState = SupportState::Unverified;
+          current.supportState = SupportState::Unverified;
+          current.reasonCode = "ENUMERATION_TERMINAL_SEMANTICS_UNVERIFIED";
+          state = P2EnumerationState::Failed;
+          caseUnverified = true;
           break;
         }
+        if (state == P2EnumerationState::NotStarted) state = P2EnumerationState::Enumerating;
         std::vector<std::uint8_t> buffer(static_cast<std::size_t>(capacity), 0U);
         P2EnumerationCall call;
         call.caseId = manifestCase.caseId;
@@ -377,6 +396,7 @@ P2RunObservation ObserveP2(const P2Manifest& manifest) noexcept {
         call.informationClass = static_cast<std::uint32_t>(informationClass);
         call.restartRequested = restartRequested;
         call.bufferCapacity = capacity;
+        call.enumerationState = state;
         SetLastError(ERROR_SUCCESS);
         const BOOL raw = GetFileInformationByHandleEx(current.directory.handle.get(),
                                                        static_cast<FILE_INFO_BY_HANDLE_CLASS>(informationClass),
@@ -388,24 +408,33 @@ P2RunObservation ObserveP2(const P2Manifest& manifest) noexcept {
         std::vector<P2ParsedDirectoryEntry> parsed;
         std::uint64_t consumed = 0U;
         OperationError parseError;
-        if (raw == FALSE && rawError == kErrorNoMoreFiles) {
+        P2ParserTrace trace;
+
+        if (raw == FALSE && rawError == kErrorNoMoreFiles && !restartRequested &&
+            (state == P2EnumerationState::Enumerating || state == P2EnumerationState::BatchAccepted)) {
           call.explicitEnd = true;
+          call.enumerationState = P2EnumerationState::TerminalObserved;
           call.supportState = SupportState::Supported;
-          call.reasonCode = "EXPLICIT_END";
-          current.calls.push_back(call);
+          call.reasonCode = "TERMINAL_CANDIDATE";
+          current.supportState = SupportState::Supported;
+          current.calls.push_back(std::move(call));
+          state = P2EnumerationState::TerminalObserved;
           current.explicitEnd = true;
           done = true;
           continue;
         }
         if (raw == FALSE && IsShortage(rawError)) {
+          call.enumerationState = P2EnumerationState::Enumerating;
           call.supportState = SupportState::Supported;
           call.reasonCode = "BOUNDED_BUFFER_GROWTH";
-          current.calls.push_back(call);
+          current.calls.push_back(std::move(call));
           if (growths >= kMaximumGrowths || capacity >= kP2MaximumEnumerationBufferBytes) {
             current.error = MakeInputError(ErrorFamily::ObservationLimitExceeded);
+            current.error.supportState = SupportState::Unverified;
             current.supportState = SupportState::Unverified;
-            current.error.family = ErrorFamily::ObservationLimitExceeded;
-            failed = false;
+            current.reasonCode = "ENUMERATION_TERMINAL_SEMANTICS_UNVERIFIED";
+            state = P2EnumerationState::Failed;
+            caseUnverified = true;
             break;
           }
           ++growths;
@@ -413,92 +442,146 @@ P2RunObservation ObserveP2(const P2Manifest& manifest) noexcept {
           continue;
         }
         if (raw == FALSE) {
-          call.supportState = IsUnsupportedWin32Error(rawError) ? SupportState::Unsupported : SupportState::Failed;
-          call.reasonCode = IsUnsupportedWin32Error(rawError) ? "LAB_UNSUPPORTED_INFORMATION_CLASS" : "UNEXPECTED_WIN32_ERROR";
-          current.calls.push_back(call);
+          call.enumerationState = P2EnumerationState::Failed;
+          call.supportState = IsUnsupportedWin32Error(rawError) ? SupportState::Unsupported : SupportState::Unverified;
+          call.reasonCode = IsUnsupportedWin32Error(rawError)
+                                ? "ENUMERATION_INFORMATION_CLASS_UNSUPPORTED"
+                                : "ENUMERATION_TERMINAL_SEMANTICS_UNVERIFIED";
+          current.calls.push_back(std::move(call));
           current.error = MakeWin32Error(rawError);
-          current.error.supportState = call.supportState;
-          if (call.supportState == SupportState::Unsupported) current.error.family = ErrorFamily::CapabilityUnsupported;
-          if (call.supportState == SupportState::Failed) failed = true;
+          current.error.supportState = IsUnsupportedWin32Error(rawError) ? SupportState::Unsupported : SupportState::Unverified;
+          current.supportState = current.error.supportState;
+          current.reasonCode = "ENUMERATION_TERMINAL_SEMANTICS_UNVERIFIED";
+          state = P2EnumerationState::Failed;
+          caseUnverified = true;
           break;
         }
-        if (!ParseP2DirectoryBuffer(buffer, parsed, consumed, parseError)) {
+        if (!ParseP2DirectoryBuffer(buffer, parsed, consumed, parseError, &trace)) {
+          call.enumerationState = P2EnumerationState::Failed;
+          call.parserAccepted = trace.accepted;
+          call.partialRecord = trace.partialRecord;
+          call.nextEntryOffsets = std::move(trace.nextEntryOffsets);
+          call.finalRecordOffset = trace.finalRecordOffset;
           call.supportState = SupportState::Failed;
           call.reasonCode = "MALFORMED_DIRECTORY_RECORD";
-          current.calls.push_back(call);
+          current.calls.push_back(std::move(call));
           current.error = parseError;
-          failed = true;
+          current.reasonCode = "MALFORMED_DIRECTORY_RECORD";
+          current.supportState = SupportState::Failed;
+          state = P2EnumerationState::Failed;
+          caseFatal = true;
           break;
         }
         call.bytesObserved = consumed;
         call.recordsObserved = parsed.size();
-        call.supportState = SupportState::Supported;
-        call.reasonCode = firstCall ? "RECORDS_OBSERVED" : "CONTINUATION_RECORDS";
-        current.calls.push_back(call);
-        if (parsed.empty()) {
-          current.error = MakeInputError(ErrorFamily::ArtifactIncomplete);
-          current.supportState = SupportState::Failed;
-          failed = true;
-          break;
+        call.parserAccepted = trace.accepted;
+        call.partialRecord = trace.partialRecord;
+        call.nextEntryOffsets = std::move(trace.nextEntryOffsets);
+        call.finalRecordOffset = trace.finalRecordOffset;
+        call.candidateNames.reserve(parsed.size());
+        for (const P2ParsedDirectoryEntry& entry : parsed) {
+          call.candidateNames.push_back(ToUtf8(entry.component));
         }
-        if (isRestart && firstCall) {
-          restartFirst = parsed.front().component;
-          if (parsed.size() >= manifestCase.expectedEntries.size()) {
+        if (parsed.empty()) {
+          call.enumerationState = P2EnumerationState::Enumerating;
+          call.supportState = SupportState::Supported;
+          call.reasonCode = restartRequested ? "RESTART_BATCH_WITHOUT_CANDIDATE" : "EMPTY_BATCH_CONTINUE";
+          current.calls.push_back(std::move(call));
+          if (restartRequested) {
             current.error = MakeInputError(ErrorFamily::ArtifactIncomplete);
-            current.supportState = SupportState::Failed;
-            failed = true;
+            current.error.supportState = SupportState::Unverified;
+            current.supportState = SupportState::Unverified;
+            current.reasonCode = "ENUMERATION_TERMINAL_SEMANTICS_UNVERIFIED";
+            state = P2EnumerationState::Failed;
+            caseUnverified = true;
             break;
           }
-          firstCall = false;
-          informationClass = kFileIdExtdDirectoryRestartInfo;
+          continue;
+        }
+
+        state = P2EnumerationState::BatchAccepted;
+        call.enumerationState = state;
+        call.supportState = SupportState::Supported;
+        call.reasonCode = restartRequested ? "RESTART_RECORDS" :
+                           (finalEntries.empty() ? "RECORDS_OBSERVED" : "CONTINUATION_RECORDS");
+        current.calls.push_back(std::move(call));
+        if (isRestart && !restartRequested && !restartCompleted) {
+          restartFirst = parsed.front().component;
           restartRequested = true;
+          informationClass = kFileIdExtdDirectoryRestartInfo;
           capacity = 4096U;
           continue;
         }
-        if (isRestart && restartRequested && finalEntries.empty() && parsed.front().component != restartFirst) {
-          current.error = MakeInputError(ErrorFamily::RootIdentityMismatch);
-          current.error.family = ErrorFamily::UnexpectedWin32Error;
-          current.supportState = SupportState::Failed;
-          failed = true;
-          break;
+        if (isRestart && restartRequested) {
+          if (parsed.front().component != restartFirst) {
+            current.error = MakeInputError(ErrorFamily::RootIdentityMismatch);
+            current.error.family = ErrorFamily::UnexpectedWin32Error;
+            current.reasonCode = "RESTART_FIRST_ENTRY_MISMATCH";
+            current.supportState = SupportState::Failed;
+            state = P2EnumerationState::Failed;
+            caseFatal = true;
+            break;
+          }
+          restartRequested = false;
+          restartCompleted = true;
+          informationClass = kFileIdExtdDirectoryInfo;
         }
         finalEntries.insert(finalEntries.end(), parsed.begin(), parsed.end());
         if (finalEntries.size() > kP2MaximumEntriesPerCase) {
           current.error = MakeInputError(ErrorFamily::ObservationLimitExceeded);
+          current.reasonCode = "OBSERVATION_LIMIT_EXCEEDED";
           current.supportState = SupportState::Failed;
-          failed = true;
+          state = P2EnumerationState::Failed;
+          caseFatal = true;
           break;
         }
-        firstCall = false;
       }
-      if (!failed && current.error.supportState == SupportState::Unverified && !current.explicitEnd &&
-          current.supportState == SupportState::Unverified) {
-        if (!current.calls.empty() && current.calls.back().rawSucceeded && current.calls.back().recordsObserved > 0U) {
-          // A bounded unsupported/unknown status is retained as UNVERIFIED; no retry-to-success is attempted.
-        }
+
+      current.enumerationState = state;
+      if (!current.directory.handle.Close()) {
+        current.error = MakeWin32Error(current.directory.handle.close_result().rawWin32Error);
+        current.error.family = ErrorFamily::CleanupFailed;
+        current.reasonCode = "CLEANUP_FAILED";
+        current.supportState = SupportState::Failed;
+        caseFatal = true;
       }
-      if (!failed && current.supportState != SupportState::Unsupported && current.error.family != ErrorFamily::ObservationLimitExceeded) {
-        std::set<std::string> names;
-        for (const P2ParsedDirectoryEntry& entry : finalEntries) {
-          const std::string component = ToUtf8(entry.component);
-          if (component.empty() || !names.insert(LowerAscii(component)).second) {
-            current.error = MakeInputError(ErrorFamily::ArtifactIncomplete);
-            current.error.family = ErrorFamily::UnexpectedWin32Error;
-            current.supportState = SupportState::Failed;
-            failed = true;
-            break;
-          }
-        }
+      if (caseFatal) {
+        fatalFailure = true;
+        observation.cases.push_back(std::move(current));
+        continue;
       }
-      if (!failed && current.supportState != SupportState::Unsupported && current.error.family != ErrorFamily::ObservationLimitExceeded) {
-        if (finalEntries.size() != manifestCase.expectedEntries.size()) {
+      if (caseUnverified || current.supportState == SupportState::Unsupported ||
+          current.supportState == SupportState::Unverified || state != P2EnumerationState::TerminalObserved ||
+          restartRequested) {
+        current.error.supportState = current.supportState == SupportState::Unsupported
+                                         ? SupportState::Unsupported : SupportState::Unverified;
+        current.reasonCode = "ENUMERATION_TERMINAL_SEMANTICS_UNVERIFIED";
+        current.supportState = current.error.supportState;
+        observation.cases.push_back(std::move(current));
+        continue;
+      }
+
+      std::set<std::string> names;
+      for (const P2ParsedDirectoryEntry& entry : finalEntries) {
+        const std::string component = ToUtf8(entry.component);
+        if (component.empty() || !names.insert(LowerAscii(component)).second) {
           current.error = MakeInputError(ErrorFamily::ArtifactIncomplete);
-          current.error.family = ErrorFamily::ArtifactIncomplete;
+          current.error.family = ErrorFamily::UnexpectedWin32Error;
+          current.reasonCode = "DUPLICATE_OR_INVALID_ENTRY";
           current.supportState = SupportState::Failed;
-          failed = true;
+          fatalFailure = true;
+          caseFatal = true;
+          break;
         }
       }
-      if (!failed && current.supportState != SupportState::Unsupported && current.error.family != ErrorFamily::ObservationLimitExceeded) {
+      if (!caseFatal && finalEntries.size() != manifestCase.expectedEntries.size()) {
+        current.error = MakeInputError(ErrorFamily::ArtifactIncomplete);
+        current.reasonCode = "ENTRY_SET_MISMATCH";
+        current.supportState = SupportState::Failed;
+        fatalFailure = true;
+        caseFatal = true;
+      }
+      if (!caseFatal) {
         for (std::size_t index = 0U; index < finalEntries.size(); ++index) {
           const P2ParsedDirectoryEntry& entry = finalEntries[index];
           const std::string component = ToUtf8(entry.component);
@@ -506,9 +589,10 @@ P2RunObservation ObserveP2(const P2Manifest& manifest) noexcept {
                                              [&](const P2ManifestEntry& item) { return item.component == component; });
           if (expected == manifestCase.expectedEntries.end()) {
             current.error = MakeInputError(ErrorFamily::ArtifactIncomplete);
-            current.error.family = ErrorFamily::ArtifactIncomplete;
+            current.reasonCode = "UNEXPECTED_ENTRY";
             current.supportState = SupportState::Failed;
-            failed = true;
+            fatalFailure = true;
+            caseFatal = true;
             break;
           }
           P2CandidateObservation candidate;
@@ -526,8 +610,10 @@ P2RunObservation ObserveP2(const P2Manifest& manifest) noexcept {
             current.candidates.push_back(candidate);
             current.error = reopened.error;
             current.error.family = ErrorFamily::EntryNotFound;
+            current.reasonCode = "LAB_ENTRY_DISAPPEARED";
             current.supportState = SupportState::Failed;
-            failed = true;
+            fatalFailure = true;
+            caseFatal = true;
             break;
           }
           candidate.reopenSucceeded = true;
@@ -554,54 +640,54 @@ P2RunObservation ObserveP2(const P2Manifest& manifest) noexcept {
           current.candidates.push_back(candidate);
           if (candidate.supportState != SupportState::Supported) {
             current.error = MakeInputError(ErrorFamily::RootIdentityMismatch);
+            current.reasonCode = candidate.reasonCode;
             current.supportState = SupportState::Failed;
-            failed = true;
+            fatalFailure = true;
+            caseFatal = true;
             break;
           }
         }
       }
-      if (!current.directory.handle.Close()) {
-        current.error = MakeWin32Error(current.directory.handle.close_result().rawWin32Error);
-        current.error.family = ErrorFamily::CleanupFailed;
-        current.supportState = SupportState::Failed;
-        failed = true;
-      }
-      if (!failed && current.supportState != SupportState::Unsupported && current.supportState != SupportState::Unverified) {
+      if (!caseFatal) {
         current.manifestMatches = current.candidates.size() == manifestCase.expectedEntries.size();
         current.observationSucceeded = current.manifestMatches && current.explicitEnd;
         current.supportState = current.observationSucceeded ? SupportState::Supported : SupportState::Failed;
         if (!current.observationSucceeded) {
           current.error = MakeInputError(ErrorFamily::ArtifactIncomplete);
-          failed = true;
+          current.reasonCode = "ARTIFACT_INCOMPLETE";
+          fatalFailure = true;
         } else {
           current.error.supportState = SupportState::Supported;
           current.error.family = ErrorFamily::HostStateUnknown;
+          current.reasonCode = "EXPLICIT_END";
         }
       }
-      if (current.supportState == SupportState::Unverified && current.error.family == ErrorFamily::HostStateUnknown) {
-        current.error.supportState = SupportState::Unverified;
-        current.error.family = ErrorFamily::ObservationLimitExceeded;
-      }
+      if (caseFatal) fatalFailure = true;
       observation.cases.push_back(std::move(current));
     }
     if (!observation.root.handle.Close()) {
       observation.error = MakeWin32Error(observation.root.handle.close_result().rawWin32Error);
       observation.error.family = ErrorFamily::CleanupFailed;
-      failed = true;
+      fatalFailure = true;
     }
-    observation.observerHandlesClosed = observation.root.handle.close_result().succeeded && true;
+    observation.observerHandlesClosed = observation.root.handle.close_result().succeeded;
     for (const P2CaseObservation& item : observation.cases) {
-      if (item.directory.handle.close_result().attempted && !item.directory.handle.close_result().succeeded) observation.observerHandlesClosed = false;
+      if (item.directory.handle.close_result().attempted && !item.directory.handle.close_result().succeeded) {
+        observation.observerHandlesClosed = false;
+      }
       for (const P2CandidateObservation& candidate : item.candidates) {
         if (!candidate.handleClose.attempted || !candidate.handleClose.succeeded) observation.observerHandlesClosed = false;
       }
     }
-    if (!observation.observerHandlesClosed) failed = true;
+    if (!observation.observerHandlesClosed) fatalFailure = true;
     observation.observationCompleted = true;
-    observation.observationSucceeded = !failed;
-    observation.supportState = failed ? SupportState::Failed : AggregateState(observation.cases);
+    observation.observationSucceeded = !fatalFailure;
+    observation.supportState = fatalFailure ? SupportState::Failed : AggregateState(observation.cases);
     observation.error.supportState = observation.supportState;
-    if (!failed) observation.error.family = observation.supportState == SupportState::Supported ? ErrorFamily::HostStateUnknown : ErrorFamily::CapabilityUnsupported;
+    if (!fatalFailure) {
+      observation.error.family = observation.supportState == SupportState::Supported
+                                    ? ErrorFamily::HostStateUnknown : ErrorFamily::CapabilityUnsupported;
+    }
     return observation;
   } catch (...) {
     observation.supportState = SupportState::Failed;
@@ -609,7 +695,6 @@ P2RunObservation ObserveP2(const P2Manifest& manifest) noexcept {
     return observation;
   }
 }
-
 int RunP2(const int argc, wchar_t* const argv[]) noexcept {
   if (argc != 3 || argv == nullptr || argv[1] == nullptr || argv[2] == nullptr ||
       std::wstring_view(argv[1]) != L"--phase=P2") return 2;

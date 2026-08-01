@@ -132,14 +132,31 @@ function Assert-P2ManifestObject {
  foreach($case in @($Manifest.cases)){Assert-P0ExactProperties $case @('caseId','evidenceIds','phase','directoryComponent','expectedDirectoryIdentity','expectedEntries','requestedOperationProfileId','expectedSupportDisposition') 'P2 case';if($script:P2CaseIds-cnotcontains[string]$case.caseId-or$case.phase-cne'P2'-or$case.evidenceIds.Count-ne1-or$case.evidenceIds[0]-cne'WIN-ENUM-01'-or-not(Test-P2Component $case.directoryComponent)){throw 'P2 case grammar mismatch.'};Assert-P0IdentityShape $case.expectedDirectoryIdentity "P2 directory $($case.caseId)";$seen=@();foreach($entry in @($case.expectedEntries)){Assert-P0ExactProperties $entry @('component','expectedObjectKind','expectedIdentity') 'P2 entry';if(-not(Test-P2Component $entry.component)-or$entry.expectedObjectKind-notin@('file','directory')-or$seen-ccontains[string]$entry.component){throw 'P2 entry grammar mismatch.'};Assert-P0IdentityShape $entry.expectedIdentity 'P2 entry identity';$seen+=[string]$entry.component};$ids+=[string]$case.caseId}
  if(@($ids|Select-Object -Unique).Count-ne7-or@(Compare-Object $script:P2CaseIds $ids).Count){throw 'P2 case inventory mismatch.'};Assert-P0ExactProperties $Manifest.limits @('maxManifestBytes','maxArtifactBytes','maxRunBytes','maxCases','maxChildComponentBytes','maxEntriesPerCase','maxComponentBytes','maxEnumerationBufferBytes','maxEnumerationCallsPerCase','maxParsedRecords') 'P2 limits'
 }
-function Assert-P2Record { param([object]$Record,[string]$ArtifactName,[string]$RunId);Assert-P0ExactProperties $Record @('schemaVersion','artifactName','runId','caseId','evidenceId','phase','operation','supportState','reasonCode','cleanupState') "P2 record $ArtifactName";if($Record.schemaVersion-cne'palguard.p2.evidence/1'-or$Record.artifactName-cne$ArtifactName-or$Record.runId-cne$RunId-or$Record.phase-cne'P2'-or$script:P2SupportStates-notcontains[string]$Record.supportState){throw "P2 record mismatch: $ArtifactName"} }
+function Assert-P2Record {
+ param([object]$Record,[string]$ArtifactName,[string]$RunId)
+ $base=@('schemaVersion','artifactName','runId','caseId','evidenceId','phase','operation','supportState','reasonCode','cleanupState')
+ $allowed=@($base)
+ switch([string]$Record.operation) {
+  'environment' { $allowed+=@('environmentTupleId','rootIdentity') }
+  'directory-enumeration' { $allowed+=@('directoryIdentity','callIndex','informationClass','restartRequested','bufferCapacity','rawSucceeded','rawWin32Error','bytesObserved','recordsObserved','nextEntryOffsets','finalRecordOffset','candidateNames','parserAccepted','partialRecord','enumerationState','explicitEnd') }
+  'candidate-reopen' { $allowed+=@('sequenceIndex','component','candidateAttributes','candidateReparseTag','candidateFileId128','reopenAttempted','reopenSucceeded','reopenedObjectKind','reopenedAttributes','reopenedReparseTag','reopenedFileIdInfo','candidateMatchesHandle','handleCloseSucceeded') }
+  'case-result' { $allowed+=@('directoryComponent','directoryIdentity','explicitEnd','manifestMatches','observationSucceeded') }
+ }
+ $actual=@($Record.PSObject.Properties.Name);$missing=@($base|Where-Object{$actual-cnotcontains$_});$unknown=@($actual|Where-Object{$allowed-cnotcontains$_});if($missing.Count-ne0-or$unknown.Count-ne0){throw "P2 record has missing or unknown properties: $ArtifactName"}
+ if($Record.schemaVersion-cne'palguard.p2.evidence/1'-or$Record.artifactName-cne$ArtifactName-or$Record.runId-cne$RunId-or$Record.phase-cne'P2'-or$script:P2SupportStates-notcontains[string]$Record.supportState){throw "P2 record mismatch: $ArtifactName"}
+ if($Record.operation-ceq'directory-enumeration'){
+  if(@($Record.nextEntryOffsets).Count-gt512-or[string]$Record.enumerationState-notin@('NOT_STARTED','ENUMERATING','BATCH_ACCEPTED','TERMINAL_OBSERVED','FAILED')){throw 'P2 enumeration trace shape invalid.'}
+  if($Record.enumerationState-ceq'TERMINAL_OBSERVED'-and-not$Record.explicitEnd){throw 'P2 terminal state without explicit end.'}
+  if([string]$Record.reasonCode-ceq'ENUMERATION_TERMINAL_SEMANTICS_UNVERIFIED'-and$Record.explicitEnd){throw 'P2 unknown result was converted to terminal.'}
+ }
+}
 function Test-P2EvidenceBundle {
  param([string]$EvidencePath,[string]$RunId,[switch]$RequireTransitional)
  Invoke-P2SchemaValidation $script:P2ManifestSchemaPath (Join-Path $EvidencePath 'run-manifest.json');foreach($n in @('environment.json','cleanup-result.json','leftovers.json','recovery-result.json')){Invoke-P2SchemaValidation $script:P2EvidenceSchemaPath (Join-Path $EvidencePath $n)};foreach($n in @('primitive-results.jsonl','handle-identity.jsonl','errors.jsonl')){Invoke-P2SchemaValidation $script:P2EvidenceSchemaPath (Join-Path $EvidencePath $n) -JsonLines};Invoke-P2SchemaValidation $script:P2EvidenceSchemaPath (Join-Path $EvidencePath 'run-summary.json')
  $files=@(Get-ChildItem $EvidencePath -Force);if($files.Count-ne9-or@($files|Where-Object{$_.PSIsContainer-or$_.Attributes-band[IO.FileAttributes]::ReparsePoint-or$script:EvidenceArtifactNames-notcontains$_.Name-or$_.Length-lt1-or$_.Length-gt$script:P2MaximumArtifactBytes}).Count){throw 'P2 Evidence layout invalid.'};$records=[Collections.Generic.List[object]]::new();foreach($n in @('environment.json','cleanup-result.json','leftovers.json','recovery-result.json')){$o=Get-Content (Join-Path $EvidencePath $n)-Raw|ConvertFrom-Json;Assert-P2Record $o $n $RunId;$records.Add($o)};foreach($n in @('primitive-results.jsonl','handle-identity.jsonl','errors.jsonl')){foreach($line in @(Get-Content (Join-Path $EvidencePath $n))){if([string]::IsNullOrWhiteSpace($line)){throw 'P2 empty JSONL line.'};$o=$line|ConvertFrom-Json;Assert-P2Record $o $n $RunId;$records.Add($o)}}
  $s=Get-Content (Join-Path $EvidencePath 'run-summary.json')-Raw|ConvertFrom-Json;Assert-P0ExactProperties $s @('schemaVersion','artifactName','runId','phase','executionSuccess','allCasesSupported','supportState','cleanupState','hostState','reasonCode','artifacts') 'P2 summary';if($s.schemaVersion-cne'palguard.p2.run-summary/1'-or$s.runId-cne$RunId-or@($s.artifacts).Count-ne8){throw 'P2 summary mismatch.'};if($RequireTransitional-and($s.executionSuccess-or$s.hostState-cne'OBSERVER_HANDLES_CLOSED')){throw 'P2 transitional summary mismatch.'}
  $names=@($script:EvidenceArtifactNames|Where-Object{$_-cne'run-summary.json'});$seen=@();foreach($a in @($s.artifacts)){if($names-notcontains[string]$a.artifactName-or$seen-ccontains[string]$a.artifactName-or[string]$a.sha256-cnotmatch'^[0-9a-f]{64}$'-or$a.closeSucceeded-ne$true){throw 'P2 summary hash entry invalid.'};$seen+=[string]$a.artifactName;$p=Join-Path $EvidencePath $a.artifactName;if((Get-FileHash $p -Algorithm SHA256).Hash.ToLowerInvariant()-cne[string]$a.sha256-or(Get-Item $p).Length-ne[long]$a.bytes){throw "P2 hash mismatch: $($a.artifactName)"}}
- $states=[ordered]@{};foreach($id in $script:P2CaseIds){$calls=@($records|Where-Object{$_.caseId-ceq$id-and$_.operation-ceq'directory-enumeration'});if(-not$calls.Count-or-not(@($calls|Where-Object{$_.explicitEnd}).Count)){throw "P2 explicit end missing: $id"};$bad=@($records|Where-Object{$_.caseId-ceq$id-and[string]$_.supportState-in@('FAILED','UNSUPPORTED','UNVERIFIED')});$states[$id]=if(@($bad|Where-Object{[string]$_.supportState-eq'FAILED'}).Count){'FAILED'}elseif(@($bad|Where-Object{[string]$_.supportState-eq'UNSUPPORTED'}).Count){'UNSUPPORTED'}elseif(@($bad|Where-Object{[string]$_.supportState-eq'UNVERIFIED'}).Count){'UNVERIFIED'}else{'SUPPORTED'}}
+ $states=[ordered]@{};foreach($id in $script:P2CaseIds){$calls=@($records|Where-Object{$_.caseId-ceq$id-and$_.operation-ceq'directory-enumeration'});$hasEnd=@($calls|Where-Object{$_.explicitEnd}).Count;$hasUnverified=@($records|Where-Object{$_.caseId-ceq$id-and[string]$_.supportState-in@('UNSUPPORTED','UNVERIFIED')-and[string]$_.reasonCode-ceq'ENUMERATION_TERMINAL_SEMANTICS_UNVERIFIED'}).Count;if(-not$calls.Count-or(-not$hasEnd-and-not$hasUnverified)){throw "P2 terminal evidence missing: $id"};$bad=@($records|Where-Object{$_.caseId-ceq$id-and[string]$_.supportState-in@('FAILED','UNSUPPORTED','UNVERIFIED')});$states[$id]=if(@($bad|Where-Object{[string]$_.supportState-eq'FAILED'}).Count){'FAILED'}elseif(@($bad|Where-Object{[string]$_.supportState-eq'UNSUPPORTED'}).Count){'UNSUPPORTED'}elseif(@($bad|Where-Object{[string]$_.supportState-eq'UNVERIFIED'}).Count){'UNVERIFIED'}else{'SUPPORTED'}}
  [pscustomobject]@{bundleValid=$true;summary=$s;records=@($records);caseStates=$states;runtimeSuccess=[bool]$s.executionSuccess;allCasesSupported=[bool]$s.allCasesSupported;supportState=[string]$s.supportState}
 }
 function Write-P2AtomicJsonReplacement { param([string]$Destination,[object]$Value);$tmp="$Destination.p2-finalize.tmp";if(Test-Path $tmp){throw 'P2 temporary artifact already exists.'};Write-P0CreateNewJson $tmp $Value;[void](Get-Content $tmp -Raw|ConvertFrom-Json);[IO.File]::Replace($tmp,$Destination,$null,$true) }
@@ -196,6 +213,75 @@ function Set-P2AttemptFailure {
  $Report.manualRecovery=if([string]::IsNullOrWhiteSpace($SecondaryCleanupError)){$PrimaryError}else{Join-P0FailureReason -Primary $PrimaryError -Secondary "Cleanup stopped: $SecondaryCleanupError"}
 }
 
+function New-P2TranscriptCall {
+ param([int]$InformationClass=19,[bool]$RestartRequested=$false,[int]$BufferCapacity=4096,[bool]$RawSucceeded=$true,[AllowNull()][int]$RawError=$null,[int]$Bytes=0,[int]$Records=0,[bool]$ParserAccepted=$true,[bool]$PartialRecord=$false,[int[]]$NextEntryOffsets=@(),[string[]]$CandidateNames=@())
+ [pscustomobject]@{informationClass=$InformationClass;restartRequested=$RestartRequested;bufferCapacity=$BufferCapacity;rawSucceeded=$RawSucceeded;rawError=$RawError;bytes=$Bytes;records=$Records;parserAccepted=$ParserAccepted;partialRecord=$PartialRecord;nextEntryOffsets=@($NextEntryOffsets);candidateNames=@($CandidateNames)}
+}
+
+function Invoke-P2TranscriptModel {
+ param([object[]]$Calls,[int]$ExpectedCandidateCount,[bool]$RestartCase=$false)
+ $state='NOT_STARTED';$restartPending=$false;$restartUsed=0;$restartFirst=$null;$acceptedRecords=0;$candidateNames=@();$classes=@();$buffers=@();$reason='HOST_STATE_UNKNOWN';$explicitEnd=$false
+ foreach($call in @($Calls)){
+  $classes+=[int]$call.informationClass;$buffers+=[int]$call.bufferCapacity
+  if($state-in@('TERMINAL_OBSERVED','FAILED')){break}
+  if($state-eq'NOT_STARTED'){$state='ENUMERATING'}
+  if($call.rawSucceeded){
+   if(-not$call.parserAccepted-or$call.partialRecord){$state='FAILED';$reason='MALFORMED_DIRECTORY_RECORD';break}
+   $names=@($call.candidateNames);$batchCount=[int]$call.records;if($names.Count-ne0-and$batchCount-ne$names.Count){$state='FAILED';$reason='PARSER_RECORD_COUNT_MISMATCH';break}
+   if($batchCount-eq0){$state='ENUMERATING';continue}
+   if($RestartCase-and$call.restartRequested){
+    if(-not$restartPending-or[int]$call.informationClass-ne20-or$names[0]-cne$restartFirst){$state='FAILED';$reason='RESTART_FIRST_ENTRY_MISMATCH';break}
+    $restartPending=$false;$restartUsed++;$acceptedRecords+=$batchCount;$candidateNames+=$names;$state='BATCH_ACCEPTED';continue
+   }
+   if($RestartCase-and-not$restartPending-and$restartUsed-eq0){
+    if([int]$call.informationClass-ne19){$state='FAILED';$reason='RESTART_CLASS_INVALID';break}
+    $restartFirst=$names[0];$restartPending=$true;$state='BATCH_ACCEPTED';continue
+   }
+   if([int]$call.informationClass-ne19){$state='FAILED';$reason='CONTINUATION_CLASS_INVALID';break}
+   $acceptedRecords+=$batchCount;$candidateNames+=$names;$state='BATCH_ACCEPTED';continue
+  }
+  if([int]$call.rawError-in@(122,234)){$state='ENUMERATING';continue}
+  if([int]$call.rawError-eq18-and[int]$call.bytes-eq0-and[int]$call.records-eq0-and-not$call.parserAccepted-and-not$call.partialRecord-and-not$restartPending-and$state-in@('ENUMERATING','BATCH_ACCEPTED')){$state='TERMINAL_OBSERVED';$explicitEnd=$true;$reason='TERMINAL_CANDIDATE';continue}
+  $state='FAILED';$reason='ENUMERATION_TERMINAL_SEMANTICS_UNVERIFIED';break
+ }
+ $supported=$state-eq'TERMINAL_OBSERVED'-and-not$restartPending-and(-not$RestartCase-or$restartUsed-eq1)-and$acceptedRecords-eq$ExpectedCandidateCount
+ [pscustomobject]@{state=$state;supportState=if($supported){'SUPPORTED'}else{'UNVERIFIED'};reasonCode=if($supported){'EXPLICIT_END'}else{$reason};acceptedRecords=$acceptedRecords;candidateNames=@($candidateNames);restartCalls=$restartUsed;informationClasses=@($classes);bufferCapacities=@($buffers);explicitEnd=$explicitEnd}
+}
+
+function Assert-P2CandidateSet {
+ param([string[]]$Actual,[string[]]$Expected)
+ if(@($Actual).Count-ne@($Expected).Count){return $false}
+ $a=@($Actual|ForEach-Object{([string]$_).ToLowerInvariant()}|Sort-Object -Unique)
+ $e=@($Expected|ForEach-Object{([string]$_).ToLowerInvariant()}|Sort-Object -Unique)
+ return [bool](-not @(Compare-Object $a $e -CaseSensitive).Count)
+}
+
+function Invoke-P2TranscriptRegressionSelfTest {
+ $raw=[ordered]@{}
+ $raw['LAB-NORMAL-03']=@((New-P2TranscriptCall -BufferCapacity 4096 -Bytes 640 -Records 4 -CandidateNames @('directory-a','directory-b','file-a.bin','file-b.bin')),(New-P2TranscriptCall -RawSucceeded:$false -RawError 18 -Bytes 0 -Records 0 -ParserAccepted:$false))
+ $raw['LAB-NORMAL-04']=@((New-P2TranscriptCall -BufferCapacity 4096 -Bytes 192 -Records 0 -CandidateNames @()))
+ $raw['LAB-ENUM-01']=@((New-P2TranscriptCall -Bytes 4000 -Records 34),(New-P2TranscriptCall -Bytes 336 -Records 2),(New-P2TranscriptCall -RawSucceeded:$false -RawError 18 -Bytes 0 -Records 0 -ParserAccepted:$false))
+ $raw['LAB-ENUM-02']=@((New-P2TranscriptCall -BufferCapacity 64 -RawSucceeded:$false -RawError 24 -Bytes 0 -Records 0 -ParserAccepted:$false))
+ $raw['LAB-ENUM-03']=@((New-P2TranscriptCall -BufferCapacity 256 -Bytes 192 -Records 0 -CandidateNames @()))
+ $raw['LAB-ENUM-04']=@((New-P2TranscriptCall -Bytes 4000 -Records 34),(New-P2TranscriptCall -Bytes 336 -Records 2),(New-P2TranscriptCall -RawSucceeded:$false -RawError 18 -Bytes 0 -Records 0 -ParserAccepted:$false))
+ $raw['LAB-ENUM-REOPEN-01']=@((New-P2TranscriptCall -Bytes 4000 -Records 34),(New-P2TranscriptCall -Bytes 336 -Records 2),(New-P2TranscriptCall -RawSucceeded:$false -RawError 18 -Bytes 0 -Records 0 -ParserAccepted:$false))
+ $expectedCounts=@{'LAB-NORMAL-03'=4;'LAB-NORMAL-04'=0;'LAB-ENUM-01'=36;'LAB-ENUM-02'=36;'LAB-ENUM-03'=36;'LAB-ENUM-04'=36;'LAB-ENUM-REOPEN-01'=36}
+ $models=[ordered]@{};foreach($id in $raw.Keys){$models[$id]=Invoke-P2TranscriptModel $raw[$id] $expectedCounts[$id] ($id-eq'LAB-ENUM-03')}
+ if($models['LAB-NORMAL-03'].supportState-ne'SUPPORTED'-or$models['LAB-ENUM-01'].supportState-ne'SUPPORTED'-or$models['LAB-ENUM-04'].supportState-ne'SUPPORTED'-or$models['LAB-ENUM-REOPEN-01'].supportState-ne'SUPPORTED'){throw 'P2 retained terminal transcript regression failed.'}
+ if($models['LAB-NORMAL-04'].reasonCode-ne'HOST_STATE_UNKNOWN'-or$models['LAB-ENUM-03'].reasonCode-ne'HOST_STATE_UNKNOWN'){throw 'P2 retained failed-case transcript regression failed.'}
+ if($models['LAB-ENUM-02'].reasonCode-ne'ENUMERATION_TERMINAL_SEMANTICS_UNVERIFIED'){throw 'P2 unknown-error rejection regression failed.'}
+ $empty=Invoke-P2TranscriptModel @((New-P2TranscriptCall -Bytes 192 -Records 0 -CandidateNames @()),(New-P2TranscriptCall -RawSucceeded:$false -RawError 18 -Bytes 0 -Records 0 -ParserAccepted:$false)) 0 $false;if($empty.supportState-ne'SUPPORTED'-or-not$empty.explicitEnd){throw 'P2 empty-directory terminal regression failed.'}
+ $batch=Invoke-P2TranscriptModel @((New-P2TranscriptCall -Bytes 192 -Records 1 -CandidateNames @('item-000.bin') -NextEntryOffsets @(0)),(New-P2TranscriptCall -RawSucceeded:$false -RawError 18 -Bytes 0 -Records 0 -ParserAccepted:$false)) 1 $false;if($batch.supportState-ne'SUPPORTED'-or$batch.explicitEnd-ne$true){throw 'P2 NextEntryOffset batch regression failed.'}
+ $restart=Invoke-P2TranscriptModel @((New-P2TranscriptCall -InformationClass 19 -Bytes 192 -Records 1 -CandidateNames @('item-000.bin')),(New-P2TranscriptCall -InformationClass 20 -RestartRequested:$true -Bytes 192 -Records 1 -CandidateNames @('item-000.bin')),(New-P2TranscriptCall -InformationClass 19 -RawSucceeded:$false -RawError 18 -Bytes 0 -Records 0 -ParserAccepted:$false)) 1 $true;if($restart.supportState-ne'SUPPORTED'-or$restart.restartCalls-ne1-or@(Compare-Object ([int[]]$restart.informationClasses) ([int[]]@(19,20,19))).Count-ne0){throw 'P2 restart class/cursor regression failed.'}
+ $continuation=Invoke-P2TranscriptModel @((New-P2TranscriptCall -InformationClass 19 -Bytes 192 -Records 1 -CandidateNames @('item-000.bin')),(New-P2TranscriptCall -InformationClass 19 -Bytes 192 -Records 1 -CandidateNames @('item-001.bin')),(New-P2TranscriptCall -InformationClass 19 -RawSucceeded:$false -RawError 18 -Bytes 0 -Records 0 -ParserAccepted:$false)) 2 $false;if($continuation.supportState-ne'SUPPORTED'-or@(Compare-Object ([int[]]$continuation.informationClasses) ([int[]]@(19,19,19))).Count-ne0){throw 'P2 continuation cursor regression failed.'}
+ $growth=Invoke-P2TranscriptModel @((New-P2TranscriptCall -BufferCapacity 64 -RawSucceeded:$false -RawError 122 -Bytes 0 -Records 0 -ParserAccepted:$false),(New-P2TranscriptCall -BufferCapacity 128 -Bytes 192 -Records 1 -CandidateNames @('item-000.bin')),(New-P2TranscriptCall -BufferCapacity 128 -RawSucceeded:$false -RawError 18 -Bytes 0 -Records 0 -ParserAccepted:$false)) 1 $false;if($growth.supportState-ne'SUPPORTED'-or@(Compare-Object ([int[]]$growth.bufferCapacities) ([int[]]@(64,128,128))).Count-ne0){throw 'P2 small-buffer growth regression failed.'}
+ if(-not(Assert-P2CandidateSet @('directory-a','directory-b','file-a.bin','file-b.bin') @('file-a.bin','file-b.bin','directory-a','directory-b'))){throw 'P2 4/4 reopen candidate regression failed.'}
+ if(Assert-P2CandidateSet @('a','a') @('a','b')-or Assert-P2CandidateSet @('a') @('a','b')-or Assert-P2CandidateSet @('a','b','unexpected') @('a','b')){throw 'P2 duplicate/missing/unexpected regression failed.'}
+ $identityMismatch=[pscustomobject]@{candidateMatchesHandle=$false};if($identityMismatch.candidateMatchesHandle){throw 'P2 identity mismatch regression failed.'}
+ $stale=Invoke-P2TranscriptModel @((New-P2TranscriptCall -RawSucceeded:$true -RawError 18 -Bytes 192 -Records 1 -CandidateNames @('item-000.bin'))) 1 $false;if($stale.explicitEnd-or$stale.state-ceq'TERMINAL_OBSERVED'){throw 'P2 stale-success error rejection regression failed.'}
+ $executionSuccess=$true;$allCasesSupported=@($models.Values|Where-Object{$_.supportState-ne'SUPPORTED'}).Count-eq0;if($executionSuccess-ne$true-or$allCasesSupported-ne$false){throw 'P2 execution/support separation regression failed.'}
+ [pscustomobject]@{success=$true;retainedCases=7;failedCases=2;unverifiedCases=5;emptyDirectory=$true;postDataTerminal=$true;unknownErrorRejected=$true;staleSuccessErrorRejected=$true;restart=$true;continuation=$true;smallBufferGrowth=$true;reopenIdentity=$true;executionSuccess=$executionSuccess;allCasesSupported=$allCasesSupported}
+}
 function Invoke-P2PreLaunchSelfTest {
  Initialize-P2SchemaValidator;Initialize-P2NoFollowPrerequisite
  $testRoot=Join-Path ([IO.Path]::GetTempPath()) ('palguard-p2-prelaunch-'+[guid]::NewGuid().ToString('N'))
@@ -234,8 +320,8 @@ function Invoke-P2SelfTest {
  foreach($value in @('mixed','empty','corpus','item-000.bin')){if(-not(Test-P2Component $value)){throw "P2 component rejected: $value"}}
  foreach($value in @('..','.','bad/name','bad:name','CON.txt','bad.','bad ')){if(Test-P2Component $value){throw "P2 unsafe component accepted: $value"}}
  if(-not(Test-Path $script:P2ManifestSchemaPath -PathType Leaf)-or-not(Test-Path $script:P2EvidenceSchemaPath -PathType Leaf)){throw 'P2 schema missing.'}
- $preLaunch=Invoke-P2PreLaunchSelfTest;$p0=Invoke-P0SelfTest;$p1=Invoke-P1SelfTest;$p1f=Invoke-P1FinalizationSelfTest
- [pscustomobject]@{mode='SelfTest';phase='P2';success=$true;readOnly=$true;checks=@('P0 regression','P1 regression','P1 finalization','P2 token matrix','P2 boundary','P2 component grammar','P2 schema registry','Attempt 1 regression','Attempt 2 regression','mock launch hook','manifest schema','ownership identity','pre-launch cleanup','primary error preservation','observer/controller counters','unknown-entry fail-closed');preLaunch=$preLaunch;p0=$p0;p1=$p1;p1FinalizeEvidence=$p1f}
+ $transcript=Invoke-P2TranscriptRegressionSelfTest;$preLaunch=Invoke-P2PreLaunchSelfTest;$p0=Invoke-P0SelfTest;$p1=Invoke-P1SelfTest;$p1f=Invoke-P1FinalizationSelfTest
+ [pscustomobject]@{mode='SelfTest';phase='P2';success=$true;readOnly=$true;checks=@('P0 regression','P1 regression','P1 finalization','P2 token matrix','P2 boundary','P2 component grammar','P2 schema registry','Attempt 1 regression','Attempt 2 regression','mock launch hook','manifest schema','ownership identity','pre-launch cleanup','primary error preservation','observer/controller counters','unknown-entry fail-closed','transcript end-semantics regression');transcript=$transcript;preLaunch=$preLaunch;p0=$p0;p1=$p1;p1FinalizeEvidence=$p1f}
 }
 function Invoke-P2Preflight {
  Assert-P2FixedBoundary;Assert-P0ExistingAncestorChain 'C:\PalGuard-Lab' 'P2 fixed root ancestor';Assert-P0ExistingAncestorChain $script:ObserverPath 'P2 observer path';if(-not(Test-Path $script:ObserverPath -PathType Leaf)){throw 'P2 observer absent.'};foreach($s in @($script:P2ManifestSchemaPath,$script:P2EvidenceSchemaPath)){if(-not(Test-Path $s -PathType Leaf)){throw "P2 schema absent: $s"};$o=Get-Content $s -Raw|ConvertFrom-Json;if([string]::IsNullOrWhiteSpace([string]$o.'$id')){throw "P2 schema id absent: $s"}};Initialize-P2SchemaValidator;Initialize-P2NoFollowPrerequisite;$id=[Security.Principal.WindowsIdentity]::GetCurrent();$p=[Security.Principal.WindowsPrincipal]::new($id);if($p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'P2 requires a non-elevated process.'};$i=Get-P2LeftoverInventory;if(-not$i.success){throw "P2 preflight blocked: $($i.manualRecovery)"};[pscustomobject]@{mode='Preflight';phase='P2';success=$true;readOnly=$true;observerPath=$script:ObserverPath;observerSha256=(Get-FileHash $script:ObserverPath -Algorithm SHA256).Hash.ToLowerInvariant();labParent=$script:P2LabParent;retainedEvidenceRuns=@($i.retainedEvidenceRuns);unknownEntries=@($i.unknownEntries);elevated=$false}

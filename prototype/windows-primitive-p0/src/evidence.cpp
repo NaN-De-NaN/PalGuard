@@ -828,6 +828,23 @@ namespace {
          ",\"cleanupState\":" + P2CleanupJson(observation) + "}";
 }
 
+[[nodiscard]] std::string P2Uint32ArrayJson(const std::vector<std::uint32_t>& values) {
+  std::string result = "[";
+  for (std::size_t index = 0U; index < values.size(); ++index) {
+    if (index != 0U) result.push_back(',');
+    result += std::to_string(values[index]);
+  }
+  return result + "]";
+}
+
+[[nodiscard]] std::string P2StringArrayJson(const std::vector<std::string>& values) {
+  std::string result = "[";
+  for (std::size_t index = 0U; index < values.size(); ++index) {
+    if (index != 0U) result.push_back(',');
+    result += JsonQuote(values[index]);
+  }
+  return result + "]";
+}
 [[nodiscard]] std::string P2CallJson(const P2Manifest& manifest, const P2EnumerationCall& call,
                                      const ArtifactKind artifact, const P2RunObservation& observation) {
   return P2Base(manifest, artifact, call.caseId, "WIN-ENUM-01", "directory-enumeration", call.supportState,
@@ -842,9 +859,14 @@ namespace {
                 ",\"rawWin32Error\":" + NullableUnsigned(call.hasRawWin32Error, call.rawWin32Error) +
                 ",\"bytesObserved\":" + std::to_string(call.bytesObserved) +
                 ",\"recordsObserved\":" + std::to_string(call.recordsObserved) +
+                ",\"nextEntryOffsets\":" + P2Uint32ArrayJson(call.nextEntryOffsets) +
+                ",\"finalRecordOffset\":" + std::to_string(call.finalRecordOffset) +
+                ",\"candidateNames\":" + P2StringArrayJson(call.candidateNames) +
+                ",\"parserAccepted\":" + (call.parserAccepted ? "true" : "false") +
+                ",\"partialRecord\":" + (call.partialRecord ? "true" : "false") +
+                ",\"enumerationState\":" + JsonQuote(P2EnumerationStateName(call.enumerationState)) +
                 ",\"explicitEnd\":" + (call.explicitEnd ? "true" : "false") + "}", observation);
 }
-
 [[nodiscard]] std::string P2CandidateJson(const P2Manifest& manifest, const P2CandidateObservation& candidate,
                                           const ArtifactKind artifact, const P2RunObservation& observation) {
   return P2Base(manifest, artifact, candidate.caseId, "WIN-ENUM-01", "candidate-reopen", candidate.supportState,
@@ -868,7 +890,7 @@ namespace {
 [[nodiscard]] std::string P2CaseJson(const P2Manifest& manifest, const P2CaseObservation& item,
                                      const ArtifactKind artifact, const P2RunObservation& observation) {
   return P2Base(manifest, artifact, item.manifestCase.caseId, "WIN-ENUM-01", "case-result", item.supportState,
-                ToString(item.error.family),
+                item.reasonCode.empty() ? ToString(item.error.family) : std::string_view(item.reasonCode),
                 "{\"caseId\":" + JsonQuote(item.manifestCase.caseId) +
                 ",\"directoryComponent\":" + JsonQuote(item.manifestCase.directoryComponent) +
                 ",\"directoryIdentity\":" + (item.directory.identity.success ? FileIdentityJson(item.directory.identity.first) : "null") +

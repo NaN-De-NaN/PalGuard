@@ -2,7 +2,7 @@
 
 - Repository: `NaN-De-NaN/PalGuard`
 - State type: Dynamic repository source of truth
-- Last evidence confirmation: 2026-07-30 (Asia/Tokyo)
+- Last evidence confirmation: 2026-08-01 (Asia/Tokyo)
 - Live Git verification required: Yes
 - Update trigger: Stage, Gate, authorization, or containment change
 
@@ -12,14 +12,15 @@
 ## 1. Current Decision
 
 ```text
-Stage: Stage 2-CNE-J — P1 REPARSE / LOCAL VOLUME END-TO-END
+Stage: Stage 2-CNE-K — P2 HANDLE-BOUND ENUMERATION END-TO-END
 Stage 2-CNE-J: COMPLETE
 Stage 2-CNE-J-FIX: COMPLETE
 P1 Evidence Finalization Contract: COMPLETE
 Final Runtime Evidence: unchanged
 Additional Observer Executions: 0
 Existing Retained Evidence Modified During FIX: NONE
-Stage Status: COMPLETED
+Stage 2-CNE-K Offline Closure: COMPLETE
+Stage Status: BLOCKED_RUNTIME_ATTESTATION
 P0 Runtime Evidence: SUPPORTED
 WIN-ROOT-01: SUPPORTED / HOST_STATE_UNKNOWN
 WIN-OPEN-01: SUPPORTED / HOST_STATE_UNKNOWN
@@ -66,7 +67,7 @@ BCrypt SHA-256 Evidence: HASH_RECORDED_PROVIDER_UNVERIFIED
 Native Route Decision: NONE
 Static Containment: ACTIVE
 Production Integration Authorization: NOT GRANTED
-Next Candidate: P2_HANDLE_BOUND_ENUMERATION_END_TO_END
+Next Candidate: P2_RUNTIME_FAILURE_DIAGNOSIS_REQUIRES_SEPARATE_AUTHORIZATION
 ```
 
 Strict review invalidated the primary success attestation because the initial
@@ -214,22 +215,29 @@ Palworld/Steam environment without a separately approved Stage.
 ```text
 Stage: Stage 2-CNE-K — P2 HANDLE-BOUND ENUMERATION END-TO-END
 Status: BLOCKED_RUNTIME_ATTESTATION
+Offline Analysis: COMPLETE
 Implementation: COMPLETE
+Transcript Regression: PASS
 P2 Controller Pre-Launch Fix: COMPLETE
+P2 Enumeration End-Semantics Fix: COMPLETE
 
-P2 Controller Execute Attempts: 3
-P2 Observer Executions: 1
+P2 Controller Execute Attempts (historical): 3
+P2 Observer Executions in this closure: 0
+Retained Historical P2 Observer Executions: 1
 P2 Runtime Authorization: GRANTED_AND_CONSUMED
 Further Runtime Authorization: NOT GRANTED
 
 WIN-ENUM-01: FAILED / RUNTIME_ATTESTATION_INCOMPLETE
 P2 Run ID: e59b9541c4594c66a50a1b554bfc923d
 P2 Runtime Observer SHA-256: 176cfdda1312ab4c071e50e81b5a8928e0b77f91c067219b05c7484852df4bfa
-P2 Final Build Observer SHA-256: 176cfdda1312ab4c071e50e81b5a8928e0b77f91c067219b05c7484852df4bfa
+P2 Final Build Observer SHA-256: 90ae867e0edf7fbbdde9e4be247d3d06192b476e3e12cb015ae14e263533d3d1
 P2 Run Summary SHA-256: ff2428326b56eab937499b85bcab067fb8d7bbf9658b8955c34f2e86dec6734a
+Pre-analysis Evidence Inventory SHA-256: 5e81efa25cc192480394fd6082f219d0e5c5ae55a9811cfc36fd703e1da880ad
+Post-analysis Evidence Inventory SHA-256: 5e81efa25cc192480394fd6082f219d0e5c5ae55a9811cfc36fd703e1da880ad
+Evidence Modified: NONE
 
 Controller Exit: 1
-Observer Exit: 8
+Observer Exit: 8 (retained historical run)
 Timed Out: false
 Output Limit Exceeded: false
 Evidence Artifacts: 9/9 retained transitional Evidence
@@ -237,12 +245,15 @@ JSON / JSONL Parse: PASS
 Draft 2020-12 Schema: PASS
 Artifact Hash / Byte Count: PASS
 Recorded Handle Close: PASS
-Explicit Enumeration End: FAIL (4/7 cases)
+Explicit Enumeration End: FAIL (4/7 cases in retained run)
 Candidate Reopens: 4 attempted / 4 succeeded
 Candidate Identity Mismatch: 0
+Offline Corrected Runtime Result: NOT ATTESTED
 
-Fixture Cleanup: COMPLETE
-Control Cleanup: COMPLETE
+Offline Transcript Root Cause: OBSERVER_STATE_MACHINE_DEFECT
+Fixture Creation in this closure: NONE
+Fixture Cleanup: COMPLETE (historical run)
+Control Cleanup: COMPLETE (historical run)
 Unexpected Leftovers: NONE
 P2 Host State: KNOWN_RETAINED_EVIDENCE
 P2 Retained Evidence Runs: 1
@@ -280,9 +291,18 @@ returned exit code 8. Its retained Evidence records `supportState=FAILED`, two
 `ARTIFACT_INCOMPLETE` case results, one `UNEXPECTED_WIN32_ERROR` case result, and
 only four of seven cases reaching explicit enumeration end. The observer closed all
 recorded handles; the controller then removed the fixed synthetic fixture and control
-objects and confirmed no unexpected leftovers. P0 and P1 inventory digests remained
-unchanged. The retained transitional Evidence is diagnostic evidence, not a successful
-runtime attestation, and it was not controller-finalized as successful Evidence.
+objects and confirmed no unexpected leftovers. The retained transitional Evidence is
+diagnostic evidence, not a successful runtime attestation, and it was not
+controller-finalized as successful Evidence.
+
+Offline closure classified the defect as an observer state-machine defect. The source
+now requires context-qualified terminal recognition, continues protocol-only empty
+batches on the same handle, performs one restart probe before ordinary continuation,
+keeps unknown errors fail-closed without converting them to terminal, rejects stale
+success/error state, validates candidate sets and reopen identity, and separates
+execution success from aggregate support. The exact retained raw values and missing
+parser dimensions are preserved as transcript regression inputs; no corrected P2
+observer execution, fixture creation, or Evidence finalization was performed.
 
 No additional Execute is authorized. Do not retry P2, run P0/P1 Execute, finalize P1,
 select a Native Route, begin P3, integrate Electron, or access a real Palworld/Steam,

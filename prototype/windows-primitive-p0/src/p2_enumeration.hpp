@@ -14,6 +14,30 @@
 
 namespace palguard::p0 {
 
+enum class P2EnumerationState {
+  NotStarted,
+  Enumerating,
+  BatchAccepted,
+  TerminalObserved,
+  Failed,
+};
+
+constexpr std::string_view P2EnumerationStateName(const P2EnumerationState value) noexcept {
+  switch (value) {
+    case P2EnumerationState::NotStarted:
+      return "NOT_STARTED";
+    case P2EnumerationState::Enumerating:
+      return "ENUMERATING";
+    case P2EnumerationState::BatchAccepted:
+      return "BATCH_ACCEPTED";
+    case P2EnumerationState::TerminalObserved:
+      return "TERMINAL_OBSERVED";
+    case P2EnumerationState::Failed:
+      return "FAILED";
+  }
+  return "FAILED";
+}
+
 struct P2ParsedDirectoryEntry final {
   std::wstring component;
   std::uint32_t candidateAttributes = 0;
@@ -33,7 +57,13 @@ struct P2EnumerationCall final {
   bool hasRawWin32Error = false;
   std::uint64_t bytesObserved = 0;
   std::uint64_t recordsObserved = 0;
+  std::vector<std::uint32_t> nextEntryOffsets;
+  std::uint64_t finalRecordOffset = 0;
+  std::vector<std::string> candidateNames;
+  bool parserAccepted = false;
+  bool partialRecord = false;
   bool explicitEnd = false;
+  P2EnumerationState enumerationState = P2EnumerationState::NotStarted;
   SupportState supportState = SupportState::Unverified;
   std::string reasonCode = "HOST_STATE_UNKNOWN";
 };
@@ -74,6 +104,8 @@ struct P2CaseObservation final {
   bool explicitEnd = false;
   bool manifestMatches = false;
   bool observationSucceeded = false;
+  P2EnumerationState enumerationState = P2EnumerationState::NotStarted;
+  std::string reasonCode = "HOST_STATE_UNKNOWN";
   SupportState supportState = SupportState::Unverified;
   OperationError error{};
 };
@@ -91,11 +123,19 @@ struct P2RunObservation final {
   OperationError error{};
 };
 
+struct P2ParserTrace final {
+  std::vector<std::uint32_t> nextEntryOffsets;
+  std::uint64_t finalRecordOffset = 0;
+  bool accepted = false;
+  bool partialRecord = false;
+};
+
 [[nodiscard]] bool IsValidP2Component(std::wstring_view component) noexcept;
 [[nodiscard]] bool ParseP2DirectoryBuffer(const std::vector<std::uint8_t>& buffer,
                                            std::vector<P2ParsedDirectoryEntry>& entries,
                                            std::uint64_t& bytesConsumed,
-                                           OperationError& error) noexcept;
+                                           OperationError& error,
+                                           P2ParserTrace* trace = nullptr) noexcept;
 [[nodiscard]] P2DirectoryOpenResult OpenP2DirectoryRelative(const WinHandle& retainedRoot,
                                                               std::wstring_view component) noexcept;
 [[nodiscard]] P2RunObservation ObserveP2(const P2Manifest& manifest) noexcept;
