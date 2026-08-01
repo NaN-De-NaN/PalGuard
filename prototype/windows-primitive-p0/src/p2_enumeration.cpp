@@ -153,6 +153,8 @@ constexpr std::size_t kAlignment = 8U;
   result.directoryOpenSelected = directoryOnly;
   result.handle = WinHandle(rawHandle);
   result.handleCreated = result.handle.valid();
+  result.handleOwnerState = result.handle.valid() ? P2DirectoryOpenResult::HandleOwnerState::Open
+                                                  : P2DirectoryOpenResult::HandleOwnerState::Closed;
   if (!result.handle.valid()) {
     result.failureStage = "POST_OPEN_VALIDATION";
     result.validationWin32Error = 0U;
@@ -167,7 +169,7 @@ constexpr std::size_t kAlignment = 8U;
     result.validationWin32Error = result.tag.error.hasRawWin32Error ? result.tag.error.rawWin32Error : 0U;
     result.hasValidationWin32Error = true;
     result.error = result.tag.error;
-    static_cast<void>(result.handle.Close());
+    static_cast<void>(result.CloseHandle());
     result.handleClose = result.handle.close_result();
     if (!result.handleClose.succeeded) result.failureStage = "HANDLE_CLOSE";
     return result;
@@ -179,7 +181,7 @@ constexpr std::size_t kAlignment = 8U;
     result.validationWin32Error = result.identity.error.hasRawWin32Error ? result.identity.error.rawWin32Error : 0U;
     result.hasValidationWin32Error = result.identity.error.hasRawWin32Error;
     result.error = result.identity.error;
-    static_cast<void>(result.handle.Close());
+    static_cast<void>(result.CloseHandle());
     result.handleClose = result.handle.close_result();
     if (!result.handleClose.succeeded) result.failureStage = "HANDLE_CLOSE";
     return result;
@@ -190,7 +192,7 @@ constexpr std::size_t kAlignment = 8U;
     result.validationWin32Error = 0U;
     result.hasValidationWin32Error = false;
     result.error = MakeInputError(ErrorFamily::ObjectTypeRejected);
-    static_cast<void>(result.handle.Close());
+    static_cast<void>(result.CloseHandle());
     result.handleClose = result.handle.close_result();
     if (!result.handleClose.succeeded) result.failureStage = "HANDLE_CLOSE";
     return result;
@@ -417,7 +419,7 @@ P2RunObservation ObserveP2(const P2Manifest& manifest) noexcept {
         current.error = MakeInputError(ErrorFamily::RootIdentityMismatch);
         current.reasonCode = "ROOT_IDENTITY_MISMATCH";
         fatalFailure = true;
-        static_cast<void>(current.directory.handle.Close());
+        static_cast<void>(current.directory.CloseHandle());
         observation.cases.push_back(std::move(current));
         continue;
       }
@@ -436,6 +438,16 @@ P2RunObservation ObserveP2(const P2Manifest& manifest) noexcept {
       bool done = false;
       bool caseFatal = false;
       bool caseUnverified = false;
+      const auto closeParent = [&]() noexcept {
+        if (current.directory.CloseHandle()) return true;
+        current.error = MakeWin32Error(current.directory.handle.close_result().rawWin32Error);
+        current.error.family = ErrorFamily::CleanupFailed;
+        current.reasonCode = "CLEANUP_FAILED";
+        current.supportState = SupportState::Failed;
+        caseFatal = true;
+        fatalFailure = true;
+        return false;
+      };
 
       while (!done) {
         if (current.calls.size() >= kP2MaximumEnumerationCallsPerCase) {
@@ -598,15 +610,10 @@ P2RunObservation ObserveP2(const P2Manifest& manifest) noexcept {
       }
 
       current.enumerationState = state;
-      if (!current.directory.handle.Close()) {
-        current.error = MakeWin32Error(current.directory.handle.close_result().rawWin32Error);
-        current.error.family = ErrorFamily::CleanupFailed;
-        current.reasonCode = "CLEANUP_FAILED";
-        current.supportState = SupportState::Failed;
-        caseFatal = true;
-      }
+
       if (caseFatal) {
         fatalFailure = true;
+        static_cast<void>(closeParent());
         observation.cases.push_back(std::move(current));
         continue;
       }
@@ -617,6 +624,7 @@ P2RunObservation ObserveP2(const P2Manifest& manifest) noexcept {
                                          ? SupportState::Unsupported : SupportState::Unverified;
         current.reasonCode = "ENUMERATION_TERMINAL_SEMANTICS_UNVERIFIED";
         current.supportState = current.error.supportState;
+        static_cast<void>(closeParent());
         observation.cases.push_back(std::move(current));
         continue;
       }
@@ -663,8 +671,21 @@ P2RunObservation ObserveP2(const P2Manifest& manifest) noexcept {
           candidate.candidateReparseTag = entry.candidateReparseTag;
           candidate.candidateFileId128 = entry.candidateFileId128;
           candidate.parentIdentity = current.directory.identity.first;
-          candidate.parentHandleValid = current.directory.handle.valid();
           candidate.relativeComponentValid = IsValidP2Component(entry.component);
+          candidate.parentHandleValid = current.directory.HandleIsLive() && current.directory.identity.success &&
+              current.directory.identity.identical && candidate.relativeComponentValid;
+          if (!candidate.parentHandleValid) {
+            candidate.failureStage = "PRECONDITION";
+            candidate.reasonCode = "PARENT_HANDLE_NOT_LIVE";
+            candidate.supportState = SupportState::Failed;
+            current.candidates.push_back(candidate);
+            current.error = MakeInputError(ErrorFamily::ArtifactIncomplete);
+            current.reasonCode = candidate.reasonCode;
+            current.supportState = SupportState::Failed;
+            fatalFailure = true;
+            caseFatal = true;
+            break;
+          }
           candidate.reopenAttempted = true;
           P2DirectoryOpenResult reopened = OpenP2CandidateRelative(current.directory.handle, entry.component);
           candidate.fileOpenAttempted = reopened.fileOpenAttempted;
@@ -733,7 +754,7 @@ P2RunObservation ObserveP2(const P2Manifest& manifest) noexcept {
             candidate.failureStage = "POST_OPEN_VALIDATION";
             candidate.reopenSucceeded = false;
           }
-          if (!reopened.handle.Close()) {
+          if (!reopened.CloseHandle()) {
             candidate.handleClose = reopened.handle.close_result();
             candidate.failureStage = "HANDLE_CLOSE";
             candidate.reopenSucceeded = false;
@@ -773,6 +794,7 @@ P2RunObservation ObserveP2(const P2Manifest& manifest) noexcept {
         }
       }
       if (caseFatal) fatalFailure = true;
+      static_cast<void>(closeParent());
       observation.cases.push_back(std::move(current));
     }
     if (!observation.root.handle.Close()) {

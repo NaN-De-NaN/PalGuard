@@ -122,6 +122,11 @@ struct P2CandidateObservation final {
 };
 
 struct P2DirectoryOpenResult final {
+  enum class HandleOwnerState {
+    Closed,
+    Open,
+  };
+
   bool success = false;
   bool fileOpenAttempted = false;
   bool directoryOpenAttempted = false;
@@ -135,9 +140,21 @@ struct P2DirectoryOpenResult final {
   bool hasValidationWin32Error = false;
   HandleCloseResult handleClose{};
   WinHandle handle{};
+  HandleOwnerState handleOwnerState = HandleOwnerState::Closed;
   TagObservation tag{};
   IdentityPairResult identity{};
   OperationError error{};
+
+  [[nodiscard]] bool HandleIsLive() const noexcept {
+    return handleOwnerState == HandleOwnerState::Open && handle.valid() && !handle.close_result().attempted;
+  }
+
+  bool CloseHandle() noexcept {
+    if (handleOwnerState == HandleOwnerState::Closed) return true;
+    const bool closed = handle.Close();
+    handleOwnerState = HandleOwnerState::Closed;
+    return closed;
+  }
 };
 
 struct P2CaseObservation final {

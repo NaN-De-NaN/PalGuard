@@ -383,7 +383,7 @@
           "pattern": "^[0-9a-f]{32}$"
         },
         "reopenAttempted": {
-          "const": true
+          "type": "boolean"
         },
         "reopenSucceeded": {
           "type": "boolean"
@@ -440,7 +440,7 @@
         },
         "openAttempts": {
           "type": "array",
-          "minItems": 1,
+          "minItems": 0,
           "maxItems": 2,
           "items": {
             "$ref": "#/$defs/openAttempt"
@@ -451,6 +451,7 @@
         },
         "failureStage": {
           "enum": [
+            "PRECONDITION",
             "INITIAL_OPEN",
             "DIRECTORY_RETRY",
             "POST_OPEN_VALIDATION",
@@ -617,6 +618,83 @@
           },
           "then": {
             "oneOf": [
+              {
+                "allOf": [
+                  {
+                    "$ref": "#/$defs/candidateFields"
+                  },
+                  {
+                    "properties": {
+                      "reopenAttempted": {
+                        "const": false
+                      },
+                      "reopenSucceeded": {
+                        "const": false
+                      },
+                      "supportState": {
+                        "const": "FAILED"
+                      },
+                      "rawWin32Error": {
+                        "const": 0
+                      },
+                      "rawNtStatus": {
+                        "const": null
+                      },
+                      "validationWin32Error": {
+                        "const": null
+                      },
+                      "failureStage": {
+                        "const": "PRECONDITION"
+                      },
+                      "relativeOpen": {
+                        "const": true
+                      },
+                      "absolutePathFallback": {
+                        "const": false
+                      },
+                      "parentHandleValid": {
+                        "const": false
+                      },
+                      "fileOpenAttempted": {
+                        "const": false
+                      },
+                      "directoryOpenAttempted": {
+                        "const": false
+                      },
+                      "directoryOpenSelected": {
+                        "const": false
+                      },
+                      "reopenedObjectKind": {
+                        "const": null
+                      },
+                      "reopenedFileIdInfo": {
+                        "const": null
+                      },
+                      "candidateMatchesHandle": {
+                        "const": false
+                      },
+                      "handleCreated": {
+                        "const": false
+                      },
+                      "handleInformationQueried": {
+                        "const": false
+                      },
+                      "handleCloseAttempted": {
+                        "const": false
+                      },
+                      "handleCloseSucceeded": {
+                        "const": null
+                      },
+                      "handleCloseWin32Error": {
+                        "const": null
+                      },
+                      "openAttempts": {
+                        "maxItems": 0
+                      }
+                    }
+                  }
+                ]
+              },
               {
                 "allOf": [
                   {
