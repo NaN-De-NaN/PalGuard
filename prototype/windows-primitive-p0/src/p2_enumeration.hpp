@@ -72,6 +72,25 @@ struct P2CandidateObservation final {
   std::string caseId;
   std::uint64_t sequenceIndex = 0;
   std::string component;
+  FileIdentity parentIdentity{};
+  bool parentHandleValid = false;
+  bool relativeComponentValid = false;
+  bool relativeOpen = true;
+  bool absolutePathFallback = false;
+  std::string openApi = "NtCreateFile";
+  std::uint32_t desiredAccess = FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+  std::uint32_t shareMode = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+  std::uint32_t creationDisposition = 1U;
+  std::uint32_t openFlags = 0x00200020U;
+  bool fileOpenAttempted = false;
+  bool directoryOpenAttempted = false;
+  bool directoryOpenSelected = false;
+  bool handleCreated = false;
+  bool handleInformationQueried = false;
+  std::int32_t rawNtStatus = 0;
+  bool hasRawNtStatus = false;
+  std::uint32_t rawWin32Error = 0;
+  bool hasRawWin32Error = false;
   std::uint32_t candidateAttributes = 0;
   std::uint32_t candidateReparseTag = 0;
   std::array<std::uint8_t, 16> candidateFileId128{};
@@ -90,6 +109,12 @@ struct P2CandidateObservation final {
 
 struct P2DirectoryOpenResult final {
   bool success = false;
+  bool fileOpenAttempted = false;
+  bool directoryOpenAttempted = false;
+  bool directoryOpenSelected = false;
+  bool handleCreated = false;
+  bool tagQueryAttempted = false;
+  bool identityQueryAttempted = false;
   WinHandle handle{};
   TagObservation tag{};
   IdentityPairResult identity{};

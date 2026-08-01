@@ -21,6 +21,8 @@ constexpr DWORD kErrorMoreData = ERROR_MORE_DATA;
 constexpr DWORD kErrorInvalidFunction = ERROR_INVALID_FUNCTION;
 constexpr DWORD kErrorInvalidParameter = ERROR_INVALID_PARAMETER;
 constexpr DWORD kErrorNotSupported = ERROR_NOT_SUPPORTED;
+constexpr DWORD kErrorBadLength = ERROR_BAD_LENGTH;
+constexpr NTSTATUS kStatusFileIsDirectory = static_cast<NTSTATUS>(0xC00000BAU);
 constexpr ULONG kFileDirectoryFile = 0x00000001UL;
 constexpr ULONG kFileOpenReparsePoint = 0x00200000UL;
 constexpr ULONG kFileSynchronousIoNonalert = 0x00000020UL;
@@ -120,6 +122,9 @@ constexpr std::size_t kAlignment = 8U;
   attributes.Attributes = kObjCaseInsensitive | kObjDontReparse;
   IO_STATUS_BLOCK ioStatus{};
   HANDLE rawHandle = nullptr;
+  result.fileOpenAttempted = !directoryOnly;
+  result.directoryOpenAttempted = directoryOnly;
+  result.directoryOpenSelected = directoryOnly;
   const ULONG options = kFileOpenReparsePoint | kFileSynchronousIoNonalert |
                         (directoryOnly ? kFileDirectoryFile : 0U);
   const NTSTATUS status = NtCreateFile(&rawHandle,
@@ -131,16 +136,19 @@ constexpr std::size_t kAlignment = 8U;
     return result;
   }
   result.handle = WinHandle(rawHandle);
+  result.handleCreated = result.handle.valid();
   if (!result.handle.valid()) {
     result.error = MakeInputError(ErrorFamily::ArtifactIncomplete);
     return result;
   }
+  result.tagQueryAttempted = true;
   result.tag = QueryTagInfo(result.handle.get());
   if (!result.tag.success) {
     result.error = result.tag.error;
     static_cast<void>(result.handle.Close());
     return result;
   }
+  result.identityQueryAttempted = true;
   result.identity = QueryFileIdInfoTwice(result.handle.get());
   if (!result.identity.success || !result.identity.identical) {
     result.error = result.identity.error;
@@ -157,6 +165,22 @@ constexpr std::size_t kAlignment = 8U;
   result.error.supportState = SupportState::Supported;
   result.error.family = ErrorFamily::HostStateUnknown;
   return result;
+}
+
+[[nodiscard]] bool IsDirectoryOpenProbeFailure(const OperationError& error) noexcept {
+  return error.hasRawNtStatus && error.rawNtStatus == static_cast<std::int32_t>(kStatusFileIsDirectory);
+}
+
+[[nodiscard]] P2DirectoryOpenResult OpenP2CandidateRelative(const WinHandle& retainedRoot,
+                                                            const std::wstring_view component) noexcept {
+  P2DirectoryOpenResult fileResult = OpenP2Relative(retainedRoot, component, false);
+  if (fileResult.success || !IsDirectoryOpenProbeFailure(fileResult.error)) return fileResult;
+
+  P2DirectoryOpenResult directoryResult = OpenP2Relative(retainedRoot, component, true);
+  directoryResult.fileOpenAttempted = fileResult.fileOpenAttempted;
+  directoryResult.directoryOpenAttempted = true;
+  directoryResult.directoryOpenSelected = directoryResult.success;
+  return directoryResult;
 }
 
 [[nodiscard]] std::string LowerAscii(const std::string_view value) {
@@ -187,7 +211,7 @@ constexpr std::size_t kAlignment = 8U;
 }
 
 [[nodiscard]] bool IsShortage(const DWORD error) noexcept {
-  return error == kErrorInsufficientBuffer || error == kErrorMoreData;
+  return error == kErrorInsufficientBuffer || error == kErrorMoreData || error == kErrorBadLength;
 }
 
 [[nodiscard]] bool IsProtocolDot(const std::wstring_view component) noexcept {
@@ -602,15 +626,34 @@ P2RunObservation ObserveP2(const P2Manifest& manifest) noexcept {
           candidate.candidateAttributes = entry.candidateAttributes;
           candidate.candidateReparseTag = entry.candidateReparseTag;
           candidate.candidateFileId128 = entry.candidateFileId128;
+          candidate.parentIdentity = current.directory.identity.first;
+          candidate.parentHandleValid = current.directory.handle.valid();
+          candidate.relativeComponentValid = IsValidP2Component(entry.component);
           candidate.reopenAttempted = true;
-          P2DirectoryOpenResult reopened = OpenP2Relative(current.directory.handle, entry.component, false);
+          P2DirectoryOpenResult reopened = OpenP2CandidateRelative(current.directory.handle, entry.component);
+          candidate.fileOpenAttempted = reopened.fileOpenAttempted;
+          candidate.directoryOpenAttempted = reopened.directoryOpenAttempted;
+          candidate.directoryOpenSelected = reopened.directoryOpenSelected;
+          candidate.openFlags = kFileOpenReparsePoint | kFileSynchronousIoNonalert |
+                                (reopened.directoryOpenSelected ? kFileDirectoryFile : 0U);
+          candidate.handleCreated = reopened.handleCreated;
+          candidate.handleInformationQueried = reopened.tagQueryAttempted || reopened.identityQueryAttempted;
+          candidate.hasRawNtStatus = reopened.error.hasRawNtStatus;
+          candidate.rawNtStatus = reopened.error.rawNtStatus;
+          candidate.hasRawWin32Error = reopened.error.hasRawWin32Error;
+          candidate.rawWin32Error = reopened.error.rawWin32Error;
           if (!reopened.success) {
-            candidate.supportState = reopened.error.supportState;
-            candidate.reasonCode = "LAB_ENTRY_DISAPPEARED";
+            candidate.supportState = reopened.error.supportState == SupportState::Unverified
+                                         ? SupportState::Unverified
+                                         : SupportState::Failed;
+            candidate.reasonCode = reopened.error.hasRawWin32Error &&
+                                           (reopened.error.rawWin32Error == ERROR_FILE_NOT_FOUND ||
+                                            reopened.error.rawWin32Error == ERROR_PATH_NOT_FOUND)
+                                       ? "LAB_ENTRY_DISAPPEARED"
+                                       : "CANDIDATE_REOPEN_FAILED";
             current.candidates.push_back(candidate);
             current.error = reopened.error;
-            current.error.family = ErrorFamily::EntryNotFound;
-            current.reasonCode = "LAB_ENTRY_DISAPPEARED";
+            current.reasonCode = candidate.reasonCode;
             current.supportState = SupportState::Failed;
             fatalFailure = true;
             caseFatal = true;

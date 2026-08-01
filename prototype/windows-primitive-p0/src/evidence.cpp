@@ -874,6 +874,23 @@ namespace {
                 "{\"caseId\":" + JsonQuote(candidate.caseId) +
                 ",\"sequenceIndex\":" + std::to_string(candidate.sequenceIndex) +
                 ",\"component\":" + JsonQuote(candidate.component) +
+                ",\"parentIdentity\":" + FileIdentityJson(candidate.parentIdentity) +
+                ",\"parentHandleValid\":" + (candidate.parentHandleValid ? "true" : "false") +
+                ",\"relativeComponentValid\":" + (candidate.relativeComponentValid ? "true" : "false") +
+                ",\"relativeOpen\":" + (candidate.relativeOpen ? "true" : "false") +
+                ",\"absolutePathFallback\":" + (candidate.absolutePathFallback ? "true" : "false") +
+                ",\"openApi\":" + JsonQuote(candidate.openApi) +
+                ",\"desiredAccess\":" + std::to_string(candidate.desiredAccess) +
+                ",\"shareMode\":" + std::to_string(candidate.shareMode) +
+                ",\"creationDisposition\":" + std::to_string(candidate.creationDisposition) +
+                ",\"openFlags\":" + std::to_string(candidate.openFlags) +
+                ",\"fileOpenAttempted\":" + (candidate.fileOpenAttempted ? "true" : "false") +
+                ",\"directoryOpenAttempted\":" + (candidate.directoryOpenAttempted ? "true" : "false") +
+                ",\"directoryOpenSelected\":" + (candidate.directoryOpenSelected ? "true" : "false") +
+                ",\"rawNtStatus\":" + NullableSigned(candidate.hasRawNtStatus, candidate.rawNtStatus) +
+                ",\"rawWin32Error\":" + NullableUnsigned(candidate.hasRawWin32Error, candidate.rawWin32Error) +
+                ",\"handleCreated\":" + (candidate.handleCreated ? "true" : "false") +
+                ",\"handleInformationQueried\":" + (candidate.handleInformationQueried ? "true" : "false") +
                 ",\"candidateAttributes\":" + std::to_string(candidate.candidateAttributes) +
                 ",\"candidateReparseTag\":" + std::to_string(candidate.candidateReparseTag) +
                 ",\"candidateFileId128\":" + JsonQuote(HexFileId(candidate.candidateFileId128)) +
@@ -884,7 +901,8 @@ namespace {
                 ",\"reopenedReparseTag\":" + std::to_string(candidate.reopenedReparseTag) +
                 ",\"reopenedFileIdInfo\":" + (candidate.hasReopenedFileIdInfo ? FileIdentityJson(candidate.reopenedFileIdInfo) : "null") +
                 ",\"candidateMatchesHandle\":" + (candidate.candidateMatchesHandle ? "true" : "false") +
-                ",\"handleCloseSucceeded\":" + (candidate.handleClose.succeeded ? "true" : "false") + "}", observation);
+                ",\"handleCloseSucceeded\":" +
+                    (candidate.handleClose.attempted ? (candidate.handleClose.succeeded ? "true" : "false") : "null") + "}", observation);
 }
 
 [[nodiscard]] std::string P2CaseJson(const P2Manifest& manifest, const P2CaseObservation& item,

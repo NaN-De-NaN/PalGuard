@@ -169,7 +169,7 @@ Stop at Stage 2-CNE-K:
 Stage 2-CNE-K: BLOCKED_RUNTIME_ATTESTATION
 P2 Final Execute Authorization: GRANTED_AND_CONSUMED
 Further P2 Runtime Authorization: NOT GRANTED
-P2 Observer Executions in this closure: 1
+P2 Observer Executions in this closure: 0
 P2 Retained Evidence Runs: 2
 P2 Host State: KNOWN_RETAINED_EVIDENCE
 Unexpected Leftovers: NONE
@@ -195,6 +195,29 @@ P1 Retained Evidence Modified: NONE
 Transcript Regression: PASS
 P2 Controller Pre-Launch Fix: COMPLETE
 P2 Enumeration End-Semantics Fix: COMPLETE
+P2 Candidate-Reopen Offline Analysis: COMPLETE
+P2 Candidate-Reopen Contract Fix: COMPLETE
+P2 Candidate-Reopen Contract SelfTest: PASS
+P2 Candidate-Reopen Schema: explicit success/failure oneOf; raw error required on failure
+P2 Raw Candidate Records: 150
+P2 Protocol Entries: 150
+P2 Restart Duplicates: 2
+P2 Continuation Duplicates: 0
+P2 Unique Candidate Entries: 148
+P2 Manifest Expected Candidates: 184
+P2 Reopen-Eligible Candidates: 148
+P2 Reopen Attempts: 5
+P2 Reopen Successes: 0
+P2 Reopen Root Cause: FILE_ONLY_OPEN_FOR_DIRECTORY
+P2 Explicit-End Remaining Case: LAB-ENUM-02 / ENUMERATION_TERMINAL_DEFECT
+P2 Explicit-End Classification: call 0; information class 19; buffer 64; records 0; rawWin32Error 24; terminal not promoted
+P2 Retained Evidence Inventory: PRE_POST_IDENTICAL; 9/9 artifacts; no retained Evidence writes
+P2 Offline Observer Executions: 0
+P2 Offline Release|x64 Build: PASS; 0 warnings; 0 errors
+P2 Offline Observer SHA-256: 712799a9ea40ac88563bde2c1589bef772af29f3808a89eb9c773b8d8f84cac4
+P2 Offline Preflight: PASS
+P2 Offline InspectLeftovers: PASS; UNKNOWN_ENTRIES=0
+P2 Offline Containment: PASS; direct-import 9/9; npm runner blocked by spawn EPERM
 
 P2 Controller Execute Attempts (historical): 3
 P2 Controller Execute Attempts (final): 1
@@ -270,3 +293,5 @@ runtime diagnostic evidence only and cannot be attested as successful.
 Historical P2 run `e59b9541c4594c66a50a1b554bfc923d` remains unchanged. No
 additional Execute, retry, observer launch, manual Evidence repair, or
 FinalizeEvidence operation was performed.
+
+Stage 2-CNE-K offline candidate-reopen contract closure completed read-only. The retained run was analyzed without modifying any Evidence artifact; the five rejected candidate records remain historical runtime evidence and are intentionally not finalized. No Observer execution, P2 Execute, native route, production integration, or real-environment write occurred in this closure.
