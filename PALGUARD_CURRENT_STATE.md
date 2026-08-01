@@ -12,19 +12,25 @@
 ## 1. Current Decision
 
 ```text
-Stage: Stage 2-CNE-K — P2 HANDLE-BOUND ENUMERATION END-TO-END
+Stage: Stage 2-CNE-L — P2 PARENT HANDLE LIFETIME REPAIR
 Stage 2-CNE-J: COMPLETE
 Stage 2-CNE-J-FIX: COMPLETE
+Stage 2-CNE-K: BLOCKED_RUNTIME_ATTESTATION
+Stage 2-CNE-KR: BLOCKED_RUNTIME_ATTESTATION
+Stage 2-CNE-L: BLOCKED_RUNTIME_ATTESTATION
 P1 Evidence Finalization Contract: COMPLETE
 P1 SelfTest Gate Regression: FIXED
 P1 Runtime Evidence: UNCHANGED
 P1 Retained Evidence Modified: NONE
 Stage 2-CNE-K Offline Closure: COMPLETE
+Stage 2-CNE-L Offline Closure: COMPLETE
+P2 Parent Handle Lifetime Repair: COMPLETE_OFFLINE
 Stage Status: BLOCKED_RUNTIME_ATTESTATION
 P0 Runtime Evidence: SUPPORTED
 WIN-ROOT-01: SUPPORTED / HOST_STATE_UNKNOWN
 WIN-OPEN-01: SUPPORTED / HOST_STATE_UNKNOWN
 WIN-ID-01: SUPPORTED / HOST_STATE_UNKNOWN
+WIN-ENUM-01: BLOCKED_RUNTIME_ATTESTATION
 P1 Source/Build: COMPLETE
 P1 Synthetic Runtime: COMPLETE
 P1 Observer Executions: 2
@@ -42,6 +48,10 @@ LAB-REPARSE-07: SUPPORTED
 LAB-P1-VOLUME-01: SUPPORTED_LOCAL_BASELINE
 P1 Retained Evidence Runs: 2
 P1 Host State: KNOWN_RETAINED_EVIDENCE
+P2 Stage 2-CNE-L Execute: GRANTED_AND_CONSUMED_ONCE
+P2 Stage 2-CNE-L Execute Retry: NONE
+P2 Further Runtime Authorization: NOT GRANTED
+P2 Current Diagnostic Run: 4b832f1f25dc423496a656f0115758be
 P0 Retained Evidence: UNCHANGED
 P0 Retained Evidence Runs: 2
 P0 Metadata Inventory SHA-256 Before/After Corrective Run: d60f763672ed96fb1b5169756ecbb290e2923f5e31d7ca6e3b7b990b2d77a9dd
@@ -50,7 +60,7 @@ P1 Primary Retained Run ID: b865581382564fddbb36b5996e3d9cda
 Static Containment: ACTIVE
 Native Route Decision: NONE
 Production Integration Authorization: NOT GRANTED
-Next Candidate: P2_RUNTIME_FAILURE_DIAGNOSIS_REQUIRES_SEPARATE_AUTHORIZATION
+Next Candidate: EXPLICIT_ARCHITECTURE_DECISION_REQUIRED
 ```
 
 The P1 gate regression was isolated to Windows PowerShell 5.1 native argument
@@ -60,10 +70,7 @@ writes the object to a repository-external temporary JSON file and reuses the
 existing strict Draft 2020-12 path; the temporary file is removed in `finally`.
 P1 retained Evidence and P0/P1 inventories remain unchanged.
 
-The one authorized final P2 Execute created and started the observer, but the
-observer exited 8 and the controller returned a failed attestation. The run is
-retained diagnostically, with cleanup and leftover inspection complete; no retry
-or Evidence finalization was performed.
+The prior Stage 2-CNE-KR P2 Execute created and started the observer, but the observer exited 8 and the controller returned a failed attestation. That run remains retained diagnostically; it was not retried or finalized.
 ## 2. Current Product Boundary
 
 Currently authorized and completed:
@@ -266,3 +273,77 @@ The runtime bundle was not manually repaired or finalized. No post-runtime sourc
 fix, observer launch, or retry was performed. Historical P2 Evidence remained
 byte-for-byte unchanged, cleanup and leftover inspection completed, and no real
 Palworld, Steam, save-data, game-file, or user-data write occurred.
+
+## 8. Stage 2-CNE-L — P2 Parent Handle Lifetime Repair (result)
+
+```text
+Stage: Stage 2-CNE-L — P2 PARENT HANDLE LIFETIME REPAIR
+Status: BLOCKED_RUNTIME_ATTESTATION
+Offline Analysis: COMPLETE
+Implementation: COMPLETE — parent owner state, precondition gate, close-order repair
+Lifetime Regression SelfTest: PASS; observer not launched
+P0 SelfTest: PASS
+P1 SelfTest: PASS
+P1 FinalizeEvidence SelfTest: PASS
+P2 SelfTest: PASS
+P2 Preflight: PASS; non-elevated
+P2 InspectLeftovers before Execute: PASS; UNKNOWN_ENTRIES=0
+Release|x64 Build: PASS; warnings=0; errors=0
+Observer SHA-256: 971d7c314d56e3413267581f12fc2f0a46e77ec6603b75e73a4774d6e4a896ff
+P2 Runtime Authorization: GRANTED_AND_CONSUMED_ONCE
+Additional retry: NONE
+Further Runtime Authorization: NOT GRANTED
+
+P2 Run ID: 4b832f1f25dc423496a656f0115758be
+Controller Exit: 1
+Observer Exit: 0
+Timed Out: false
+Output Limit Exceeded: false
+Controller Failure Phase: evidence-finalization
+Controller Failure: Replace(...): The path is not of legal form.
+
+Parent Handle Valid: true=184; false=0
+Parent Close Count: 7 inferred from 191/191 successful case-handle close records
+Child Close Count: 184/184
+Child-Before-Parent: PASS
+
+Enumeration Cases: 7
+Explicit Terminals: 7/7
+Unique / Expected: 184 / 184
+Missing / Unexpected / Duplicates: 0 / 0 / 0
+
+Reopen Eligible / Attempts / Successes / Failures: 184 / 184 / 184 / 0
+Directory Retries: 0
+Identity Mismatches: 0
+Path Fallback: 0
+Candidate Handle-Close Failures: 0
+
+Runtime Evidence: 9 required artifacts present; transitional validation PASS
+Run Summary SHA-256: 4278c5247c614d5b14c734732ca894a6859a2aefba3f71860998eb23aa04ce76
+Finalization: BLOCKED; cleanup-result.json.p2-finalize.tmp remained
+Post-Execute InspectLeftovers: FAIL; incomplete Evidence 4b832f1f25dc423496a656f0115758be
+
+Historical P2 Evidence: UNCHANGED
+P0 Evidence: UNCHANGED
+P1 Evidence: UNCHANGED
+Static Containment: ACTIVE
+Native Route: NONE
+Production Integration: NOT GRANTED
+Next Gate: EXPLICIT_ARCHITECTURE_DECISION_REQUIRED
+```
+
+The source defect was the pre-existing close at the end of enumeration: the
+case-owned parent directory handle was closed before candidate reopen. Stage
+2-CNE-L now keeps the non-copyable RAII-backed owner live through enumeration,
+all candidate reopen/query/Evidence records, and terminal classification; it
+checks owner state, raw-handle validity, parent identity, and component
+validation before every reopen. Candidate handles close before the parent, and
+the parent closes once before the root.
+
+The single authorized runtime proved the lifetime repair: all 184 candidate
+records had `parentHandleValid=true`, one or more open attempts, successful
+reopen, and successful candidate close. The runtime still fails the Stage gate
+because controller evidence finalization left a temporary artifact, so the
+bundle was not manually repaired or finalized. No retry, post-runtime source
+fix, P0/P1 Execute, historical Evidence edit, unknown-entry deletion, or real
+Palworld/Steam/save-data access occurred.
