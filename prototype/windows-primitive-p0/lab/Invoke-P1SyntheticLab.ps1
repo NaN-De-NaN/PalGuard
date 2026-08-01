@@ -500,10 +500,14 @@ function Assert-P1FinalizeLayout {
 function Invoke-P1SchemaValidationObject {
     param([string]$SchemaPath,[object]$Value)
     if([string]::IsNullOrWhiteSpace([string]$script:P1PythonPath)){throw 'P1 schema validator was not initialized.'}
-    $json=$Value|ConvertTo-Json -Depth 30 -Compress
-    if([string]::IsNullOrWhiteSpace([string]$script:P1SchemaObjectValidatorCode)){$script:P1SchemaObjectValidatorCode="import json,sys;from jsonschema import Draft202012Validator;from referencing import Registry,Resource;s=json.load(open(sys.argv[1],encoding='utf-8'));m=json.load(open(sys.argv[3],encoding='utf-8'));mr=Resource.from_contents(m);r=Registry().with_resource('palguard.p1.evidence-artifacts/run-manifest-p1.schema.json',mr).with_resource(m[chr(36)+'id'],mr);v=Draft202012Validator(s,registry=r);x=json.loads(sys.argv[2]);es=list(v.iter_errors(x));print(es[0].message,file=sys.stderr) if es else None;sys.exit(1 if es else 0)"}
-    $out=& $script:P1PythonPath -c $script:P1SchemaObjectValidatorCode $SchemaPath $json $script:P1ManifestSchemaPath 2>&1
-    if($LASTEXITCODE-ne0){throw "P1 in-memory schema validation failed: $($out -join ' ')"}
+    $temporaryJson=Join-Path ([IO.Path]::GetTempPath()) ('palguard-p1-schema-object-'+([guid]::NewGuid().ToString('N'))+'.json')
+    try{
+        Write-P0CreateNewJson $temporaryJson $Value
+        try{Invoke-P1SchemaValidation $SchemaPath $temporaryJson}
+        catch{throw "P1 in-memory schema validation failed: $($_.Exception.Message)"}
+    }finally{
+        if(Test-Path -LiteralPath $temporaryJson){Remove-Item -LiteralPath $temporaryJson -Force -ErrorAction SilentlyContinue}
+    }
 }
 
 function Assert-P1TransitionalEvidence {
