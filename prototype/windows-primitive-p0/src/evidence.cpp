@@ -867,6 +867,25 @@ namespace {
                 ",\"enumerationState\":" + JsonQuote(P2EnumerationStateName(call.enumerationState)) +
                 ",\"explicitEnd\":" + (call.explicitEnd ? "true" : "false") + "}", observation);
 }
+[[nodiscard]] std::string P2OpenAttemptJson(const P2OpenAttempt& attempt) {
+  return "{\"attemptKind\":" + JsonQuote(attempt.attemptKind) +
+         ",\"desiredAccess\":" + std::to_string(attempt.desiredAccess) +
+         ",\"shareMode\":" + std::to_string(attempt.shareMode) +
+         ",\"creationDisposition\":" + std::to_string(attempt.creationDisposition) +
+         ",\"openFlags\":" + std::to_string(attempt.openFlags) +
+         ",\"succeeded\":" + (attempt.succeeded ? "true" : "false") +
+         ",\"win32Error\":" + std::to_string(attempt.win32Error) + "}";
+}
+
+[[nodiscard]] std::string P2OpenAttemptsJson(const std::vector<P2OpenAttempt>& attempts) {
+  std::string result = "[";
+  for (std::size_t index = 0U; index < attempts.size(); ++index) {
+    if (index != 0U) result.push_back(',');
+    result += P2OpenAttemptJson(attempts[index]);
+  }
+  return result + "]";
+}
+
 [[nodiscard]] std::string P2CandidateJson(const P2Manifest& manifest, const P2CandidateObservation& candidate,
                                           const ArtifactKind artifact, const P2RunObservation& observation) {
   return P2Base(manifest, artifact, candidate.caseId, "WIN-ENUM-01", "candidate-reopen", candidate.supportState,
@@ -887,8 +906,11 @@ namespace {
                 ",\"fileOpenAttempted\":" + (candidate.fileOpenAttempted ? "true" : "false") +
                 ",\"directoryOpenAttempted\":" + (candidate.directoryOpenAttempted ? "true" : "false") +
                 ",\"directoryOpenSelected\":" + (candidate.directoryOpenSelected ? "true" : "false") +
+                ",\"openAttempts\":" + P2OpenAttemptsJson(candidate.openAttempts) +
                 ",\"rawNtStatus\":" + NullableSigned(candidate.hasRawNtStatus, candidate.rawNtStatus) +
-                ",\"rawWin32Error\":" + NullableUnsigned(candidate.hasRawWin32Error, candidate.rawWin32Error) +
+                ",\"rawWin32Error\":" + std::to_string(candidate.rawWin32Error) +
+                ",\"validationWin32Error\":" +
+                    NullableUnsigned(candidate.hasValidationWin32Error, candidate.validationWin32Error) +
                 ",\"handleCreated\":" + (candidate.handleCreated ? "true" : "false") +
                 ",\"handleInformationQueried\":" + (candidate.handleInformationQueried ? "true" : "false") +
                 ",\"candidateAttributes\":" + std::to_string(candidate.candidateAttributes) +
@@ -901,10 +923,13 @@ namespace {
                 ",\"reopenedReparseTag\":" + std::to_string(candidate.reopenedReparseTag) +
                 ",\"reopenedFileIdInfo\":" + (candidate.hasReopenedFileIdInfo ? FileIdentityJson(candidate.reopenedFileIdInfo) : "null") +
                 ",\"candidateMatchesHandle\":" + (candidate.candidateMatchesHandle ? "true" : "false") +
+                ",\"failureStage\":" + (candidate.failureStage.empty() ? "null" : JsonQuote(candidate.failureStage)) +
+                ",\"handleCloseAttempted\":" + (candidate.handleClose.attempted ? "true" : "false") +
                 ",\"handleCloseSucceeded\":" +
-                    (candidate.handleClose.attempted ? (candidate.handleClose.succeeded ? "true" : "false") : "null") + "}", observation);
+                    (candidate.handleClose.attempted ? (candidate.handleClose.succeeded ? "true" : "false") : "null") +
+                ",\"handleCloseWin32Error\":" +
+                    NullableUnsigned(candidate.handleClose.attempted, candidate.handleClose.rawWin32Error) + "}", observation);
 }
-
 [[nodiscard]] std::string P2CaseJson(const P2Manifest& manifest, const P2CaseObservation& item,
                                      const ArtifactKind artifact, const P2RunObservation& observation) {
   return P2Base(manifest, artifact, item.manifestCase.caseId, "WIN-ENUM-01", "case-result", item.supportState,

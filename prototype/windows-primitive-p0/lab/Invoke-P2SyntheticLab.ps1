@@ -132,31 +132,53 @@ function Assert-P2ManifestObject {
  foreach($case in @($Manifest.cases)){Assert-P0ExactProperties $case @('caseId','evidenceIds','phase','directoryComponent','expectedDirectoryIdentity','expectedEntries','requestedOperationProfileId','expectedSupportDisposition') 'P2 case';if($script:P2CaseIds-cnotcontains[string]$case.caseId-or$case.phase-cne'P2'-or$case.evidenceIds.Count-ne1-or$case.evidenceIds[0]-cne'WIN-ENUM-01'-or-not(Test-P2Component $case.directoryComponent)){throw 'P2 case grammar mismatch.'};Assert-P0IdentityShape $case.expectedDirectoryIdentity "P2 directory $($case.caseId)";$seen=@();foreach($entry in @($case.expectedEntries)){Assert-P0ExactProperties $entry @('component','expectedObjectKind','expectedIdentity') 'P2 entry';if(-not(Test-P2Component $entry.component)-or$entry.expectedObjectKind-notin@('file','directory')-or$seen-ccontains[string]$entry.component){throw 'P2 entry grammar mismatch.'};Assert-P0IdentityShape $entry.expectedIdentity 'P2 entry identity';$seen+=[string]$entry.component};$ids+=[string]$case.caseId}
  if(@($ids|Select-Object -Unique).Count-ne7-or@(Compare-Object $script:P2CaseIds $ids).Count){throw 'P2 case inventory mismatch.'};Assert-P0ExactProperties $Manifest.limits @('maxManifestBytes','maxArtifactBytes','maxRunBytes','maxCases','maxChildComponentBytes','maxEntriesPerCase','maxComponentBytes','maxEnumerationBufferBytes','maxEnumerationCallsPerCase','maxParsedRecords') 'P2 limits'
 }
+function Assert-P2OpenAttemptRecord {
+ param([object]$Attempt,[string]$Context)
+ Assert-P0ExactProperties $Attempt @('attemptKind','desiredAccess','shareMode','creationDisposition','openFlags','succeeded','win32Error') $Context
+ if([string]$Attempt.attemptKind -notin @('INITIAL','DIRECTORY_RETRY')){throw "$Context attempt kind invalid."}
+ if([int]$Attempt.creationDisposition -ne 1-or[int]$Attempt.shareMode -ne 7){throw "$Context access contract invalid."}
+ if($Attempt.succeeded -eq $true -and [uint32]$Attempt.win32Error -ne 0){throw "$Context success has stale Win32 error."}
+ if($Attempt.succeeded -eq $false -and [uint32]$Attempt.win32Error -eq 0){throw "$Context failure has zero Win32 error."}
+ if([string]$Attempt.attemptKind -eq 'INITIAL' -and ([int]$Attempt.desiredAccess -ne 1048704-or[int]$Attempt.openFlags -ne 2097184)){throw "$Context initial options invalid."}
+ if([string]$Attempt.attemptKind -eq 'DIRECTORY_RETRY' -and ([int]$Attempt.desiredAccess -ne 1048705-or[int]$Attempt.openFlags -ne 2097185)){throw "$Context directory retry options invalid."}
+}
+function Assert-P2CandidateRecord {
+ param([object]$Record)
+ $attempts=@($Record.openAttempts)
+ if($attempts.Count -lt 1-or$attempts.Count -gt 2){throw 'P2 candidate retry count is not bounded.'}
+ if([string]$attempts[0].attemptKind -cne 'INITIAL'){throw 'P2 candidate missing initial open attempt.'}
+ if($attempts.Count -eq 2-and[string]$attempts[1].attemptKind -cne 'DIRECTORY_RETRY'){throw 'P2 candidate retry kind invalid.'}
+ for($i=0;$i-lt$attempts.Count;$i++){Assert-P2OpenAttemptRecord $attempts[$i] "P2 candidate open attempt $i"}
+ if(-not$Record.relativeOpen-or$Record.absolutePathFallback-or-not$Record.parentHandleValid-or-not$Record.relativeComponentValid){throw 'P2 candidate reopen provenance is invalid.'}
+ if($Record.reopenAttempted-ne$true){throw 'P2 candidate reopen was not attempted.'}
+ switch([string]$Record.failureStage){
+  'INITIAL_OPEN' {if($attempts.Count-ne1-or$Record.reopenSucceeded-or[uint32]$Record.rawWin32Error-eq0-or$Record.handleCreated-or$Record.handleCloseAttempted-or$null-ne$Record.handleCloseSucceeded-or$null-ne$Record.handleCloseWin32Error){throw 'P2 initial-open failure evidence is invalid.'}}
+  'DIRECTORY_RETRY' {if($attempts.Count-ne2-or$Record.reopenSucceeded-or[uint32]$Record.rawWin32Error-eq0-or$Record.handleCreated-or$Record.handleCloseAttempted-or$null-ne$Record.handleCloseSucceeded-or$null-ne$Record.handleCloseWin32Error){throw 'P2 directory-retry failure evidence is invalid.'}}
+  'POST_OPEN_VALIDATION' {if($Record.reopenSucceeded-or[uint32]$Record.rawWin32Error-ne0-or-not$Record.handleCreated-or-not$Record.handleInformationQueried-or-not$Record.handleCloseAttempted-or$Record.handleCloseSucceeded-ne$true-or[uint32]$Record.handleCloseWin32Error-ne0){throw 'P2 post-open validation evidence is invalid.'}}
+  'HANDLE_CLOSE' {if($Record.reopenSucceeded-or[uint32]$Record.rawWin32Error-ne0-or-not$Record.handleCreated-or-not$Record.handleInformationQueried-or-not$Record.handleCloseAttempted-or$Record.handleCloseSucceeded-ne$false-or[uint32]$Record.handleCloseWin32Error-eq0){throw 'P2 handle-close failure evidence is invalid.'}}
+  default {if($null-ne$Record.failureStage){throw 'P2 candidate failure stage is invalid.'};if(-not$Record.reopenSucceeded-or[uint32]$Record.rawWin32Error-ne0-or$null-ne$Record.validationWin32Error-or$Record.handleCloseAttempted-ne$true-or$Record.handleCloseSucceeded-ne$true-or[uint32]$Record.handleCloseWin32Error-ne0-or$null-eq$Record.reopenedFileIdInfo-or-not$Record.candidateMatchesHandle){throw 'P2 candidate success evidence is invalid.'}}
+ }
+}
 function Assert-P2Record {
  param([object]$Record,[string]$ArtifactName,[string]$RunId)
  $base=@('schemaVersion','artifactName','runId','caseId','evidenceId','phase','operation','supportState','reasonCode','cleanupState')
  $allowed=@($base)
  switch([string]$Record.operation) {
-  'environment' { $allowed+=@('environmentTupleId','rootIdentity') }
-  'directory-enumeration' { $allowed+=@('directoryIdentity','callIndex','informationClass','restartRequested','bufferCapacity','rawSucceeded','rawWin32Error','bytesObserved','recordsObserved','nextEntryOffsets','finalRecordOffset','candidateNames','parserAccepted','partialRecord','enumerationState','explicitEnd') }
-  'candidate-reopen' { $allowed+=@('sequenceIndex','component','parentIdentity','parentHandleValid','relativeComponentValid','relativeOpen','absolutePathFallback','openApi','desiredAccess','shareMode','creationDisposition','openFlags','fileOpenAttempted','directoryOpenAttempted','directoryOpenSelected','rawNtStatus','rawWin32Error','handleCreated','handleInformationQueried','candidateAttributes','candidateReparseTag','candidateFileId128','reopenAttempted','reopenSucceeded','reopenedObjectKind','reopenedAttributes','reopenedReparseTag','reopenedFileIdInfo','candidateMatchesHandle','handleCloseSucceeded') }
-  'case-result' { $allowed+=@('directoryComponent','directoryIdentity','explicitEnd','manifestMatches','observationSucceeded') }
+  'environment' {$allowed+=@('environmentTupleId','rootIdentity')}
+  'directory-enumeration' {$allowed+=@('directoryIdentity','callIndex','informationClass','restartRequested','bufferCapacity','rawSucceeded','rawWin32Error','bytesObserved','recordsObserved','nextEntryOffsets','finalRecordOffset','candidateNames','parserAccepted','partialRecord','enumerationState','explicitEnd')}
+  'candidate-reopen' {$allowed+=@('sequenceIndex','component','parentIdentity','parentHandleValid','relativeComponentValid','relativeOpen','absolutePathFallback','openApi','desiredAccess','shareMode','creationDisposition','openFlags','fileOpenAttempted','directoryOpenAttempted','directoryOpenSelected','openAttempts','rawNtStatus','rawWin32Error','validationWin32Error','handleCreated','handleInformationQueried','candidateAttributes','candidateReparseTag','candidateFileId128','reopenAttempted','reopenSucceeded','reopenedObjectKind','reopenedAttributes','reopenedReparseTag','reopenedFileIdInfo','candidateMatchesHandle','failureStage','handleCloseAttempted','handleCloseSucceeded','handleCloseWin32Error')}
+  'case-result' {$allowed+=@('directoryComponent','directoryIdentity','explicitEnd','manifestMatches','observationSucceeded')}
  }
  $actual=@($Record.PSObject.Properties.Name);$missing=@($base|Where-Object{$actual-cnotcontains$_});$unknown=@($actual|Where-Object{$allowed-cnotcontains$_});if($missing.Count-ne0-or$unknown.Count-ne0){throw "P2 record has missing or unknown properties: $ArtifactName"}
  if($Record.schemaVersion-cne'palguard.p2.evidence/1'-or$Record.artifactName-cne$ArtifactName-or$Record.runId-cne$RunId-or$Record.phase-cne'P2'-or$script:P2SupportStates-notcontains[string]$Record.supportState){throw "P2 record mismatch: $ArtifactName"}
  if($Record.operation-ceq'directory-enumeration'){
   if(@($Record.nextEntryOffsets).Count-gt512-or[string]$Record.enumerationState-notin@('NOT_STARTED','ENUMERATING','BATCH_ACCEPTED','TERMINAL_OBSERVED','FAILED')){throw 'P2 enumeration trace shape invalid.'}
+  if($Record.rawSucceeded -eq $true -and [uint32]$Record.rawWin32Error -ne 0){throw 'P2 enumeration success has stale Win32 error.'}
+  if($Record.rawSucceeded -eq $false -and [uint32]$Record.rawWin32Error -eq 0){throw 'P2 enumeration failure has zero Win32 error.'}
   if($Record.enumerationState-ceq'TERMINAL_OBSERVED'-and-not$Record.explicitEnd){throw 'P2 terminal state without explicit end.'}
   if([string]$Record.reasonCode-ceq'ENUMERATION_TERMINAL_SEMANTICS_UNVERIFIED'-and$Record.explicitEnd){throw 'P2 unknown result was converted to terminal.'}
  }
- if($Record.operation-ceq'candidate-reopen'){
-  if($Record.reopenAttempted-ne$true-or-not$Record.relativeOpen-or$Record.absolutePathFallback-or-not$Record.parentHandleValid-or-not$Record.relativeComponentValid){throw 'P2 candidate reopen provenance is invalid.'}
-  if([string]$Record.supportState-in@('FAILED','UNVERIFIED')){
-   if($null-eq$Record.rawWin32Error-or[uint32]$Record.rawWin32Error-eq0-or$Record.reopenSucceeded-or$null-ne$Record.reopenedFileIdInfo-or$Record.candidateMatchesHandle){throw 'P2 candidate reopen failure evidence is invalid.'}
-  }elseif([string]$Record.supportState-in@('SUPPORTED','SUPPORTED_LOCAL_BASELINE')){
-   if(-not$Record.reopenSucceeded-or$null-eq$Record.reopenedFileIdInfo-or-not$Record.candidateMatchesHandle){throw 'P2 candidate reopen success evidence is invalid.'}
-  }
- }
+ if($Record.operation-ceq'candidate-reopen'){Assert-P2CandidateRecord $Record}
 }
 function Test-P2EvidenceBundle {
  param([string]$EvidencePath,[string]$RunId,[switch]$RequireTransitional)
@@ -300,17 +322,39 @@ function Invoke-P2CandidateReopenContractSelfTest {
  $testRoot=Join-Path ([IO.Path]::GetTempPath()) ('palguard-p2-candidate-contract-'+[guid]::NewGuid().ToString('N'));$runId='0123456789abcdef0123456789abcdef'
  $id=[ordered]@{volumeSerialNumber='0000000000000001';fileId128='11111111111111111111111111111111'}
  $op=[ordered]@{attempted=$false;succeeded=$true;rawWin32Error=$null};$cl=[ordered]@{manifest=$op;root=$op;evidenceSink=$op;caseHandles=@();fixture=$op;control=$op;leftovers=$op}
- $f=[pscustomobject]([ordered]@{schemaVersion='palguard.p2.evidence/1';artifactName='handle-identity.jsonl';runId=$runId;caseId='LAB-ENUM-01';evidenceId='WIN-ENUM-01';phase='P2';operation='candidate-reopen';supportState='FAILED';reasonCode='LAB_ENTRY_DISAPPEARED';cleanupState=$cl;sequenceIndex=0;component='folder-000';parentIdentity=$id;parentHandleValid=$true;relativeComponentValid=$true;relativeOpen=$true;absolutePathFallback=$false;openApi='NtCreateFile';desiredAccess=1048704;shareMode=7;creationDisposition=1;openFlags=2097184;fileOpenAttempted=$true;directoryOpenAttempted=$true;directoryOpenSelected=$false;rawNtStatus=-1073741638;rawWin32Error=2;handleCreated=$false;handleInformationQueried=$false;candidateAttributes=16;candidateReparseTag=0;candidateFileId128='11111111111111111111111111111111';reopenAttempted=$true;reopenSucceeded=$false;reopenedObjectKind=$null;reopenedAttributes=0;reopenedReparseTag=0;reopenedFileIdInfo=$null;candidateMatchesHandle=$false;handleCloseSucceeded=$null})
- $s=$f|ConvertTo-Json -Depth 30|ConvertFrom-Json;$s.supportState='SUPPORTED';$s.reasonCode='HANDLE_OBSERVATION_MATCH';$s.openFlags=2097185;$s.directoryOpenSelected=$true;$s.rawNtStatus=$null;$s.rawWin32Error=$null;$s.handleCreated=$true;$s.handleInformationQueried=$true;$s.reopenSucceeded=$true;$s.reopenedObjectKind='directory';$s.reopenedAttributes=16;$s.reopenedFileIdInfo=$id;$s.candidateMatchesHandle=$true;$s.handleCloseSucceeded=$true
+ $initialFailure=[ordered]@{attemptKind='INITIAL';desiredAccess=1048704;shareMode=7;creationDisposition=1;openFlags=2097184;succeeded=$false;win32Error=2}
+ $initialSuccess=[ordered]@{attemptKind='INITIAL';desiredAccess=1048704;shareMode=7;creationDisposition=1;openFlags=2097184;succeeded=$true;win32Error=0}
+ $retryFailure=[ordered]@{attemptKind='DIRECTORY_RETRY';desiredAccess=1048705;shareMode=7;creationDisposition=1;openFlags=2097185;succeeded=$false;win32Error=3}
+ $retrySuccess=[ordered]@{attemptKind='DIRECTORY_RETRY';desiredAccess=1048705;shareMode=7;creationDisposition=1;openFlags=2097185;succeeded=$true;win32Error=0}
+ $newRecord={
+  param([AllowNull()][object]$Stage,[string]$Support,[int]$Raw,[object[]]$Attempts,[AllowNull()][object]$Validation,[bool]$CloseAttempted,[AllowNull()][object]$CloseSucceeded,[AllowNull()][object]$CloseError,[bool]$HasIdentity,[bool]$Matches,[string]$Kind)
+  $r=[ordered]@{schemaVersion='palguard.p2.evidence/1';artifactName='handle-identity.jsonl';runId=$runId;caseId='LAB-ENUM-01';evidenceId='WIN-ENUM-01';phase='P2';operation='candidate-reopen';supportState=$Support;reasonCode=if($null-eq$Stage){'HANDLE_OBSERVATION_MATCH'}elseif($Stage-eq'HANDLE_CLOSE'){'HANDLE_CLOSE_FAILED'}elseif($Stage-eq'POST_OPEN_VALIDATION'){'CANDIDATE_POST_OPEN_VALIDATION_FAILED'}else{'CANDIDATE_REOPEN_FAILED'};cleanupState=$cl;sequenceIndex=0;component='folder-000';parentIdentity=$id;parentHandleValid=$true;relativeComponentValid=$true;relativeOpen=$true;absolutePathFallback=$false;openApi='NtCreateFile';desiredAccess=@($Attempts)[-1].desiredAccess;shareMode=7;creationDisposition=1;openFlags=@($Attempts)[-1].openFlags;fileOpenAttempted=$true;directoryOpenAttempted=@($Attempts).Count-eq2;directoryOpenSelected=@($Attempts).Count-eq2;openAttempts=@($Attempts);rawNtStatus=$null;rawWin32Error=$Raw;validationWin32Error=$Validation;handleCreated=($null-eq$Stage-or$Stage-in@('POST_OPEN_VALIDATION','HANDLE_CLOSE'));handleInformationQueried=($null-eq$Stage-or$Stage-in@('POST_OPEN_VALIDATION','HANDLE_CLOSE'));candidateAttributes=16;candidateReparseTag=0;candidateFileId128='11111111111111111111111111111111';reopenAttempted=$true;reopenSucceeded=$null-eq$Stage;reopenedObjectKind=if($HasIdentity){$Kind}else{$null};reopenedAttributes=16;reopenedReparseTag=0;reopenedFileIdInfo=if($HasIdentity){$id}else{$null};candidateMatchesHandle=$Matches;failureStage=$Stage;handleCloseAttempted=$CloseAttempted;handleCloseSucceeded=if($CloseAttempted){$CloseSucceeded}else{$null};handleCloseWin32Error=if($CloseAttempted){$CloseError}else{$null}}
+  [pscustomobject]$r
+ }
+ $success=&$newRecord $null 'SUPPORTED' 0 @($initialSuccess) $null $true $true 0 $true $true 'file'
+ $initial=&$newRecord 'INITIAL_OPEN' 'FAILED' 2 @($initialFailure) $null $false $null $null $false $false 'file'
+ $retryFail=&$newRecord 'DIRECTORY_RETRY' 'FAILED' 3 @($initialFailure,$retryFailure) $null $false $null $null $false $false 'directory'
+ $retryOk=&$newRecord $null 'SUPPORTED' 0 @($initialFailure,$retrySuccess) $null $true $true 0 $true $true 'directory'
+ $semantic=&$newRecord 'POST_OPEN_VALIDATION' 'FAILED' 0 @($initialSuccess) $null $true $true 0 $true $false 'file'
+ $closeFail=&$newRecord 'HANDLE_CLOSE' 'FAILED' 0 @($initialSuccess) $null $true $false 5 $true $true 'file'
+ $closeAfterValidation=&$newRecord 'HANDLE_CLOSE' 'FAILED' 0 @($initialSuccess) 5 $true $false 6 $false $false 'file'
  try{
   [IO.Directory]::CreateDirectory($testRoot)|Out-Null
-  $v={param([object]$x,[bool]$expected,[string]$n);$q=Join-Path $testRoot ($n+'.json');$ok=$false;try{Write-P0CreateNewJson $q $x;Invoke-P2SchemaValidation $script:P2EvidenceSchemaPath $q;$ok=$true}catch{$ok=$false}finally{if(Test-Path -LiteralPath $q){[IO.File]::Delete($q)}};if($ok-ne$expected){throw "P2 candidate contract case failed: $n"}}
-  & $v $f $true 'failure-valid';& $v $s $true 'success-valid';& $v ($f|Select-Object * -ExcludeProperty rawWin32Error) $false 'failure-missing-raw-error'
-  $x=$s|ConvertTo-Json -Depth 30|ConvertFrom-Json;$x.reopenedFileIdInfo=$null;& $v $x $false 'success-missing-identity'
-  $x=$f|ConvertTo-Json -Depth 30|ConvertFrom-Json;$x.reopenedFileIdInfo=$id;& $v $x $false 'failure-fabricated-identity'
-  $x=$f|ConvertTo-Json -Depth 30|ConvertFrom-Json;Add-Member -InputObject $x -NotePropertyName recordType -NotePropertyValue 'candidate-reopen';& $v $x $false 'unknown-record-type'
-  $x=$f|ConvertTo-Json -Depth 30|ConvertFrom-Json;Add-Member -InputObject $x -NotePropertyName extra -NotePropertyValue 'unexpected';& $v $x $false 'unknown-property'
-  [pscustomobject]@{success=$true;readOnly=$true;observerExecuted=$false;validFailure=$true;validSuccess=$true;negativeCasesRejected=$true}
+  $validate={param([object]$Value,[bool]$Expected,[string]$Name);$path=Join-Path $testRoot ($Name+'.json');$ok=$false;try{Write-P0CreateNewJson $path $Value;Invoke-P2SchemaValidation $script:P2EvidenceSchemaPath $path;$ok=$true}catch{$ok=$false}finally{if(Test-Path -LiteralPath $path){[IO.File]::Delete($path)}};if($ok-ne$Expected){throw "P2 candidate contract case failed: $Name"}}
+  & $validate $success $true 'success-record';&$validate $initial $true 'initial-failure';&$validate $retryFail $true 'retry-failure';&$validate $retryOk $true 'retry-success';&$validate $semantic $true 'post-open-validation-failure';&$validate $closeFail $true 'close-failure';&$validate $closeAfterValidation $true 'validation-close-failure'
+  $x=$success|ConvertTo-Json -Depth 30|ConvertFrom-Json;$x.rawWin32Error=$null;&$validate $x $false 'success-null-error'
+  $x=$initial|ConvertTo-Json -Depth 30|ConvertFrom-Json;$x.rawWin32Error=0;&$validate $x $false 'initial-zero-error'
+  $x=$retryFail|ConvertTo-Json -Depth 30|ConvertFrom-Json;$x.openAttempts=@($initialFailure);&$validate $x $false 'retry-missing-attempt'
+  $x=$retryOk|ConvertTo-Json -Depth 30|ConvertFrom-Json;$x.openAttempts[1].openFlags=2097184;&$validate $x $false 'retry-file-flags'
+  $x=$semantic|ConvertTo-Json -Depth 30|ConvertFrom-Json;$x.rawWin32Error=5;&$validate $x $false 'semantic-fabricated-open-error'
+  $x=$semantic|ConvertTo-Json -Depth 30|ConvertFrom-Json;$x.handleCloseAttempted=$false;$x.handleCloseSucceeded=$null;$x.handleCloseWin32Error=$null;&$validate $x $false 'validation-missing-close'
+  $x=$closeFail|ConvertTo-Json -Depth 30|ConvertFrom-Json;$x.handleCloseWin32Error=0;&$validate $x $false 'close-zero-error'
+  $x=$success|ConvertTo-Json -Depth 30|ConvertFrom-Json;$x.openAttempts[0].win32Error=5;&$validate $x $false 'stale-success-error'
+  $x=$retryOk|ConvertTo-Json -Depth 30|ConvertFrom-Json;$x.openAttempts=@($initialFailure,$retrySuccess,$retryFailure);&$validate $x $false 'retry-more-than-once'
+  $x=$success|ConvertTo-Json -Depth 30|ConvertFrom-Json;$x.absolutePathFallback=$true;&$validate $x $false 'absolute-path-fallback'
+  $source=Get-Content -Raw (Join-Path $script:RepositoryRoot 'prototype\windows-primitive-p0\src\p2_enumeration.cpp')
+  if($source-notmatch 'kStatusFileIsDirectory'-or$source-notmatch 'IsDirectoryOpenProbeFailure'-or$source-match 'OpenP2Relative\(retainedRoot, component, true, \"DIRECTORY_RETRY\"\).*OpenP2Relative'){throw 'P2 retry allowlist or fallback regression failed.'}
+  [pscustomobject]@{success=$true;readOnly=$true;observerExecuted=$false;validSuccess=$true;validInitialFailure=$true;validRetryFailure=$true;validRetrySuccess=$true;validPostOpenValidationFailure=$true;validCloseFailure=$true;validValidationCloseFailure=$true;negativeCasesRejected=$true;successRawWin32ErrorZero=$true;retryOptionsExact=$true;retryBounded=$true;noPathFallback=$true;unknownRetryRejected=$true}
  }finally{if(Test-Path -LiteralPath $testRoot){[IO.Directory]::Delete($testRoot,$true)}}
 }
 function Invoke-P2PreLaunchSelfTest {

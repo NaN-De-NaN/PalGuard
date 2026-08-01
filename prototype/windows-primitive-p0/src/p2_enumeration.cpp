@@ -104,10 +104,12 @@ constexpr std::size_t kAlignment = 8U;
 
 [[nodiscard]] P2DirectoryOpenResult OpenP2Relative(const WinHandle& retainedRoot,
                                                      const std::wstring_view component,
-                                                     const bool directoryOnly) noexcept {
+                                                     const bool directoryOnly,
+                                                     const std::string_view attemptKind) noexcept {
   P2DirectoryOpenResult result;
   if (!retainedRoot.valid() || !IsValidP2Component(component) ||
       component.size() > std::numeric_limits<USHORT>::max() / sizeof(wchar_t)) {
+    result.failureStage = attemptKind == "DIRECTORY_RETRY" ? "DIRECTORY_RETRY" : "INITIAL_OPEN";
     result.error = MakeInputError(ErrorFamily::InputInvalid);
     return result;
   }
@@ -124,65 +126,99 @@ constexpr std::size_t kAlignment = 8U;
   HANDLE rawHandle = nullptr;
   result.fileOpenAttempted = !directoryOnly;
   result.directoryOpenAttempted = directoryOnly;
-  result.directoryOpenSelected = directoryOnly;
   const ULONG options = kFileOpenReparsePoint | kFileSynchronousIoNonalert |
                         (directoryOnly ? kFileDirectoryFile : 0U);
+  P2OpenAttempt attempt;
+  attempt.attemptKind = std::string(attemptKind);
+  attempt.desiredAccess = directoryOnly ? kDirectoryDesiredAccess : kEntryDesiredAccess;
+  attempt.shareMode = kShareAccess;
+  attempt.creationDisposition = kCreateDisposition;
+  attempt.openFlags = options;
   const NTSTATUS status = NtCreateFile(&rawHandle,
                                        directoryOnly ? kDirectoryDesiredAccess : kEntryDesiredAccess,
                                        &attributes, &ioStatus, nullptr, 0U, kShareAccess, kCreateDisposition,
                                        options, nullptr, 0U);
   if (!IsSuccess(status)) {
     result.error = P2NtError(status);
+    attempt.succeeded = false;
+    attempt.win32Error = result.error.rawWin32Error;
+    result.openAttempts.push_back(attempt);
+    result.failureStage = attemptKind == "DIRECTORY_RETRY" ? "DIRECTORY_RETRY" : "INITIAL_OPEN";
     return result;
   }
+
+  attempt.succeeded = true;
+  attempt.win32Error = 0U;
+  result.openAttempts.push_back(attempt);
+  result.directoryOpenSelected = directoryOnly;
   result.handle = WinHandle(rawHandle);
   result.handleCreated = result.handle.valid();
   if (!result.handle.valid()) {
+    result.failureStage = "POST_OPEN_VALIDATION";
+    result.validationWin32Error = 0U;
+    result.hasValidationWin32Error = false;
     result.error = MakeInputError(ErrorFamily::ArtifactIncomplete);
     return result;
   }
   result.tagQueryAttempted = true;
   result.tag = QueryTagInfo(result.handle.get());
   if (!result.tag.success) {
+    result.failureStage = "POST_OPEN_VALIDATION";
+    result.validationWin32Error = result.tag.error.hasRawWin32Error ? result.tag.error.rawWin32Error : 0U;
+    result.hasValidationWin32Error = true;
     result.error = result.tag.error;
     static_cast<void>(result.handle.Close());
+    result.handleClose = result.handle.close_result();
+    if (!result.handleClose.succeeded) result.failureStage = "HANDLE_CLOSE";
     return result;
   }
   result.identityQueryAttempted = true;
   result.identity = QueryFileIdInfoTwice(result.handle.get());
   if (!result.identity.success || !result.identity.identical) {
+    result.failureStage = "POST_OPEN_VALIDATION";
+    result.validationWin32Error = result.identity.error.hasRawWin32Error ? result.identity.error.rawWin32Error : 0U;
+    result.hasValidationWin32Error = result.identity.error.hasRawWin32Error;
     result.error = result.identity.error;
     static_cast<void>(result.handle.Close());
+    result.handleClose = result.handle.close_result();
+    if (!result.handleClose.succeeded) result.failureStage = "HANDLE_CLOSE";
     return result;
   }
   if (!IsOrdinary(result.tag) || (directoryOnly && !IsDirectory(result.tag)) ||
       (!directoryOnly && !result.tag.success)) {
+    result.failureStage = "POST_OPEN_VALIDATION";
+    result.validationWin32Error = 0U;
+    result.hasValidationWin32Error = false;
     result.error = MakeInputError(ErrorFamily::ObjectTypeRejected);
     static_cast<void>(result.handle.Close());
+    result.handleClose = result.handle.close_result();
+    if (!result.handleClose.succeeded) result.failureStage = "HANDLE_CLOSE";
     return result;
   }
   result.success = true;
   result.error.supportState = SupportState::Supported;
   result.error.family = ErrorFamily::HostStateUnknown;
+  result.error.rawWin32Error = 0U;
+  result.error.hasRawWin32Error = true;
   return result;
 }
-
 [[nodiscard]] bool IsDirectoryOpenProbeFailure(const OperationError& error) noexcept {
   return error.hasRawNtStatus && error.rawNtStatus == static_cast<std::int32_t>(kStatusFileIsDirectory);
 }
 
 [[nodiscard]] P2DirectoryOpenResult OpenP2CandidateRelative(const WinHandle& retainedRoot,
                                                             const std::wstring_view component) noexcept {
-  P2DirectoryOpenResult fileResult = OpenP2Relative(retainedRoot, component, false);
+  P2DirectoryOpenResult fileResult = OpenP2Relative(retainedRoot, component, false, "INITIAL");
   if (fileResult.success || !IsDirectoryOpenProbeFailure(fileResult.error)) return fileResult;
 
-  P2DirectoryOpenResult directoryResult = OpenP2Relative(retainedRoot, component, true);
+  P2DirectoryOpenResult directoryResult = OpenP2Relative(retainedRoot, component, true, "DIRECTORY_RETRY");
+  directoryResult.openAttempts.insert(directoryResult.openAttempts.begin(), fileResult.openAttempts.begin(),
+                                      fileResult.openAttempts.end());
   directoryResult.fileOpenAttempted = fileResult.fileOpenAttempted;
   directoryResult.directoryOpenAttempted = true;
   directoryResult.directoryOpenSelected = directoryResult.success;
   return directoryResult;
 }
-
 [[nodiscard]] std::string LowerAscii(const std::string_view value) {
   std::string result(value);
   for (char& character : result) {
@@ -342,7 +378,7 @@ bool ParseP2DirectoryBuffer(const std::vector<std::uint8_t>& buffer,
 
 P2DirectoryOpenResult OpenP2DirectoryRelative(const WinHandle& retainedRoot,
                                                const std::wstring_view component) noexcept {
-  return OpenP2Relative(retainedRoot, component, true);
+  return OpenP2Relative(retainedRoot, component, true, "INITIAL");
 }
 
 P2RunObservation ObserveP2(const P2Manifest& manifest) noexcept {
@@ -428,7 +464,7 @@ P2RunObservation ObserveP2(const P2Manifest& manifest) noexcept {
         const DWORD rawError = raw ? ERROR_SUCCESS : GetLastError();
         call.rawSucceeded = raw != FALSE;
         call.rawWin32Error = rawError;
-        call.hasRawWin32Error = !raw;
+        call.hasRawWin32Error = true;
         std::vector<P2ParsedDirectoryEntry> parsed;
         std::uint64_t consumed = 0U;
         OperationError parseError;
@@ -634,25 +670,51 @@ P2RunObservation ObserveP2(const P2Manifest& manifest) noexcept {
           candidate.fileOpenAttempted = reopened.fileOpenAttempted;
           candidate.directoryOpenAttempted = reopened.directoryOpenAttempted;
           candidate.directoryOpenSelected = reopened.directoryOpenSelected;
-          candidate.openFlags = kFileOpenReparsePoint | kFileSynchronousIoNonalert |
-                                (reopened.directoryOpenSelected ? kFileDirectoryFile : 0U);
+          candidate.openAttempts = reopened.openAttempts;
+          candidate.failureStage = reopened.failureStage.empty() ? std::string{} : reopened.failureStage;
+          candidate.validationWin32Error = reopened.validationWin32Error;
+          candidate.hasValidationWin32Error = reopened.hasValidationWin32Error;
+          if (!candidate.openAttempts.empty()) {
+            const P2OpenAttempt& finalAttempt = candidate.openAttempts.back();
+            candidate.desiredAccess = finalAttempt.desiredAccess;
+            candidate.shareMode = finalAttempt.shareMode;
+            candidate.creationDisposition = finalAttempt.creationDisposition;
+            candidate.openFlags = finalAttempt.openFlags;
+            candidate.rawWin32Error = finalAttempt.win32Error;
+            candidate.hasRawWin32Error = true;
+          }
           candidate.handleCreated = reopened.handleCreated;
           candidate.handleInformationQueried = reopened.tagQueryAttempted || reopened.identityQueryAttempted;
           candidate.hasRawNtStatus = reopened.error.hasRawNtStatus;
           candidate.rawNtStatus = reopened.error.rawNtStatus;
-          candidate.hasRawWin32Error = reopened.error.hasRawWin32Error;
-          candidate.rawWin32Error = reopened.error.rawWin32Error;
+          candidate.reopenedAttributes = reopened.tag.fileAttributes;
+          candidate.reopenedReparseTag = reopened.tag.reparseTag;
+          candidate.hasReopenedFileIdInfo = reopened.identity.success;
+          candidate.reopenedFileIdInfo = reopened.identity.first;
+          if (reopened.tag.success) {
+            candidate.reopenedObjectKind = IsDirectory(reopened.tag) ? "directory" : "file";
+          }
           if (!reopened.success) {
             candidate.supportState = reopened.error.supportState == SupportState::Unverified
                                          ? SupportState::Unverified
                                          : SupportState::Failed;
-            candidate.reasonCode = reopened.error.hasRawWin32Error &&
-                                           (reopened.error.rawWin32Error == ERROR_FILE_NOT_FOUND ||
-                                            reopened.error.rawWin32Error == ERROR_PATH_NOT_FOUND)
-                                       ? "LAB_ENTRY_DISAPPEARED"
-                                       : "CANDIDATE_REOPEN_FAILED";
+            if (candidate.failureStage == "HANDLE_CLOSE") {
+              candidate.reasonCode = "HANDLE_CLOSE_FAILED";
+            } else if (candidate.failureStage == "POST_OPEN_VALIDATION") {
+              candidate.reasonCode = "CANDIDATE_POST_OPEN_VALIDATION_FAILED";
+            } else {
+              candidate.reasonCode = candidate.rawWin32Error == ERROR_FILE_NOT_FOUND ||
+                                            candidate.rawWin32Error == ERROR_PATH_NOT_FOUND
+                                        ? "LAB_ENTRY_DISAPPEARED"
+                                        : "CANDIDATE_REOPEN_FAILED";
+            }
+            candidate.handleClose = reopened.handleClose;
             current.candidates.push_back(candidate);
             current.error = reopened.error;
+            if (candidate.failureStage == "HANDLE_CLOSE") {
+              current.error = MakeWin32Error(candidate.handleClose.rawWin32Error);
+              current.error.family = ErrorFamily::HandleCloseFailed;
+            }
             current.reasonCode = candidate.reasonCode;
             current.supportState = SupportState::Failed;
             fatalFailure = true;
@@ -660,12 +722,6 @@ P2RunObservation ObserveP2(const P2Manifest& manifest) noexcept {
             break;
           }
           candidate.reopenSucceeded = true;
-          candidate.reopenedAttributes = reopened.tag.fileAttributes;
-          candidate.reopenedReparseTag = reopened.tag.reparseTag;
-          candidate.hasReopenedFileIdInfo = reopened.identity.success;
-          candidate.reopenedFileIdInfo = reopened.identity.first;
-          const bool directory = IsDirectory(reopened.tag);
-          candidate.reopenedObjectKind = directory ? "directory" : "file";
           candidate.candidateMatchesHandle = reopened.identity.success && reopened.identity.identical &&
               reopened.identity.first.volumeSerialNumber == current.directory.identity.first.volumeSerialNumber &&
               Id128Equal(entry.candidateFileId128, reopened.identity.first.fileId128) &&
@@ -673,8 +729,14 @@ P2RunObservation ObserveP2(const P2Manifest& manifest) noexcept {
               candidate.reopenedObjectKind == expected->expectedObjectKind;
           candidate.supportState = candidate.candidateMatchesHandle ? SupportState::Supported : SupportState::Failed;
           candidate.reasonCode = candidate.candidateMatchesHandle ? "HANDLE_OBSERVATION_MATCH" : "LAB_ENUM_IDENTITY_MISMATCH";
+          if (!candidate.candidateMatchesHandle) {
+            candidate.failureStage = "POST_OPEN_VALIDATION";
+            candidate.reopenSucceeded = false;
+          }
           if (!reopened.handle.Close()) {
             candidate.handleClose = reopened.handle.close_result();
+            candidate.failureStage = "HANDLE_CLOSE";
+            candidate.reopenSucceeded = false;
             candidate.supportState = SupportState::Failed;
             candidate.reasonCode = "HANDLE_CLOSE_FAILED";
           } else {
@@ -682,7 +744,12 @@ P2RunObservation ObserveP2(const P2Manifest& manifest) noexcept {
           }
           current.candidates.push_back(candidate);
           if (candidate.supportState != SupportState::Supported) {
-            current.error = MakeInputError(ErrorFamily::RootIdentityMismatch);
+            if (candidate.failureStage == "HANDLE_CLOSE") {
+              current.error = MakeWin32Error(candidate.handleClose.rawWin32Error);
+              current.error.family = ErrorFamily::HandleCloseFailed;
+            } else {
+              current.error = MakeInputError(ErrorFamily::RootIdentityMismatch);
+            }
             current.reasonCode = candidate.reasonCode;
             current.supportState = SupportState::Failed;
             fatalFailure = true;

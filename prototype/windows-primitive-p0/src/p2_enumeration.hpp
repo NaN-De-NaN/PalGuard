@@ -68,6 +68,16 @@ struct P2EnumerationCall final {
   std::string reasonCode = "HOST_STATE_UNKNOWN";
 };
 
+struct P2OpenAttempt final {
+  std::string attemptKind;
+  std::uint32_t desiredAccess = 0;
+  std::uint32_t shareMode = 0;
+  std::uint32_t creationDisposition = 0;
+  std::uint32_t openFlags = 0;
+  bool succeeded = false;
+  std::uint32_t win32Error = 0;
+};
+
 struct P2CandidateObservation final {
   std::string caseId;
   std::uint64_t sequenceIndex = 0;
@@ -102,6 +112,10 @@ struct P2CandidateObservation final {
   bool hasReopenedFileIdInfo = false;
   FileIdentity reopenedFileIdInfo{};
   bool candidateMatchesHandle = false;
+  std::vector<P2OpenAttempt> openAttempts;
+  std::string failureStage;
+  std::uint32_t validationWin32Error = 0;
+  bool hasValidationWin32Error = false;
   HandleCloseResult handleClose{};
   SupportState supportState = SupportState::Unverified;
   std::string reasonCode = "HOST_STATE_UNKNOWN";
@@ -115,6 +129,11 @@ struct P2DirectoryOpenResult final {
   bool handleCreated = false;
   bool tagQueryAttempted = false;
   bool identityQueryAttempted = false;
+  std::vector<P2OpenAttempt> openAttempts;
+  std::string failureStage;
+  std::uint32_t validationWin32Error = 0;
+  bool hasValidationWin32Error = false;
+  HandleCloseResult handleClose{};
   WinHandle handle{};
   TagObservation tag{};
   IdentityPairResult identity{};
