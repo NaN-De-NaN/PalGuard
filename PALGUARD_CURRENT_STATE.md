@@ -12,7 +12,7 @@
 ## 1. Current Decision
 
 ```text
-Stage: Stage 2-CNE-R — P2 DIAGNOSTIC PROBE SAFETY BLOCKER FIX
+Stage: Stage 2-CNE-S — P2 DIAGNOSTIC PROBE SAFETY BLOCKER FIX REVIEW
 Stage 2-CNE-J: COMPLETE
 Stage 2-CNE-J-FIX: COMPLETE
 Stage 2-CNE-K: BLOCKED_RUNTIME_ATTESTATION
@@ -31,13 +31,15 @@ Stage 2-CNE-K Offline Closure: COMPLETE
 Stage 2-CNE-L Offline Closure: COMPLETE
 P2 Parent Handle Lifetime Repair: COMPLETE_OFFLINE
 Stage 2-CNE-R: COMPLETE_OFFLINE
+Stage 2-CNE-S: COMPLETE_OFFLINE
+Stage 2-CNE-S Decision: GO_DIAGNOSTIC_PROBE_ONCE
 P2 Stage 2-CNE-R Implementation: COMPLETE_OFFLINE
 P2 Stage 2-CNE-R Diagnostic Probe: NONE
 P2 Stage 2-CNE-R Observer Executions: 0
 P2 Stage 2-CNE-R Execute Invocations: 0
 P2 Stage 2-CNE-R Publish Invocations: 0
 P2 Stage 2-CNE-R Blockers: FIXED
-Stage Status: COMPLETE_OFFLINE / NO_GO_DIAGNOSTIC_PROBE / DIAGNOSTIC_EXECUTION_NOT_GRANTED
+Stage Status: COMPLETE_OFFLINE / GO_DIAGNOSTIC_PROBE_ONCE / DIAGNOSTIC_EXECUTION_NOT_GRANTED
 P0 Runtime Evidence: SUPPORTED
 WIN-ROOT-01: SUPPORTED / HOST_STATE_UNKNOWN
 WIN-OPEN-01: SUPPORTED / HOST_STATE_UNKNOWN
@@ -86,6 +88,10 @@ P2 Stage 2-CNE-Q Decision: NO_GO_DIAGNOSTIC_PROBE
 P2 Stage 2-CNE-Q Diagnostic Probe: NONE
 P2 Stage 2-CNE-Q FinalizeEvidence: NOT GRANTED
 P2 Stage 2-CNE-Q Blockers: INVENTORY_DRIFT_CLEANUP_ORDER; FIXED_ROOT_ENFORCEMENT
+P2 Stage 2-CNE-S Review: COMPLETE_OFFLINE
+P2 Stage 2-CNE-S Blockers: NONE
+P2 Stage 2-CNE-S Diagnostic Probe: NOT EXECUTED
+P2 Stage 2-CNE-S FinalizeEvidence: NOT AUTHORIZED
 P2 Stage 2-CNE-P Target Evidence Modified: NONE
 P2 Stage 2-CNE-P Target Inventory: NOT TOUCHED
 P2 Stage 2-CNE-P Observer Executions: 0
@@ -100,7 +106,7 @@ P1 Primary Retained Run ID: b865581382564fddbb36b5996e3d9cda
 Static Containment: ACTIVE
 Native Route Decision: NONE
 Production Integration Authorization: NOT GRANTED
-Next Candidate: STAGE_2_CNE_S_FOCUSED_REVIEW
+Next Candidate: STAGE_2_CNE_T_ONE_SHOT_DIAGNOSTIC_PROBE
 ```
 
 The P1 gate regression was isolated to Windows PowerShell 5.1 native argument
@@ -541,3 +547,67 @@ Next Gate: Stage 2-CNE-S focused review
 The repository-external mock and direct-import checks exercised the new
 fail-closed branches without accessing retained Evidence or creating the real
 sentinel. Real diagnostic execution remains unauthorized.
+
+
+## 12. Stage 2-CNE-S — P2 Diagnostic Probe Safety Blocker Fix Review (result)
+
+Stage: Stage 2-CNE-S — P2 DIAGNOSTIC PROBE SAFETY BLOCKER FIX REVIEW
+Status: COMPLETE_OFFLINE
+Decision: GO_DIAGNOSTIC_PROBE_ONCE
+Diagnostic execution authorization: NOT GRANTED
+Static Containment: ACTIVE
+Native Route: NONE
+Production Integration: NOT GRANTED
+
+The Stage 2-CNE-Q inventory/cleanup-order and fixed-root enforcement blockers
+are closed by f671287. Review evidence is recorded in
+docs/audits/STAGE_2_CNE_S_P2_DIAGNOSTIC_PROBE_SAFETY_BLOCKER_FIX_REVIEW.md.
+
+Blocker review:
+
+```text
+Post-inventory before cleanup: PASS
+External drift cleanup prohibition: PASS; supplemental cleanupAttempted=0
+Inventory capture failure: PASS; supplemental post-capture cleanupAttempted=0
+Temporary identity gate: PASS; supplemental cleanupAttempted=0
+Final inventory verification: PASS
+Additional cleanup prohibition: PASS; final-mismatch cleanup event count=1
+Fixed Run ID/root/Evidence/authorization/result roots: PASS; production context has no caller path parameters
+Caller/environment/current-directory override: REJECTED
+Mandatory fixed validator: PASS; before temporary operation
+Test-only injection isolation: PASS
+Validator failure side effects: 0
+BLOCKER: NONE
+REQUIRED_NON_BLOCKING: Stage Q native-error wiring and conservative integrity/ACL capture remain unchanged
+ADVISORY: DiagnosticSelfTest remains direct-import-only
+```
+
+Next Stage: Stage 2-CNE-T — P2 Retained Evidence One-Shot Diagnostic Probe Execution
+Diagnostic probe authorized in Stage S: NO; Stage T requires separate execution authorization
+FinalizeEvidence authorized: NO
+
+Safety record:
+
+```text
+Target Evidence modified: NONE
+Target inventory accessed: NONE
+ACL modified: NONE
+Attributes modified: NONE
+Legacy temp modified: NONE
+Real sentinel created: NONE
+Diagnostic probe executed: NONE
+P2 Execute: NONE
+Observer executions: 0
+Retained-run finalization: NONE
+Publish invocations: 0
+Root escape: NONE
+Unknown entries deleted: NONE
+Native Route: NONE
+Production Integration: NONE
+Real Environment Writes: NONE
+Push: NONE
+PR: NONE
+Merge: NONE
+```
+
+Unverified: the real retained-run probe and live fixed production roots were not accessed; Node test runner remains blocked by spawn EPERM, while direct static assertions passed.
