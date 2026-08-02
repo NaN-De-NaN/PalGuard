@@ -39,7 +39,7 @@ P2 Stage 2-CNE-R Observer Executions: 0
 P2 Stage 2-CNE-R Execute Invocations: 0
 P2 Stage 2-CNE-R Publish Invocations: 0
 P2 Stage 2-CNE-R Blockers: FIXED
-Stage Status: COMPLETE_OFFLINE / GO_DIAGNOSTIC_PROBE_ONCE / DIAGNOSTIC_EXECUTION_NOT_GRANTED
+Stage Status: COMPLETE_OFFLINE / GO_DIAGNOSTIC_PROBE_ONCE / AUTHORIZED_ONCE_FOR_STAGE_2_CNE_T
 P0 Runtime Evidence: SUPPORTED
 WIN-ROOT-01: SUPPORTED / HOST_STATE_UNKNOWN
 WIN-OPEN-01: SUPPORTED / HOST_STATE_UNKNOWN
@@ -91,7 +91,16 @@ P2 Stage 2-CNE-Q Blockers: INVENTORY_DRIFT_CLEANUP_ORDER; FIXED_ROOT_ENFORCEMENT
 P2 Stage 2-CNE-S Review: COMPLETE_OFFLINE
 P2 Stage 2-CNE-S Blockers: NONE
 P2 Stage 2-CNE-S Diagnostic Probe: NOT EXECUTED
-P2 Stage 2-CNE-S FinalizeEvidence: NOT AUTHORIZED
+P2 Stage 2-CNE-S Diagnostic Probe Authorization: AUTHORIZED_ONCE_FOR_STAGE_2_CNE_T
+P2 Stage 2-CNE-S FinalizeEvidence: NOT GRANTED
+P2 Stage 2-CNE-T Diagnostic Probe: AUTHORIZED_ONCE
+P2 Stage 2-CNE-T Run ID: 4b832f1f25dc423496a656f0115758be
+P2 Stage 2-CNE-T Operation: TEMPORARY_DIAGNOSTIC_PROBE_NO_DESTINATION_PUBLISH
+P2 Stage 2-CNE-T Maximum Executions: 1
+P2 Stage 2-CNE-T Observer: NOT GRANTED
+P2 Stage 2-CNE-T P2 Execute: NOT GRANTED
+P2 Stage 2-CNE-T FinalizeEvidence: NOT GRANTED
+P2 Stage 2-CNE-T Destination Publish: NOT GRANTED
 P2 Stage 2-CNE-P Target Evidence Modified: NONE
 P2 Stage 2-CNE-P Target Inventory: NOT TOUCHED
 P2 Stage 2-CNE-P Observer Executions: 0
@@ -554,7 +563,8 @@ sentinel. Real diagnostic execution remains unauthorized.
 Stage: Stage 2-CNE-S — P2 DIAGNOSTIC PROBE SAFETY BLOCKER FIX REVIEW
 Status: COMPLETE_OFFLINE
 Decision: GO_DIAGNOSTIC_PROBE_ONCE
-Diagnostic execution authorization: NOT GRANTED
+Diagnostic probe authorization: AUTHORIZED_ONCE_FOR_STAGE_2_CNE_T
+FinalizeEvidence authorization: NOT GRANTED
 Static Containment: ACTIVE
 Native Route: NONE
 Production Integration: NOT GRANTED
@@ -583,8 +593,16 @@ ADVISORY: DiagnosticSelfTest remains direct-import-only
 ```
 
 Next Stage: Stage 2-CNE-T — P2 Retained Evidence One-Shot Diagnostic Probe Execution
-Diagnostic probe authorized in Stage S: NO; Stage T requires separate execution authorization
-FinalizeEvidence authorized: NO
+Authorized next action: Execute one temporary diagnostic probe against the fixed target in Stage 2-CNE-T
+Run ID: 4b832f1f25dc423496a656f0115758be
+Stage: Stage 2-CNE-T
+Operation: temporary diagnostic probe; destination publish: NOT GRANTED
+Maximum executions: 1
+Diagnostic probe authorization: AUTHORIZED_ONCE_FOR_STAGE_2_CNE_T
+FinalizeEvidence authorization: NOT GRANTED
+Observer: NOT GRANTED
+P2 Execute: NOT GRANTED
+Destination publish: NOT GRANTED
 
 Safety record:
 

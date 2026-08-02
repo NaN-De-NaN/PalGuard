@@ -8,7 +8,8 @@ Repository: `NaN-De-NaN/PalGuard`
 ```text
 Stage: Stage 2-CNE-S — P2 DIAGNOSTIC PROBE SAFETY BLOCKER FIX REVIEW
 Decision: GO_DIAGNOSTIC_PROBE_ONCE
-Diagnostic execution authorization: NOT GRANTED
+Diagnostic probe authorization: AUTHORIZED_ONCE_FOR_STAGE_2_CNE_T
+FinalizeEvidence authorization: NOT GRANTED
 Static Containment: ACTIVE
 Native Route: NONE
 Production Integration: NOT GRANTED
@@ -70,14 +71,23 @@ ADVISORY:
 GO / NO_GO: GO_DIAGNOSTIC_PROBE_ONCE
 Exact rationale: post-operation inventory comparison now gates cleanup, drift and identity uncertainty preserve the temporary, final mismatch has no additional cleanup path, and the production entry fixes all roots and rejects caller/test injection before any temporary operation.
 Next Stage: Stage 2-CNE-T — P2 Retained Evidence One-Shot Diagnostic Probe Execution
-Diagnostic probe authorized: NO — Stage 2-CNE-S is review-only; Stage 2-CNE-T requires its own execution authorization.
-FinalizeEvidence authorized: NO
+Authorized next action: Execute one temporary diagnostic probe against the fixed target in Stage 2-CNE-T
+Run ID: 4b832f1f25dc423496a656f0115758be
+Stage: Stage 2-CNE-T
+Operation: temporary diagnostic probe; destination publish: NOT GRANTED
+Maximum executions: 1
+Diagnostic probe authorization: AUTHORIZED_ONCE_FOR_STAGE_2_CNE_T
+FinalizeEvidence authorization: NOT GRANTED
+Observer: NOT GRANTED
+P2 Execute: NOT GRANTED
 ```
 
-Stage 2-CNE-T may authorize one temporary diagnostic probe against the fixed
-run. Observer execution, P2 Execute, FinalizeEvidence, destination publish,
-historical Evidence replacement, and ACL/owner/attribute changes remain out of
-scope.
+Stage 2-CNE-T is authorized to execute exactly one temporary diagnostic probe
+against the fixed target for Run ID 4b832f1f25dc423496a656f0115758be, without
+destination publish. This one-shot authorization is not authorization for
+observer execution, P2 Execute, FinalizeEvidence, historical Evidence
+replacement, ACL/owner/attribute changes, legacy temp changes, Native Route, or
+Production Integration.
 
 ## Validation
 
