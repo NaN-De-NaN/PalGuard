@@ -12,7 +12,7 @@
 ## 1. Current Decision
 
 ```text
-Stage: Stage 2-CNE-P — P2 DIAGNOSTIC FINALIZATION SAFETY PREREQUISITE IMPLEMENTATION
+Stage: Stage 2-CNE-Q — P2 DIAGNOSTIC FINALIZATION SAFETY REVIEW AND AUTHORIZATION
 Stage 2-CNE-J: COMPLETE
 Stage 2-CNE-J-FIX: COMPLETE
 Stage 2-CNE-K: BLOCKED_RUNTIME_ATTESTATION
@@ -22,6 +22,7 @@ Stage 2-CNE-M: BLOCKED_EVIDENCE_FINALIZATION
 Stage 2-CNE-N: BLOCKED_ROOT_CAUSE_UNVERIFIED
 Stage 2-CNE-O: NO_GO_DIAGNOSTIC_FINALIZATION
 Stage 2-CNE-P: COMPLETE_OFFLINE
+Stage 2-CNE-Q: NO_GO_DIAGNOSTIC_PROBE
 P1 Evidence Finalization Contract: COMPLETE
 P1 SelfTest Gate Regression: FIXED
 P1 Runtime Evidence: UNCHANGED
@@ -29,7 +30,7 @@ P1 Retained Evidence Modified: NONE
 Stage 2-CNE-K Offline Closure: COMPLETE
 Stage 2-CNE-L Offline Closure: COMPLETE
 P2 Parent Handle Lifetime Repair: COMPLETE_OFFLINE
-Stage Status: COMPLETE_OFFLINE / DIAGNOSTIC_EXECUTION_NOT_GRANTED
+Stage Status: COMPLETE_OFFLINE / NO_GO_DIAGNOSTIC_PROBE / DIAGNOSTIC_EXECUTION_NOT_GRANTED
 P0 Runtime Evidence: SUPPORTED
 WIN-ROOT-01: SUPPORTED / HOST_STATE_UNKNOWN
 WIN-OPEN-01: SUPPORTED / HOST_STATE_UNKNOWN
@@ -73,6 +74,11 @@ P2 Stage 2-CNE-O Retained Finalizations: NONE
 P2 Stage 2-CNE-O Target Modifications: NONE
 P2 Stage 2-CNE-O Decision: NO_GO_DIAGNOSTIC_FINALIZATION
 P2 Stage 2-CNE-P Authorization: IMPLEMENTATION REQUESTED; EXECUTION NOT GRANTED
+P2 Stage 2-CNE-Q Review: COMPLETE_OFFLINE
+P2 Stage 2-CNE-Q Decision: NO_GO_DIAGNOSTIC_PROBE
+P2 Stage 2-CNE-Q Diagnostic Probe: NONE
+P2 Stage 2-CNE-Q FinalizeEvidence: NOT GRANTED
+P2 Stage 2-CNE-Q Blockers: INVENTORY_DRIFT_CLEANUP_ORDER; FIXED_ROOT_ENFORCEMENT
 P2 Stage 2-CNE-P Target Evidence Modified: NONE
 P2 Stage 2-CNE-P Target Inventory: NOT TOUCHED
 P2 Stage 2-CNE-P Observer Executions: 0
@@ -87,7 +93,7 @@ P1 Primary Retained Run ID: b865581382564fddbb36b5996e3d9cda
 Static Containment: ACTIVE
 Native Route Decision: NONE
 Production Integration Authorization: NOT GRANTED
-Next Candidate: STAGE_2_CNE_P_IMPLEMENTATION_REVIEW
+Next Candidate: STAGE_2_CNE_Q_REMEDIATION_AND_REVIEW
 ```
 
 The P1 gate regression was isolated to Windows PowerShell 5.1 native argument
