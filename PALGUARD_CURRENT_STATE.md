@@ -2,7 +2,7 @@
 
 - Repository: `NaN-De-NaN/PalGuard`
 - State type: Dynamic repository source of truth
-- Last evidence confirmation: 2026-08-01 (Asia/Tokyo)
+- Last evidence confirmation: 2026-08-02 (Asia/Tokyo)
 - Live Git verification required: Yes
 - Update trigger: Stage, Gate, authorization, or containment change
 
@@ -12,7 +12,7 @@
 ## 1. Current Decision
 
 ```text
-Stage: Stage 2-CNE-N — P2 RETAINED EVIDENCE ACCESS-DENIAL AUDIT
+Stage: Stage 2-CNE-O — P2 RETAINED DIAGNOSTIC FINALIZATION AUTHORIZATION REVIEW
 Stage 2-CNE-J: COMPLETE
 Stage 2-CNE-J-FIX: COMPLETE
 Stage 2-CNE-K: BLOCKED_RUNTIME_ATTESTATION
@@ -20,6 +20,8 @@ Stage 2-CNE-KR: BLOCKED_RUNTIME_ATTESTATION
 Stage 2-CNE-L: COMPLETE_OFFLINE
 Stage 2-CNE-M: BLOCKED_EVIDENCE_FINALIZATION
 Stage 2-CNE-N: BLOCKED_ROOT_CAUSE_UNVERIFIED
+Stage 2-CNE-O: NO_GO_DIAGNOSTIC_FINALIZATION
+Stage 2-CNE-P: NOT_AUTHORIZED
 P1 Evidence Finalization Contract: COMPLETE
 P1 SelfTest Gate Regression: FIXED
 P1 Runtime Evidence: UNCHANGED
@@ -27,7 +29,7 @@ P1 Retained Evidence Modified: NONE
 Stage 2-CNE-K Offline Closure: COMPLETE
 Stage 2-CNE-L Offline Closure: COMPLETE
 P2 Parent Handle Lifetime Repair: COMPLETE_OFFLINE
-Stage Status: BLOCKED_ROOT_CAUSE_UNVERIFIED
+Stage Status: NO_GO_DIAGNOSTIC_FINALIZATION / BLOCKED_ROOT_CAUSE_UNVERIFIED
 P0 Runtime Evidence: SUPPORTED
 WIN-ROOT-01: SUPPORTED / HOST_STATE_UNKNOWN
 WIN-OPEN-01: SUPPORTED / HOST_STATE_UNKNOWN
@@ -65,6 +67,12 @@ P2 Stage 2-CNE-N Retained Finalizations: NONE
 P2 Stage 2-CNE-N Target Modifications: NONE
 P2 Stage 2-CNE-N Root Cause: F_UNVERIFIED
 P2 Stage 2-CNE-N Further Finalization: NOT GRANTED
+P2 Stage 2-CNE-O Execute: NONE
+P2 Stage 2-CNE-O Observer Executions: 0
+P2 Stage 2-CNE-O Retained Finalizations: NONE
+P2 Stage 2-CNE-O Target Modifications: NONE
+P2 Stage 2-CNE-O Decision: NO_GO_DIAGNOSTIC_FINALIZATION
+P2 Stage 2-CNE-P Authorization: NOT GRANTED
 P0 Retained Evidence: UNCHANGED
 P0 Retained Evidence Runs: 2
 P0 Metadata Inventory SHA-256 Before/After Corrective Run: d60f763672ed96fb1b5169756ecbb290e2923f5e31d7ca6e3b7b990b2d77a9dd
@@ -73,7 +81,7 @@ P1 Primary Retained Run ID: b865581382564fddbb36b5996e3d9cda
 Static Containment: ACTIVE
 Native Route Decision: NONE
 Production Integration Authorization: NOT GRANTED
-Next Candidate: EXPLICIT_DECISION_REQUIRED
+Next Candidate: STAGE_2_CNE_P_NOT_AUTHORIZED
 ```
 
 The P1 gate regression was isolated to Windows PowerShell 5.1 native argument
