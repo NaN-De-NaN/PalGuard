@@ -868,6 +868,33 @@ function Get-P2DiagnosticFixedPaths {
   resultPath=Join-Path $script:P2DiagnosticResultRoot $script:P2DiagnosticResultName
  }
 }
+function New-P2DiagnosticState {
+ [pscustomobject]@{
+  operation='none';api='none';plannedTemporaryPath=$null;destinationPath=$null;temporaryNonce=$null;probePath=$null;probeCreated=$false;probeIdentity=$null;cleanupSucceeded=$false;cleanupAttempted=$false;cleanupAllowed=$false;cleanupCompleted=$false;cleanupSkipReason=$null;sourceHandleState='CLOSED';destinationHandleState='CLOSED';observerExecutions=0;executeInvocations=0;publishInvocations=0;preInventoryHash=$null;postOperationInventoryHash=$null;finalInventoryHash=$null;externalDrift=$false;inventoryClassification=$null;identityMismatch=$false;inventoryCaptureFailed=$false;events=[Collections.Generic.List[string]]::new()
+ }
+}
+function Add-P2DiagnosticEvent {
+ param([object]$Context,[string]$Event)
+ [void]$Context.state.events.Add($Event)
+}
+
+
+function Assert-P2DiagnosticFixedContext {
+ param([Parameter(Mandatory=$true)][object]$Context)
+ $fixed=Get-P2DiagnosticFixedPaths
+ if($Context.mock-eq$true){throw 'P2 diagnostic fixed validator cannot consume a mock context.'}
+ if($Context.runId-cne$fixed.runId-or-not(Test-P0PathEqual $Context.runRoot $fixed.runRoot)-or-not(Test-P0PathEqual $Context.evidenceRoot $fixed.evidenceRoot)){throw 'P2 diagnostic fixed target mismatch.'}
+ if(-not(Test-P0PathEqual $Context.authorizationRoot $fixed.authorizationRoot)-or-not(Test-P0PathEqual $Context.sentinelPath $fixed.sentinelPath)-or-not(Test-P0PathEqual $Context.resultRoot $fixed.resultRoot)-or-not(Test-P0PathEqual $Context.resultPath $fixed.resultPath)){throw 'P2 diagnostic fixed output path mismatch.'}
+ if((-not(Test-P0PathContained $fixed.runRoot $fixed.evidenceRoot)) -or (Test-P0PathContained $fixed.runRoot $fixed.authorizationRoot -AllowParent) -or (Test-P0PathContained $fixed.runRoot $fixed.resultRoot -AllowParent)){throw 'P2 diagnostic fixed root containment mismatch.'}
+ if(-not(Test-P0PathContained $fixed.authorizationRoot $fixed.sentinelPath)-or-not(Test-P0PathContained $fixed.resultRoot $fixed.resultPath)){throw 'P2 diagnostic fixed output containment mismatch.'}
+ if([IO.Path]::GetFileName([IO.Path]::GetFullPath($fixed.runRoot))-cne$fixed.runId-or[IO.Path]::GetFileName([IO.Path]::GetFullPath($fixed.sentinelPath))-cne$script:P2DiagnosticSentinelName-or[IO.Path]::GetFileName([IO.Path]::GetFullPath($fixed.resultPath))-cne$script:P2DiagnosticResultName){throw 'P2 diagnostic fixed leaf mismatch.'}
+ foreach($root in @($fixed.runRoot,$fixed.evidenceRoot,$fixed.authorizationRoot,$fixed.resultRoot)){Test-P2DiagnosticNoReparseAncestry $root;if(-not(Test-Path -LiteralPath $root -PathType Container)){throw "P2 diagnostic fixed root is not a directory: $root"}}
+ $runInfo=Get-P2NoFollowInfo $fixed.runRoot $true;$evidenceInfo=Get-P2NoFollowInfo $fixed.evidenceRoot $true;$authorizationInfo=Get-P2NoFollowInfo $fixed.authorizationRoot $true;$resultInfo=Get-P2NoFollowInfo $fixed.resultRoot $true
+ $volume=[string]$runInfo.identity.volumeSerialNumber
+ if([string]::IsNullOrWhiteSpace($volume)-or[string]$evidenceInfo.identity.volumeSerialNumber-cne$volume-or[string]$authorizationInfo.identity.volumeSerialNumber-cne$volume-or[string]$resultInfo.identity.volumeSerialNumber-cne$volume){throw 'P2 diagnostic fixed volume identity mismatch.'}
+ Assert-P2DiagnosticFixedTarget $fixed.runId $fixed.runRoot $fixed.evidenceRoot $runInfo $evidenceInfo $volume
+ if($Context.PSObject.Properties.Name-ccontains'expectedInventoryHash'-and-not[string]::IsNullOrWhiteSpace([string]$Context.expectedInventoryHash)){Assert-P2DiagnosticApprovalToken $Context.approvalToken ([string]$Context.expectedInventoryHash)}
+}
 
 function Test-P2DiagnosticNoReparseAncestry {
  param([string]$LiteralPath)
@@ -932,13 +959,50 @@ function Get-P2DiagnosticSecurityState {
  }
 }
 
+function Get-P2DiagnosticComparableInventory {
+ param([object]$Inventory,[AllowNull()][string]$ExcludedRelativePath)
+ $entries=@($Inventory.entries|Where-Object{$null-eq$ExcludedRelativePath-or[string]$_.relativePath-cne$ExcludedRelativePath})
+ $legacy=$entries|Where-Object{$_.relativePath-ceq$script:P2DiagnosticLegacyTempName}|Select-Object -First 1
+ $canonical=[ordered]@{entries=$entries;knownLegacyTemp=$legacy};$json=$canonical|ConvertTo-Json -Depth 20 -Compress
+ [pscustomobject]@{canonicalJson=$json;hash=Get-P2Sha256Bytes ([Text.UTF8Encoding]::new($false).GetBytes($json))}
+}
 function Compare-P2DiagnosticInventory {
- param([object]$Before,[object]$After)
- [pscustomobject]@{equal=($Before.hash-ceq$After.hash-and$Before.canonicalJson-ceq$After.canonicalJson);beforeHash=$Before.hash;afterHash=$After.hash}
+ param([object]$Before,[object]$After,[AllowNull()][string]$ExpectedTemporaryRelativePath,[AllowNull()][object]$ExpectedTemporaryIdentity)
+ $beforeComparable=Get-P2DiagnosticComparableInventory $Before $ExpectedTemporaryRelativePath;$afterComparable=Get-P2DiagnosticComparableInventory $After $ExpectedTemporaryRelativePath
+ $temporary=@($After.entries|Where-Object{$null-ne$ExpectedTemporaryRelativePath-and[string]$_.relativePath-ceq$ExpectedTemporaryRelativePath});$identityMismatch=$false
+ if($temporary.Count-ne1){$identityMismatch=$true}elseif($null-ne$ExpectedTemporaryIdentity-and-not(Test-P0IdentityEqual $temporary[0].identity $ExpectedTemporaryIdentity)){$identityMismatch=$true}
+ $externalDrift=-not($beforeComparable.hash-ceq$afterComparable.hash-and$beforeComparable.canonicalJson-ceq$afterComparable.canonicalJson);$classification=if($identityMismatch){'IDENTITY_MISMATCH'}elseif($externalDrift){'EXTERNAL_DRIFT'}elseif($temporary.Count-eq1){'EXPECTED_TEMP_ONLY'}else{'EXPECTED_NO_TEMP'}
+ [pscustomobject]@{equal=($Before.hash-ceq$After.hash-and$Before.canonicalJson-ceq$After.canonicalJson);expectedTemporaryOnly=($classification-ceq'EXPECTED_TEMP_ONLY');classification=$classification;externalDrift=$externalDrift;identityMismatch=$identityMismatch;beforeHash=$Before.hash;afterHash=$After.hash}
+}
+function Get-P2DiagnosticInventorySnapshot {
+ param([object]$Context,[string]$Phase)
+ if($Context.faults.ContainsKey('inventoryCaptureFailure')-and([string]$Context.faults.inventoryCaptureFailure-in@($Phase,'all'))){$Context.state.inventoryCaptureFailed=$true;throw "P2 diagnostic $Phase inventory capture failed."}
+ Add-P2DiagnosticEvent $Context "$Phase-inventory";Get-P2DiagnosticInventory $Context.evidenceRoot
+}
+function Invoke-P2DiagnosticExternalDrift {
+ param([object]$Context)
+ if($Context.faults.ContainsKey('inventoryDrift')-or$Context.faults.ContainsKey('externalAdded')){[IO.File]::WriteAllText((Join-Path $Context.evidenceRoot 'unknown-entry.json'),'unknown')}
+ if($Context.faults.ContainsKey('externalRemoved')){$legacy=Join-Path $Context.evidenceRoot $script:P2DiagnosticLegacyTempName;if(Test-Path -LiteralPath $legacy){[IO.File]::Delete($legacy)}}
+ if($Context.faults.ContainsKey('externalChanged')){[IO.File]::WriteAllText((Join-Path $Context.evidenceRoot $script:P2DiagnosticLegacyTempName),'changed externally')}
+}
+function Test-P2DiagnosticCleanupEligibility {
+ param([object]$Context,[object]$Spec,[object]$Comparison)
+ $reasons=[Collections.Generic.List[string]]::new()
+ if($null-eq$Context.state.preInventoryHash){[void]$reasons.Add('PRE_INVENTORY_UNAVAILABLE')}
+ if(-not$Context.state.probeCreated){[void]$reasons.Add('TEMPORARY_NOT_CREATED')}
+ if([string]::IsNullOrWhiteSpace([string]$Context.state.probePath)){[void]$reasons.Add('TEMPORARY_PATH_UNAVAILABLE')}elseif(-not(Test-P0PathEqual ([IO.Path]::GetFullPath($Context.state.probePath)) $Spec.temporaryPath)){[void]$reasons.Add('TEMPORARY_PATH_MISMATCH')}
+ if($null-eq$Context.state.probeIdentity){[void]$reasons.Add('TEMPORARY_IDENTITY_UNAVAILABLE')}
+ if($Context.state.identityMismatch){[void]$reasons.Add('IDENTITY_MISMATCH')}
+ if($null-eq$Comparison){[void]$reasons.Add('INVENTORY_CAPTURE_FAILED')}elseif($Comparison.classification-ne'EXPECTED_TEMP_ONLY'){[void]$reasons.Add([string]$Comparison.classification)}
+ if(Test-P0PathEqual $Spec.temporaryPath $Spec.destinationPath){[void]$reasons.Add('DESTINATION_PATH')}
+ if(Test-P0PathEqual $Spec.temporaryPath (Join-Path $Context.evidenceRoot $script:P2DiagnosticLegacyTempName)){[void]$reasons.Add('LEGACY_TEMPORARY')}
+ try{$current=Get-P2NoFollowInfo $Spec.temporaryPath $false;if(-not(Test-P0IdentityEqual $current.identity $Context.state.probeIdentity)){$Context.state.identityMismatch=$true;[void]$reasons.Add('IDENTITY_MISMATCH')}}catch{[void]$reasons.Add('TEMPORARY_REPARSE_OR_IDENTITY_UNAVAILABLE')}
+ [pscustomobject]@{allowed=($reasons.Count-eq0);reasons=@($reasons)}
 }
 
 function Reserve-P2DiagnosticOneShot {
  param([object]$Context,[string]$ApprovalToken)
+ Assert-P2DiagnosticContextPaths $Context
  $path=[IO.Path]::GetFullPath($Context.sentinelPath)
  if(-not(Test-P0PathEqual $path (Join-Path $Context.authorizationRoot $script:P2DiagnosticSentinelName))){throw 'P2 diagnostic sentinel path is not fixed.'}
  if(Test-P0PathContained $Context.runRoot $path -AllowParent){throw 'P2 diagnostic sentinel is inside the run root.'}
@@ -1069,6 +1133,16 @@ function New-P2DiagnosticRecord {
   preInventoryHash=if($null-ne$Inventory){$Inventory.hash}else{$null}
   postInventoryHash=$null
   inventoryEqual=$false
+  postOperationInventoryHash=$null
+  finalInventoryHash=$null
+  externalDrift=$false
+  inventoryClassification=$null
+  identityMismatch=$false
+  cleanupAttempted=$false
+  cleanupAllowed=$false
+  cleanupCompleted=$false
+  cleanupSkipReason=$null
+  events=@()
   legacyTempIdentity=if($null-ne$Inventory-and$null-ne$Inventory.legacyTemp){$Inventory.legacyTemp.identity}else{$null}
   observerExecutions=$Context.state.observerExecutions
   executeInvocations=$Context.state.executeInvocations
@@ -1083,12 +1157,24 @@ function New-P2DiagnosticRecord {
 
 function Write-P2DiagnosticResult {
  param([object]$Context,[object]$Record)
+ Assert-P2DiagnosticContextPaths $Context
  if($Context.faults.ContainsKey('resultSaveFailure')){throw [UnauthorizedAccessException]::new('P2 mock diagnostic result save failed.')}
  $json=$Record|ConvertTo-Json -Depth 20
  $bytes=[Text.UTF8Encoding]::new($false).GetBytes($json)
  $stream=$null
  try{$stream=[IO.File]::Open($Context.resultPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None);$stream.Write($bytes,0,$bytes.Length);$stream.Flush($true)}
  finally{if($null-ne$stream){$stream.Dispose()}}
+}
+
+function Assert-P2DiagnosticMockOutputPaths {
+ param([object]$Context)
+ if(-not(Test-P0PathEqual $Context.authorizationRoot $Context.expectedAuthorizationRoot)-or-not(Test-P0PathEqual $Context.sentinelPath $Context.expectedSentinelPath)-or-not(Test-P0PathEqual $Context.resultRoot $Context.expectedResultRoot)-or-not(Test-P0PathEqual $Context.resultPath $Context.expectedResultPath)){throw 'P2 diagnostic mock caller-supplied output root rejected.'}
+ if((-not(Test-P0PathContained $Context.authorizationRoot $Context.sentinelPath)) -or (-not(Test-P0PathContained $Context.resultRoot $Context.resultPath)) -or (Test-P0PathContained $Context.runRoot $Context.authorizationRoot -AllowParent) -or (Test-P0PathContained $Context.runRoot $Context.resultRoot -AllowParent)){throw 'P2 diagnostic mock output root containment mismatch.'}
+}
+function Assert-P2DiagnosticContextPaths {
+ param([object]$Context)
+ if($Context.mock-eq$true){Assert-P2DiagnosticMockLayout $Context;Assert-P2DiagnosticMockOutputPaths $Context;return}
+ Assert-P2DiagnosticFixedContext $Context
 }
 
 function Assert-P2DiagnosticMockLayout {
@@ -1116,8 +1202,8 @@ function New-P2DiagnosticMockContext {
  $legacy=Join-Path $evidence $script:P2DiagnosticLegacyTempName;[IO.File]::WriteAllText($legacy,'legacy retained temp')
  $runInfo=Get-P2NoFollowInfo $runRoot $true;$evidenceInfo=Get-P2NoFollowInfo $evidence $true
  $marker=Join-Path $runRoot $script:P2RunMarkerName;Write-P0CreateNewJson $marker (New-P2MarkerObject 'run' $runId $runInfo.identity $evidenceInfo.identity $null)
- $state=[pscustomobject]@{operation='none';api='none';plannedTemporaryPath=$null;destinationPath=$null;temporaryNonce=$null;probePath=$null;probeCreated=$false;probeIdentity=$null;cleanupSucceeded=$false;sourceHandleState='CLOSED';destinationHandleState='CLOSED';observerExecutions=0;executeInvocations=0;publishInvocations=0}
- [pscustomobject]@{mock=$true;workspace=$workspace;runId=$runId;expectedRunId=$runId;runRoot=$runRoot;expectedRunRoot=$runRoot;evidenceRoot=$evidence;expectedEvidenceRoot=$evidence;authorizationRoot=$auth;sentinelPath=Join-Path $auth $script:P2DiagnosticSentinelName;resultPath=Join-Path $results $script:P2DiagnosticResultName;markerPath=$marker;rootIdentity=$runInfo.identity;evidenceIdentity=$evidenceInfo.identity;expectedInventoryHash=$null;approvalToken=$null;nonce=$null;reparseAncestry=$false;faults=$Faults;state=$state;suppressConsole=$true}
+ $state=New-P2DiagnosticState
+ [pscustomobject]@{mock=$true;workspace=$workspace;runId=$runId;expectedRunId=$runId;runRoot=$runRoot;expectedRunRoot=$runRoot;evidenceRoot=$evidence;expectedEvidenceRoot=$evidence;authorizationRoot=$auth;expectedAuthorizationRoot=$auth;sentinelPath=Join-Path $auth $script:P2DiagnosticSentinelName;expectedSentinelPath=Join-Path $auth $script:P2DiagnosticSentinelName;resultRoot=$results;expectedResultRoot=$results;resultPath=Join-Path $results $script:P2DiagnosticResultName;expectedResultPath=Join-Path $results $script:P2DiagnosticResultName;markerPath=$marker;rootIdentity=$runInfo.identity;evidenceIdentity=$evidenceInfo.identity;expectedInventoryHash=$null;approvalToken=$null;nonce=$null;reparseAncestry=$false;faults=$Faults;state=$state;suppressConsole=$true}
 }
 
 function Remove-P2DiagnosticMockContext {
@@ -1142,31 +1228,55 @@ function Get-P2DiagnosticValue {
  $property.Value
 }
 
+
 function Invoke-P2DiagnosticMockAttempt {
- param([object]$Context)
- $pre=$null;$post=$null;$record=$null;$primary=$null;$cleanupError=$null;$spec=$null;$preHash=$null;$postHash=$null;$preJson=$null;$postJson=$null
+ param([Parameter(Mandatory=$true)][object]$TestContext)
+ $Context=$TestContext
+ if($Context.mock-ne$true){throw 'P2 diagnostic mock attempt requires the explicit test-only mock context.'}
+ $pre=$null;$post=$null;$final=$null;$record=$null;$primary=$null;$cleanupError=$null;$finalError=$null;$spec=$null;$comparison=$null;$finalEqual=$false;$preHash=$null;$postHash=$null;$finalHash=$null;$preJson=$null;$postJson=$null
  try{
-  $Context.state.operation='target-validation';$Context.state.api='P2 diagnostic identity validation';Assert-P2DiagnosticMockLayout $Context
-  $preItems=@(Get-P2DiagnosticInventory $Context.evidenceRoot);if($preItems.Count-ne1){throw 'P2 diagnostic pre-inventory cardinality is invalid.'};$pre=$preItems[0]
-  $preHash=[string](Get-P2DiagnosticValue $pre 'hash');$preJson=[string](Get-P2DiagnosticValue $pre 'canonicalJson');if($preHash-notmatch'^[0-9a-f]{64}$'){throw 'P2 diagnostic pre-inventory hash is unavailable.'}
-  $Context.expectedInventoryHash=$preHash;$Context.approvalToken=New-P2DiagnosticApprovalToken $Context.runId $preHash;Assert-P2DiagnosticApprovalToken $Context.approvalToken $preHash
-  $record=New-P2DiagnosticRecord $Context $pre;$spec=New-P2DiagnosticTemporarySpec $Context
-  $Context.state.plannedTemporaryPath=$spec.temporaryPath;$Context.state.destinationPath=$spec.destinationPath;$Context.state.temporaryNonce=$spec.nonce;$record.plannedTemporaryPath=$spec.temporaryPath;$record.destinationPath=$spec.destinationPath;$record.temporaryNonce=$spec.nonce
-  [void](Reserve-P2DiagnosticOneShot $Context $Context.approvalToken)
-  if($Context.faults.ContainsKey('destinationHandleHeld')){$Context.state.destinationHandleState='HELD';$Context.state.operation='destination-handle';$Context.state.api='mock.destination.handle';throw [IOException]::new('P2 mock destination handle remains held.')}
-  [void](Invoke-P2DiagnosticTemporaryProbe $Context $spec)
-  if($Context.faults.ContainsKey('inventoryDrift')){[IO.File]::WriteAllText((Join-Path $Context.evidenceRoot 'unknown-entry.json'),'unknown')}
+  $Context.state.operation='target-validation';$Context.state.api='P2 diagnostic target validation';Assert-P2DiagnosticContextPaths $Context
+  $preItems=@(Get-P2DiagnosticInventorySnapshot $Context 'pre');if($preItems.Count-ne1){throw 'P2 diagnostic pre-inventory cardinality is invalid.'};$pre=$preItems[0];$preHash=[string]$pre.hash;$preJson=[string]$pre.canonicalJson;if($preHash-notmatch'^[0-9a-f]{64}$'){throw 'P2 diagnostic pre-inventory hash is unavailable.'}
+  $Context.state.preInventoryHash=$preHash;$Context.expectedInventoryHash=$preHash;$Context.approvalToken=New-P2DiagnosticApprovalToken $Context.runId $preHash;Assert-P2DiagnosticApprovalToken $Context.approvalToken $preHash
+  $record=New-P2DiagnosticRecord $Context $pre;$spec=New-P2DiagnosticTemporarySpec $Context;$Context.state.plannedTemporaryPath=$spec.temporaryPath;$Context.state.destinationPath=$spec.destinationPath;$Context.state.temporaryNonce=$spec.nonce
+  $record.plannedTemporaryPath=$spec.temporaryPath;$record.destinationPath=$spec.destinationPath;$record.temporaryNonce=$spec.nonce
+   [void](Reserve-P2DiagnosticOneShot $Context $Context.approvalToken)
+    if($Context.faults.ContainsKey('destinationHandleHeld')){$Context.state.destinationHandleState='HELD';$Context.state.operation='destination-handle';$Context.state.api='mock.destination.handle';throw [System.IO.IOException]::new('P2 mock destination handle remains held.')}
+   [void](Invoke-P2DiagnosticTemporaryProbe $Context $spec)
+  if($Context.faults.ContainsKey('identityMismatch')){$Context.state.probeIdentity=[pscustomobject]@{volumeSerialNumber=$Context.state.probeIdentity.volumeSerialNumber;fileId128=('0'*32)};$Context.state.identityMismatch=$true}
+  Invoke-P2DiagnosticExternalDrift $Context
  }catch{$primary=$_}
- if($null-ne$spec-and$Context.state.probeCreated-and-not$Context.state.cleanupSucceeded){try{Remove-P2DiagnosticTemporaryExact $Context $spec}catch{$cleanupError=$_}}
- try{$postItems=@(Get-P2DiagnosticInventory $Context.evidenceRoot);if($postItems.Count-ne1){throw 'P2 diagnostic post-inventory cardinality is invalid.'};$post=$postItems[0];$postHash=[string](Get-P2DiagnosticValue $post 'hash');$postJson=[string](Get-P2DiagnosticValue $post 'canonicalJson')}catch{if($null-eq$primary){$primary=$_}}
+ try{$postItems=@(Get-P2DiagnosticInventorySnapshot $Context 'post');if($postItems.Count-ne1){throw 'P2 diagnostic post-operation inventory cardinality is invalid.'};$post=$postItems[0];$postHash=[string]$post.hash;$postJson=[string]$post.canonicalJson}catch{if($null-eq$primary){$primary=$_}}
+ if($null-ne$pre-and$null-ne$post-and$null-ne$spec){$relative=$spec.temporaryPath.Substring($Context.evidenceRoot.Length).TrimStart([char]92,[char]47);$comparison=Compare-P2DiagnosticInventory $pre $post $relative $Context.state.probeIdentity;$Context.state.postOperationInventoryHash=$comparison.afterHash;$Context.state.externalDrift=$comparison.externalDrift;$Context.state.inventoryClassification=$comparison.classification}
+ if($null-ne$spec){$decision=Test-P2DiagnosticCleanupEligibility $Context $spec $comparison;$Context.state.cleanupAllowed=$decision.allowed;if(-not$decision.allowed){$Context.state.cleanupSkipReason=($decision.reasons -join ';')}else{$Context.state.cleanupAttempted=$true;Add-P2DiagnosticEvent $Context 'cleanup-after-post-inventory';try{Remove-P2DiagnosticTemporaryExact $Context $spec;$Context.state.cleanupCompleted=$true}catch{$cleanupError=$_}}}else{$Context.state.cleanupSkipReason='TEMPORARY_SPEC_UNAVAILABLE'}
+ if($Context.state.cleanupCompleted-and$Context.faults.ContainsKey('finalInventoryMismatch')){[IO.File]::WriteAllText((Join-Path $Context.evidenceRoot 'unknown-final-entry.json'),'unknown')}
+ try{$finalItems=@(Get-P2DiagnosticInventorySnapshot $Context 'final');if($finalItems.Count-ne1){throw 'P2 diagnostic final inventory cardinality is invalid.'};$final=$finalItems[0];$finalHash=[string]$final.hash;$Context.state.finalInventoryHash=$finalHash;$finalEqual=($null-ne$pre-and$pre.hash-ceq$final.hash-and$pre.canonicalJson-ceq$final.canonicalJson)}catch{$finalError=$_}
  if($null-eq$record){$record=New-P2DiagnosticRecord $Context $pre}
  if($null-ne$pre){$record.preInventoryHash=$preHash}
- if($null-ne$post){$record.postInventoryHash=$postHash;$record.inventoryEqual=($preHash-ceq$postHash-and$preJson-ceq$postJson)}
- $record.sourceHandleState=$Context.state.sourceHandleState;$record.destinationHandleState=$Context.state.destinationHandleState
- if($null-ne$primary-or$null-ne$cleanupError){$errorRecord=if($null-ne$primary){$primary}else{$cleanupError};$errorState=Get-P2DiagnosticErrorState $Context $errorRecord;$record.failingOperation=$errorState.failingOperation;$record.failingApi=$errorState.failingApi;$record.exceptionType=$errorState.exceptionType;$record.exceptionMessage=$errorState.exceptionMessage;$record.hResult=$errorState.hResult;$record.win32Error=$errorState.win32Error;$record.win32ErrorSource=$errorState.win32ErrorSource}
- if($null-eq$primary-and$null-eq$cleanupError-and$null-ne$post-and$record.inventoryEqual-and$Context.state.cleanupSucceeded){$record.result='PASS'}else{$record.result='BLOCKED'}
- try{Write-P2DiagnosticResult $Context $record;$record.resultFileSaved=$true}catch{$record.result='BLOCKED';$record.resultFileSaved=$false;$record.fallbackJson=$record|ConvertTo-Json -Depth 20;if(-not$Context.suppressConsole){[Console]::Error.WriteLine("P2_DIAGNOSTIC_RESULT_FALLBACK $($record.fallbackJson)")}}
+ if($null-ne$post){$record.postInventoryHash=$postHash;$record.postOperationInventoryHash=$postHash}
+ if($null-ne$final){$record.finalInventoryHash=$finalHash}
+ $record.inventoryEqual=$finalEqual;$record.externalDrift=$Context.state.externalDrift;$record.inventoryClassification=$Context.state.inventoryClassification;$record.identityMismatch=$Context.state.identityMismatch;$record.cleanupAttempted=$Context.state.cleanupAttempted;$record.cleanupAllowed=$Context.state.cleanupAllowed;$record.cleanupCompleted=$Context.state.cleanupCompleted;$record.cleanupSkipReason=$Context.state.cleanupSkipReason;$record.events=@($Context.state.events)
+ $record.cleanupSucceeded=$Context.state.cleanupSucceeded;$record.sourceHandleState=$Context.state.sourceHandleState;$record.destinationHandleState=$Context.state.destinationHandleState
+ if($null-ne$primary-or$null-ne$cleanupError-or$null-ne$finalError){$errorRecord=if($null-ne$primary){$primary}elseif($null-ne$cleanupError){$cleanupError}else{$finalError};$errorState=Get-P2DiagnosticErrorState $Context $errorRecord;$record.failingOperation=$errorState.failingOperation;$record.failingApi=$errorState.failingApi;$record.exceptionType=$errorState.exceptionType;$record.exceptionMessage=$errorState.exceptionMessage;$record.hResult=$errorState.hResult;$record.win32Error=$errorState.win32Error;$record.win32ErrorSource=$errorState.win32ErrorSource}
+ if($null-eq$primary-and$null-eq$cleanupError-and$null-eq$finalError-and$null-ne$comparison-and$comparison.expectedTemporaryOnly-and$Context.state.cleanupCompleted-and$finalEqual){$record.result='PASS'}else{$record.result='BLOCKED'}
+ try{Write-P2DiagnosticResult $Context $record;$record.resultFileSaved=$true}catch{$record.result='BLOCKED';$record.resultFileSaved=$false;$record.fallbackJson=$record|ConvertTo-Json -Depth 20}
  [pscustomobject]$record
+}
+
+function New-P2DiagnosticProductionContext {
+ param()
+ $fixed=Get-P2DiagnosticFixedPaths
+ [pscustomobject]@{mock=$false;runId=$fixed.runId;runRoot=$fixed.runRoot;evidenceRoot=$fixed.evidenceRoot;authorizationRoot=$fixed.authorizationRoot;sentinelPath=$fixed.sentinelPath;resultRoot=$fixed.resultRoot;resultPath=$fixed.resultPath;expectedInventoryHash=$null;approvalToken=$null;faults=@{};state=(New-P2DiagnosticState);suppressConsole=$true}
+}
+
+function Invoke-P2DiagnosticProductionAttempt {
+ param()
+ Initialize-P2NoFollowPrerequisite
+ $Context=New-P2DiagnosticProductionContext
+ try{Assert-P2DiagnosticFixedContext $Context;throw 'P2 diagnostic execution authorization is not granted.'}catch{
+  $record=New-P2DiagnosticRecord $Context $null;$record.result='BLOCKED';$record.cleanupSkipReason='FIXED_VALIDATOR_OR_AUTHORIZATION';$record.failingOperation='target-validation';$record.failingApi='Assert-P2DiagnosticFixedContext';$record.exceptionType=$_.Exception.GetType().FullName;$record.exceptionMessage=$_.Exception.Message;$record.resultFileSaved=$false
+  [pscustomobject]$record
+ }
 }
 
 function Invoke-P2DiagnosticSelfTest {

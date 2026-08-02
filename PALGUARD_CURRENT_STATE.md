@@ -12,7 +12,7 @@
 ## 1. Current Decision
 
 ```text
-Stage: Stage 2-CNE-Q — P2 DIAGNOSTIC FINALIZATION SAFETY REVIEW AND AUTHORIZATION
+Stage: Stage 2-CNE-R — P2 DIAGNOSTIC PROBE SAFETY BLOCKER FIX
 Stage 2-CNE-J: COMPLETE
 Stage 2-CNE-J-FIX: COMPLETE
 Stage 2-CNE-K: BLOCKED_RUNTIME_ATTESTATION
@@ -30,6 +30,13 @@ P1 Retained Evidence Modified: NONE
 Stage 2-CNE-K Offline Closure: COMPLETE
 Stage 2-CNE-L Offline Closure: COMPLETE
 P2 Parent Handle Lifetime Repair: COMPLETE_OFFLINE
+Stage 2-CNE-R: COMPLETE_OFFLINE
+P2 Stage 2-CNE-R Implementation: COMPLETE_OFFLINE
+P2 Stage 2-CNE-R Diagnostic Probe: NONE
+P2 Stage 2-CNE-R Observer Executions: 0
+P2 Stage 2-CNE-R Execute Invocations: 0
+P2 Stage 2-CNE-R Publish Invocations: 0
+P2 Stage 2-CNE-R Blockers: FIXED
 Stage Status: COMPLETE_OFFLINE / NO_GO_DIAGNOSTIC_PROBE / DIAGNOSTIC_EXECUTION_NOT_GRANTED
 P0 Runtime Evidence: SUPPORTED
 WIN-ROOT-01: SUPPORTED / HOST_STATE_UNKNOWN
@@ -93,7 +100,7 @@ P1 Primary Retained Run ID: b865581382564fddbb36b5996e3d9cda
 Static Containment: ACTIVE
 Native Route Decision: NONE
 Production Integration Authorization: NOT GRANTED
-Next Candidate: STAGE_2_CNE_Q_REMEDIATION_AND_REVIEW
+Next Candidate: STAGE_2_CNE_S_FOCUSED_REVIEW
 ```
 
 The P1 gate regression was isolated to Windows PowerShell 5.1 native argument
@@ -477,3 +484,60 @@ Further P2 Execute and FinalizeEvidence remain NOT GRANTED. The next gate is a
 separately authorized diagnostic capture retaining the missing error, nonce,
 handle, and external-policy evidence; no retained-run retry or cleanup is
 permitted.
+
+## 11. Stage 2-CNE-R — P2 Diagnostic Probe Safety Blocker Fix (result)
+
+Stage: Stage 2-CNE-R — P2 DIAGNOSTIC PROBE SAFETY BLOCKER FIX
+Status: COMPLETE_OFFLINE
+Decision: NO_GO_DIAGNOSTIC_PROBE
+Diagnostic execution authorization: NOT GRANTED
+Static Containment: ACTIVE
+Native Route: NONE
+Production Integration: NOT GRANTED
+
+Blocker 1: FIXED. Post-operation inventory is captured and compared before
+cleanup is considered. External drift, inventory capture failure, and identity
+mismatch fail closed with cleanupAttempted=0, cleanupAllowed=0,
+cleanupCompleted=0, no retry, and no unknown-entry deletion. Cleanup is
+allowed only for EXPECTED_TEMP_ONLY after path, identity, containment,
+reparse, legacy, and destination checks. A final inventory mismatch does not
+trigger additional cleanup.
+
+Blocker 2: FIXED_OFFLINE. The production diagnostic context and entry point use
+fixed Run ID 4b832f1f25dc423496a656f0115758be and fixed canonical run, Evidence,
+authorization, sentinel, result, and result-path values. The fixed validator
+checks containment, direct-child names, object type, reparse ancestry, volume
+identity, inventory, and approval consistency before any temporary operation.
+Caller-supplied roots are isolated to the explicit test-only mock context.
+
+Focused SelfTest: PASS; 24/24 cases; mock-only
+Stage R regression: PASS; PowerShell 7 and Windows PowerShell 5.1
+Direct containment/static regression: PASS
+P2 aggregate SelfTest: known baseline FINALIZATION_TEMP_HASH_MISMATCH before
+the Stage R diagnostic path; no Stage R production operation was reached
+Node test runner: known spawn EPERM; direct static regression used
+
+Target Evidence modified: NONE
+Target inventory accessed: NONE
+ACL modified: NONE
+Attributes modified: NONE
+Legacy temp modified: NONE
+Real sentinel created: NONE
+Diagnostic probe executed: NONE
+P2 Execute: NONE
+Observer executions: 0
+Retained-run finalization: NONE
+Publish invocations: 0
+Root escape: NONE
+Unknown entries deleted: NONE
+Native Route: NONE
+Production Integration: NONE
+Real Environment Writes: NONE
+Push: NONE
+PR: NONE
+Merge: NONE
+Next Gate: Stage 2-CNE-S focused review
+
+The repository-external mock and direct-import checks exercised the new
+fail-closed branches without accessing retained Evidence or creating the real
+sentinel. Real diagnostic execution remains unauthorized.
