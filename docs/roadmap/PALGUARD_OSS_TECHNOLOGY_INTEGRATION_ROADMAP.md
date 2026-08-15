@@ -10,11 +10,13 @@ PalGuardへ外部OSS・公式仕様・コミュニティ知見・解析技術を
 
 **Status:** Reviewed Technical Integration Baseline
 
-**Reviewed:** 2026-08-14
+**Reviewed:** 2026-08-15 (Stage 2-OSS-A baseline reviewed 2026-08-14; B1 moving revisions rechecked 2026-08-15)
 
 **Stage 2-OSS-A:** `COMPLETE`
 
-**Decision:** `GO_UPSTREAM_SHORTLIST`
+**Stage 2-OSS-B1:** `COMPLETE`
+
+**Decision:** `GO_DETECTION_CONTRACT`
 
 **Default containment:** Static Containment / read-only
 
@@ -66,6 +68,19 @@ Discover
 第三者dependencyは現時点で`MVP_REQUIRED`ではない。公式仕様、bounded metadata/layout evidence、provenance、explicit unknown stateでRead-only Diagnostic MVP contractを進め、deep parserは必要なdiagnosticを先に証明してから評価する。
 
 詳細なevidence、revision、license、capability、安全性、unknownは`docs/audits/STAGE_2_OSS_A_ECOSYSTEM_REFERENCE_INTAKE_AUDIT.md`を正本とする。ただし製品scopeとStage authorityは引き続き`PALGUARD_PRODUCT_SPEC_AND_MVP_ROADMAP.md`が上位正本である。
+
+### Stage 2-OSS-B1 reviewed result
+
+2026-08-15のfreshness再確認とdetection-contract reviewにより、official metadata/layout、approved target/provenance、bounded structural correlation、existing Domain axes、explicit unknown stateでMVPのtechnology candidate claimを証明できると判断した。
+
+| Stage | B1 decision | Remaining condition |
+|---|---|---|
+| B1 | `GO_DETECTION_CONTRACT` | independent re-review `BLOCKER 0 / HIGH 0`; bounded result ceilingを固定 |
+| B2 | `DEFER_REPAK` | manual LogicMods/PAKをcandidateより強く区別するnamed MVP diagnosticが承認された場合のみ再評価 |
+| B3 | `POST_MVP` | official Palworld IoStore MOD supportまたはnamed diagnostic gapが将来証明された場合のみ再評価 |
+| B4 | `GO_LOADER_DIAGNOSTICS` | static lineage/layout/prerequisite/duplicate/missing/outdated-or-unverified diagnosticsのみ。load/execute/repairなし |
+
+`PackageName`、filename、path、metadata、parser resultはいずれもownership、deletion authority、compatibility、conflict winnerを与えない。詳細は`docs/audits/STAGE_2_OSS_B1_PALWORLD_DETECTION_KNOWLEDGE_CONTRACT.md`を正本とする。
 
 ---
 
@@ -445,6 +460,17 @@ Diagnostic
 GO_DETECTION_CONTRACT
 ```
 
+### Reviewed Result
+
+```text
+Stage 2-OSS-B1: COMPLETE
+Decision: GO_DETECTION_CONTRACT
+Inspected: 2026-08-15
+B2: DEFER_REPAK
+B3: POST_MVP
+B4: GO_LOADER_DIAGNOSTICS
+```
+
 ---
 
 # Stage 2-OSS-B2 — repak Read-only Feasibility
@@ -480,6 +506,8 @@ D. PAK deep parsingをMVPから延期
 
 Synthetic fixtures only。
 
+B1ではdeep PAK parseはMVP mandatoryではない。manual LogicModsまたはPAK formatをcandidateより強く分類するnamed diagnosticが別途承認されるまで、本Stageは`DEFER_REPAK`とする。
+
 ### Exit
 
 ```text
@@ -496,7 +524,7 @@ DEFER_PAK_DEEP_INSPECTION
 
 B2と同じ方法でIoStoreを評価する。
 
-B1で、official metadata・filename・layout evidenceだけでは証明できないnamed IoStore diagnostic gapが示された場合に限り開始候補とする。
+B1ではnamed IoStore diagnostic gapもofficial Palworld IoStore MOD supportも証明されなかったため、現在は`POST_MVP`とする。将来、official metadata・filename・layout evidenceだけでは証明できないapproved diagnostic gapが示された場合に限り開始候補へ戻す。
 
 特に、
 
@@ -540,6 +568,8 @@ Unknown
 を区別できるdiagnostic contractを作る。
 
 外部loaderの実行や自動修復はしない。
+
+B1はstatic lineage、layout、prerequisite、duplicate loader candidate、missing、outdated-or-unverified、unknown compatibilityのdiagnostic価値を確認した。`GO_LOADER_DIAGNOSTICS`はB4の自動開始、loader実行、repair、version更新を承認しない。
 
 ### Exit
 
@@ -801,16 +831,16 @@ MVPでは、
 
 ---
 
-# 15. Immediate Next Stage
+# 15. Current Stage Disposition
 
-Stage 2-OSS-Aは完了した。次Stageは自動承認されず、個別Contractが必要。
+Stage 2-OSS-AとB1は完了した。B2/B3/B4は自動承認されず、個別Contractが必要。
 
-| Candidate | Disposition | Gate |
+| Stage | Canonical disposition | Future eligibility / Gate |
 |---|---|---|
-| Stage 2-OSS-B1 | `GO_DETECTION_CONTRACT_CANDIDATE` | official-first、clean-room、source/platform/path provenance、no target execution |
-| Stage 2-OSS-B2 | `GO_REPAK_FEASIBILITY_CANDIDATE` | synthetic only、no-Oodle/no-network、pinned hash、`info/list` allowlist、Worker limits |
-| Stage 2-OSS-B3 | `HOLD_CONDITIONAL` | B1でnamed IoStore diagnostic gapを証明後のみ。no extraction/manifest/write/convert/get |
-| Stage 2-OSS-B4 | `GO_LOADER_DIAGNOSTICS_CANDIDATE` | lineage/prerequisite/duplicate/missing/outdated/unknownのみ。no load/repair |
+| Stage 2-OSS-B1 | `COMPLETE / GO_DETECTION_CONTRACT` | independent re-review `BLOCKER 0 / HIGH 0`; official-first、source/target scope、no target execution |
+| Stage 2-OSS-B2 | `DEFER_REPAK / NOT_AUTHORIZED` | named manual PAK/LogicMods diagnosticが承認された場合のみfeasibility再審査。synthetic、no-Oodle/no-network、pinned hash、`info/list`、Worker limits |
+| Stage 2-OSS-B3 | `POST_MVP / NOT_AUTHORIZED` | official Palworld IoStore MOD supportまたはnamed gapの新evidenceが出た場合のみ再審査。no extraction/manifest/write/convert/get |
+| Stage 2-OSS-B4 | `GO_LOADER_DIAGNOSTICS / NOT_AUTHORIZED` | static lineage/prerequisite/duplicate/missing/outdated-or-unverified/unknownのみ。Domain gap closure後、no load/repair |
 
 Real Palworld Access: `NONE`
 
