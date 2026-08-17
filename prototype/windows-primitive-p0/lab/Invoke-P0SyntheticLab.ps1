@@ -27,7 +27,7 @@ $script:ObserverLogMaximumBytes = 1048576
 $script:FixtureChildName = 'normal-child'
 $script:CaseId = 'LAB-NORMAL-01'
 $script:ObserverTimeoutMilliseconds = 30000
-$script:AllowedModes = @('SelfTest', 'Preflight', 'Execute', 'InspectLeftovers', 'FinalizeEvidence')
+$script:AllowedModes = @('SelfTest', 'DiagnosticSelfTest', 'ProvisioningSelfTest', 'FixedRootProvisioning', 'PartialStateCleanupSelfTest', 'PartialStateCleanup', 'Preflight', 'Execute', 'InspectLeftovers', 'FinalizeEvidence')
 $script:AllowedEvidenceIds = @('WIN-ROOT-01', 'WIN-OPEN-01', 'WIN-ID-01')
 $script:EvidenceArtifactNames = @(
     'run-manifest.json',
@@ -1878,6 +1878,18 @@ if (@('P0', 'P1', 'P2') -cnotcontains $Phase) {
     [Console]::Error.WriteLine("Unknown phase '$Phase'.")
     exit 1
 }
+if ($Mode -ceq 'DiagnosticSelfTest' -and $Phase -cne 'P2') {
+    [Console]::Error.WriteLine('DiagnosticSelfTest is available only for Phase P2.')
+    exit 1
+}
+if (@('ProvisioningSelfTest', 'FixedRootProvisioning') -ccontains $Mode -and $Phase -cne 'P2') {
+    [Console]::Error.WriteLine("$Mode is available only for Phase P2.")
+    exit 1
+}
+if (@('PartialStateCleanupSelfTest', 'PartialStateCleanup') -ccontains $Mode -and $Phase -cne 'P2') {
+    [Console]::Error.WriteLine("$Mode is available only for Phase P2.")
+    exit 1
+}
 if ($Phase -ceq 'P0') {
     Assert-P0Authorization -RequestedMode $Mode -Token $ApprovalToken
 }
@@ -1909,6 +1921,11 @@ try {
     else {
         switch -CaseSensitive ($Mode) {
             'SelfTest' { Invoke-P2SelfTest; break }
+            'DiagnosticSelfTest' { Invoke-P2DiagnosticSelfTest; break }
+            'ProvisioningSelfTest' { Invoke-P2FixedRootProvisioningSelfTest; break }
+            'FixedRootProvisioning' { Invoke-P2FixedRootProvisioningProductionAttempt; break }
+            'PartialStateCleanupSelfTest' { Invoke-P2PartialStateCleanupSelfTest; break }
+            'PartialStateCleanup' { Invoke-P2PartialStateCleanupProductionAttempt; break }
             'Preflight' { Invoke-P2Preflight; break }
             'Execute' { Invoke-P2Execute; break }
             'InspectLeftovers' { Get-P2LeftoverInventory; break }
