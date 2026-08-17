@@ -8,13 +8,17 @@
 
 PalGuardへ外部OSS・公式仕様・コミュニティ知見・解析技術を安全に取り込むための技術戦略と有限ロードマップ。
 
-**Status:** Reviewed Technical Integration Baseline
+**Status:** Reviewed Technical Integration Baseline; OSS MVP research track closed
 
-**Reviewed:** 2026-08-15 (Stage 2-OSS-A baseline reviewed 2026-08-14; B1 moving revisions rechecked 2026-08-15)
+**Reviewed:** 2026-08-17 (Stage 2-OSS-A baseline reviewed 2026-08-14; B1 moving revisions rechecked 2026-08-15; B4 moving revisions rechecked 2026-08-17)
 
 **Stage 2-OSS-A:** `COMPLETE`
 
 **Stage 2-OSS-B1:** `COMPLETE`
+
+**Stage 2-OSS-B4:** `COMPLETE / GO_STATIC_LOADER_DIAGNOSTICS_CONTRACT`
+
+**OSS Track Decision:** `OSS_MVP_RESEARCH_SUFFICIENT` — no further OSS upstream research is authorized before returning to the primary PalGuard roadmap. B2 remains `DEFER_REPAK`; B3 remains `POST_MVP`.
 
 **Decision:** `GO_DETECTION_CONTRACT`
 
@@ -577,6 +581,21 @@ B1はstatic lineage、layout、prerequisite、duplicate loader candidate、missi
 GO_LOADER_DIAGNOSTICS
 ```
 
+### Reviewed Result
+
+```text
+Stage 2-OSS-B4: COMPLETE
+Decision: GO_STATIC_LOADER_DIAGNOSTICS_CONTRACT
+Inspected: 2026-08-17
+Independent review: BLOCKER 0 / HIGH 1 (repaired, documentation-accuracy only)
+```
+
+Static diagnostics decision: coarse UE4SS lineage (canonical-vs-Palworld-fork-shaped, via `MemberVariableLayout.ini` correlation), PalSchema structural/prerequisite candidates, and duplicate-loader candidate (official Workshop path + manual `Binaries\Win64` path coexistence — a maintainer-documented crash risk) are `MVP_REQUIRED` and provable from current static evidence. Exact fork build/version identification and stale-lineage detection are **not achievable** from currently available static evidence — the Palworld UE4SS fork's own upstream release tag/commit metadata was found internally self-contradictory (three different SHAs referenced by tag ref, release prose, and content) — and remain `POST_MVP`, contingent on a separately authorized future artifact-hash registry. No loader execution, repair, or version update is authorized by this result.
+
+Full evidence, freshness record, and matrices: `docs/audits/STAGE_2_OSS_B4_UE4SS_PALSCHEMA_COMPATIBILITY_MATRIX.md`.
+
+OSS track closure: `OSS_MVP_RESEARCH_SUFFICIENT`. B2 remains `DEFER_REPAK`; B3 remains `POST_MVP`. No new OSS research Stage is proposed.
+
 ---
 
 # Stage 2-OSS-C — Approved Parser Adapter Integration
@@ -833,14 +852,14 @@ MVPでは、
 
 # 15. Current Stage Disposition
 
-Stage 2-OSS-AとB1は完了した。B2/B3/B4は自動承認されず、個別Contractが必要。
+Stage 2-OSS-A、B1、B4は完了した。B2/B3は自動承認されず、個別Contractが必要。B4完了によりOSS研究trackは`OSS_MVP_RESEARCH_SUFFICIENT`でclosedし、新規OSS Stageは提案しない。
 
 | Stage | Canonical disposition | Future eligibility / Gate |
 |---|---|---|
 | Stage 2-OSS-B1 | `COMPLETE / GO_DETECTION_CONTRACT` | independent re-review `BLOCKER 0 / HIGH 0`; official-first、source/target scope、no target execution |
 | Stage 2-OSS-B2 | `DEFER_REPAK / NOT_AUTHORIZED` | named manual PAK/LogicMods diagnosticが承認された場合のみfeasibility再審査。synthetic、no-Oodle/no-network、pinned hash、`info/list`、Worker limits |
 | Stage 2-OSS-B3 | `POST_MVP / NOT_AUTHORIZED` | official Palworld IoStore MOD supportまたはnamed gapの新evidenceが出た場合のみ再審査。no extraction/manifest/write/convert/get |
-| Stage 2-OSS-B4 | `GO_LOADER_DIAGNOSTICS / NOT_AUTHORIZED` | static lineage/prerequisite/duplicate/missing/outdated-or-unverified/unknownのみ。Domain gap closure後、no load/repair |
+| Stage 2-OSS-B4 | `COMPLETE / GO_STATIC_LOADER_DIAGNOSTICS_CONTRACT / NOT_AUTHORIZED FOR IMPLEMENTATION` | independent review `BLOCKER 0 / HIGH 1` (repaired); static lineage/prerequisite/duplicate candidateのみproven。exact fork build/version identificationとstale-lineage detectionはhash registry Stageが別途承認されるまで`POST_MVP`。Domain gap closure後、no load/repair |
 
 Real Palworld Access: `NONE`
 
