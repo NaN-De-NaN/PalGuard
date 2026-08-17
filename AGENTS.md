@@ -35,7 +35,42 @@ Before planning or editing:
 
 If the approved Stage or containment state is unclear, default to read-only analysis and do not implement write behavior.
 
-## 3. Containment Gate
+## 4. Execution Topology
+
+- Architect / task instructionでTopology指定がある場合はそれに従う。未指定時だけ、dependency graph・shared mutable state・safe offloadを見て`SINGLE_AGENT` / `HYBRID_MULTI_AGENT` / `MULTI_AGENT`を選ぶ。SingleもMultiも既定にしない。
+- ParentはScope、Acceptance、Safety、containment、shared-state coordination、integration、Git、final judgmentを保持する。標準child/model routingはグローバル指示に従い、read-only調査、bounded implementation、focused tests、docs、independent reviewは安全ならoffloadしてよい。
+- real Palworld environment、backup/transaction、write apply、authorization/sentinel/fixed RunID等を複数agentで競合mutationしない。実環境write・不可逆区間はParent直列管理。
+- Luna failureでTerraへ自動fallbackしたりrouting正本を変更しない。必要時はLuna運用・復旧正本に従い、利用不能なら契約が許す場合のみParent single-agentで継続する。
+- childは明示なしにcommit/push/merge/rebase/destructive restore/real-environment writeを行わない。
+
+Luna運用・復旧正本:
+https://docs.google.com/document/d/1DSN2v5qRm76Fq0_rvSswLEDo2a45_Zof237iaWUrzJk/edit
+
+Project OrchestratorとCodex Multi-Agentは別概念。複数Stage/担当/branch/project間依存の管理が必要な場合だけOrchestratorを使い、Multi-Agentや複数file/moduleだけを理由に切り替えない。
+
+## BFV Kernel
+
+Architectまたはactive taskがBFVを指定した場合、作業の必要性判定と停止条件は次の共通正本に従う。
+
+BFV Kernel v1.1 — Bounded Falsification & Verification
+https://docs.google.com/document/d/1Pqo7xSzvagHLeUqP6bXzXb79aAq3pD8a9BvHIfLmprQ/edit
+
+BFV適用時は、Requested Outcome、Acceptance Criteria、
+applicable Safety / Standing InvariantsからContractを固定する。
+
+各変更、調査、test、review、追加agent、worktree等をClaimとして扱い、
+削除してもContractを証明できるClaimは現在workへ含めない。
+
+BFVで残ったworkを基にExecution Topologyを決定する。
+
+BFVはproject固有のSafety、Permission、Git、Phase/Stage、
+Host Runtime、Model Routing、Completion Reportを上書きしない。
+
+ContractがPROVENで、残るClaimがDeletion Testを通らない
+Fixed Pointへ到達したら停止する。
+
+
+## 4. Containment Gate
 
 Unless the current repository source of truth explicitly authorizes otherwise, PalGuard remains under Static Containment / read-only development.
 
@@ -63,7 +98,7 @@ Read-only work may include:
 
 Never execute a generated plan as a write operation without a separately approved write Stage.
 
-## 4. Scope Lock
+## 5. Scope Lock
 
 Apply these rules to every task:
 
@@ -85,7 +120,7 @@ New managers, registries, adapters, frameworks, scanners, schemas, transaction l
 
 “May be useful later” is not sufficient justification.
 
-## 5. Safety Invariants
+## 6. Safety Invariants
 
 Always preserve these invariants:
 
@@ -105,7 +140,7 @@ Future write operations must follow:
 
 `Scan -> Validate -> Plan -> Preview -> User Approval -> Backup -> Apply -> Verify -> Commit or Rollback`
 
-## 6. Architecture Boundaries
+## 7. Architecture Boundaries
 
 ### Main Process
 
@@ -165,7 +200,7 @@ Use for:
 
 Keep mod detection, classification, diagnostics, and plan generation independent from Electron, React, and OS-specific UI concerns.
 
-## 7. TypeScript and Electron Requirements
+## 8. TypeScript and Electron Requirements
 
 For new or modified code:
 
@@ -183,7 +218,7 @@ For new or modified code:
 
 Do not change these security settings without a dedicated, explicitly approved security Stage.
 
-## 8. Research Rules
+## 9. Research Rules
 
 Use sources in this order:
 
@@ -197,7 +232,7 @@ Use sources in this order:
 Check current official sources when version-dependent behavior affects the decision.
 Do not browse for repository-local facts that can be verified directly from code or tests.
 
-## 9. Change and Validation Rules
+## 10. Change and Validation Rules
 
 For implementation work:
 
@@ -229,7 +264,7 @@ Potential validation includes:
 
 Do not claim write, delete, move, configuration, or load-order functionality complete from automated tests alone.
 
-## 10. Permissions and Git
+## 11. Permissions and Git
 
 Safe local inspection, editing, linting, typechecking, testing, and building are allowed when they are within the requested scope.
 
@@ -251,12 +286,13 @@ For example, permission to commit and push does not authorize merge or release.
 
 Do not modify unrelated existing user changes.
 
-## 11. Completion Report
+## 12. Completion Report
 
 For completed work, report:
 
 ```text
 Result:
+Execution Topology:
 Files:
 Validation:
 Git:
@@ -282,7 +318,7 @@ Clearly separate:
 
 Never report unverified work as complete.
 
-## 12. Final Check
+## 13. Final Check
 
 Before concluding, confirm:
 
@@ -297,3 +333,20 @@ Before concluding, confirm:
 - no unrelated changes were included
 - remaining uncertainty is stated
 - the stop condition has been met
+
+## Host Runtime正本
+
+Codex sandbox、active CLI、Windows/WSL runtime、Permission Profile、
+setup_marker、Host Gateに疑義がある場合は、project側で独自修復せず次を正本とする。
+
+CODEX_HOST_RUNTIME_SANDBOX_OPERATION_MANUAL v1.0
+https://docs.google.com/document/d/1ZJl4oKnyiVbhLrfYkONT5zd-aDPwzPc6zh4HeQeX25E/edit
+
+Host Runtime failureをproject architecture、Luna availability、
+Model Routing Policyの変更根拠にしない。
+
+Gate順序:
+Host Runtime Gate
+→ Project Permission Gate
+→ Luna / Multi-Agent Gate
+→ Implementation
