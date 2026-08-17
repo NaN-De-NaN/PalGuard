@@ -1,0 +1,300 @@
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { TextDecoder } from 'node:util'
+import { fileURLToPath } from 'node:url'
+import { test } from 'node:test'
+
+const repositoryRoot = resolve(fileURLToPath(new URL('..', import.meta.url)))
+const helperPath = join(repositoryRoot, 'tmp', 'windows-primitive-p0-build', 'b1', 'Release', 'b1_helper.exe')
+const fixtureParent = join(repositoryRoot, 'tmp', 'b1-native-helper-fixture')
+const requestSchemaPath = join(repositoryRoot, 'prototype', 'windows-primitive-p0', 'schemas', 'b1-helper-request.schema.json')
+const responseSchemaPath = join(repositoryRoot, 'prototype', 'windows-primitive-p0', 'schemas', 'b1-helper-response.schema.json')
+const errorCodes = new Set([
+  'INVALID_REQUEST',
+  'REQUEST_TOO_LARGE',
+  'UNSUPPORTED_PROTOCOL',
+  'UNSUPPORTED_OPERATION',
+  'INVALID_ROOT_CONTEXT',
+  'ROOT_OBSERVATION_FAILED',
+  'ENUMERATION_FAILED',
+  'ENUMERATION_LIMIT_EXCEEDED',
+  'NATIVE_OBSERVATION_FAILED',
+  'RESPONSE_LIMIT_EXCEEDED',
+  'INTERNAL_PROTOCOL_ERROR'
+])
+const requestIdPattern = /^[A-Za-z0-9._:-]{1,128}$/
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true })
+
+function exactKeys(value, keys) {
+  assert.equal(typeof value, 'object')
+  assert.notEqual(value, null)
+  assert.deepEqual(Object.keys(value).sort(), [...keys].sort())
+}
+
+function validateRequestId(value, expectedRequestId, allowEmpty) {
+  assert.equal(typeof value, 'string')
+  assert.ok(value.length <= 128)
+  if (expectedRequestId !== undefined) assert.equal(value, expectedRequestId)
+  if (value.length === 0) {
+    assert.equal(allowEmpty, true)
+    return
+  }
+  assert.match(value, requestIdPattern)
+}
+
+function assertUint(value, maximum) {
+  assert.equal(typeof value, 'number')
+  assert.ok(Number.isInteger(value))
+  assert.ok(value >= 0)
+  assert.ok(value <= maximum)
+}
+
+function decodeTrustedResponse(bytes) {
+  assert.equal(Buffer.isBuffer(bytes), true)
+  assert.ok(bytes.byteLength <= 1024 * 1024, 'response byte limit')
+  const text = utf8Decoder.decode(bytes)
+  const response = JSON.parse(text)
+  assert.deepEqual(bytes, Buffer.from(JSON.stringify(response), 'utf8'), 'canonical UTF-8 response rejects duplicate keys and non-canonical framing')
+  return response
+}
+
+function validateError(bytes, expectedRequestId, expectedCode) {
+  const response = decodeTrustedResponse(bytes)
+  exactKeys(response, ['protocolVersion', 'requestId', 'operation', 'status', 'complete', 'error'])
+  assert.equal(response.protocolVersion, 1)
+  validateRequestId(response.requestId, expectedRequestId, expectedRequestId === '')
+  assert.equal(response.operation, 'observe-directory')
+  assert.equal(response.status, 'error')
+  assert.equal(response.complete, false)
+  exactKeys(response.error, ['code'])
+  assert.equal(typeof response.error.code, 'string')
+  assert.equal(errorCodes.has(response.error.code), true)
+  if (expectedCode !== undefined) assert.equal(response.error.code, expectedCode)
+  return response
+}
+
+function validateSuccess(bytes, expectedRequestId) {
+  const response = decodeTrustedResponse(bytes)
+  exactKeys(response, ['protocolVersion', 'requestId', 'operation', 'status', 'complete', 'root', 'entries'])
+  assert.equal(response.protocolVersion, 1)
+  validateRequestId(response.requestId, expectedRequestId, false)
+  assert.equal(response.operation, 'observe-directory')
+  assert.equal(response.status, 'ok')
+  assert.equal(response.complete, true)
+  exactKeys(response.root, ['objectKind', 'fileAttributes', 'reparseTag', 'identity', 'identityStable'])
+  assert.equal(response.root.objectKind, 'directory')
+  assertUint(response.root.fileAttributes, 0xffffffff)
+  assertUint(response.root.reparseTag, 0xffffffff)
+  exactKeys(response.root.identity, ['volumeSerialNumber', 'fileId128'])
+  assert.match(response.root.identity.volumeSerialNumber, /^[0-9a-f]{16}$/)
+  assert.match(response.root.identity.fileId128, /^[0-9a-f]{32}$/)
+  assert.equal(response.root.identityStable, true)
+  assert.ok(Array.isArray(response.entries) && response.entries.length <= 128)
+  for (const entry of response.entries) {
+    exactKeys(entry, ['name', 'objectKind', 'fileAttributes', 'reparseTag', 'candidateFileId128', 'parentHandleValid', 'reopenAttempted', 'reopenSucceeded', 'candidateMatchesHandle', 'childClosed', 'pathFallback'])
+    assert.equal(entry.parentHandleValid, true)
+    assert.equal(entry.reopenAttempted, true)
+    assert.equal(entry.reopenSucceeded, true)
+    assert.equal(entry.candidateMatchesHandle, true)
+    assert.equal(entry.childClosed, true)
+    assert.equal(entry.pathFallback, false)
+    assert.equal(typeof entry.name, 'string')
+    assert.ok(entry.name.length >= 1 && entry.name.length <= 255)
+    assert.equal(entry.name.includes('\\'), false)
+    assert.equal(entry.name.includes('/'), false)
+    assert.equal(typeof entry.objectKind, 'string')
+    assert.ok(entry.objectKind === 'file' || entry.objectKind === 'directory')
+    assertUint(entry.fileAttributes, 0xffffffff)
+    assertUint(entry.reparseTag, 0xffffffff)
+    assert.match(entry.candidateFileId128, /^[0-9a-f]{32}$/)
+  }
+  return response
+}
+
+function runHelper(input, rootComponent) {
+  try {
+    return spawnSync(helperPath, {
+      cwd: repositoryRoot,
+      input,
+      env: { ...process.env, PALGUARD_B1_SYNTHETIC_ROOT_COMPONENT: rootComponent }
+    })
+  } catch (error) {
+    return { error }
+  }
+}
+
+function skipWhenProcessLaunchIsBlocked(testContext, result) {
+  if (result.error) {
+    testContext.skip(`native process launch unavailable: ${result.error.code ?? result.error.message}`)
+    return true
+  }
+  return false
+}
+
+test('B1 schemas are Draft 2020-12 and strict at both boundaries', () => {
+  const requestSchema = JSON.parse(readFileSync(requestSchemaPath, 'utf8'))
+  const responseSchema = JSON.parse(readFileSync(responseSchemaPath, 'utf8'))
+  assert.equal(requestSchema.$schema, 'https://json-schema.org/draft/2020-12/schema')
+  assert.equal(responseSchema.$schema, 'https://json-schema.org/draft/2020-12/schema')
+  assert.equal(requestSchema.additionalProperties, false)
+  assert.equal(responseSchema.oneOf.length, 2)
+  for (const variant of responseSchema.oneOf) assert.equal(variant.additionalProperties, false)
+})
+
+test('B1 response validator rejects untrusted malformed, correlated, and partial responses', () => {
+  const validError = '{"protocolVersion":1,"requestId":"id","operation":"observe-directory","status":"error","complete":false,"error":{"code":"INVALID_REQUEST"}}'
+  validateError(Buffer.from(validError, 'utf8'), 'id', 'INVALID_REQUEST')
+  for (const invalid of [
+    '{',
+    validError.replace('"requestId":"id"', '"requestId":"other"'),
+    validError.replace('"operation":"observe-directory"', '"operation":"other"'),
+    validError.replace('"protocolVersion":1', '"protocolVersion":2'),
+    validError.replace('"complete":false', '"complete":true'),
+    validError.replace('"requestId":"id"', '"requestId":"id","requestId":"id"'),
+    validError.replace('"code":"INVALID_REQUEST"', '"code":"INVALID_REQUEST","code":"INVALID_REQUEST"'),
+    validError.replace('"error":{"code":"INVALID_REQUEST"}}', '"error":{"code":"UNKNOWN"}}'),
+    validError.replace('"error":{"code":"INVALID_REQUEST"}}', '"error":{}}'),
+    validError.replace('"error":{"code":"INVALID_REQUEST"}}', '"error":{"code":"INVALID_REQUEST"},"extra":true}'),
+    validError.replace('"error":{"code":"INVALID_REQUEST"}}', '"root":{},"entries":[]}')
+  ]) assert.throws(() => validateError(Buffer.from(invalid, 'utf8'), 'id'))
+  assert.throws(() => validateError(Buffer.alloc(1024 * 1024 + 1), 'id'))
+
+  const validSuccess = JSON.stringify({
+    protocolVersion: 1,
+    requestId: 'id',
+    operation: 'observe-directory',
+    status: 'ok',
+    complete: true,
+    root: { objectKind: 'directory', fileAttributes: 16, reparseTag: 0, identity: { volumeSerialNumber: '0000000000000001', fileId128: '0'.repeat(32) }, identityStable: true },
+    entries: []
+  })
+  validateSuccess(Buffer.from(validSuccess, 'utf8'), 'id')
+  for (const invalid of [
+    validSuccess.replace('"entries":[]', ''),
+    validSuccess.replace('"status":"ok"', '"status":"error"'),
+    validSuccess.replace('"complete":true', '"complete":false'),
+    validSuccess.replace('"root":{"objectKind":"directory"', '"root":{"objectKind":"other"'),
+    validSuccess.replace('"volumeSerialNumber":"0000000000000001"', '"volumeSerialNumber":"1"'),
+    validSuccess.replace('"fileAttributes":16', '"fileAttributes":-1'),
+    validSuccess.replace('"identityStable":true', '"identityStable":false'),
+    validSuccess.replace('"identityStable":true', '"identityStable":true,"identityStable":true'),
+    validSuccess.replace('"entries":[]', '"entries":[],"extra":true')
+  ]) assert.throws(() => validateSuccess(Buffer.from(invalid, 'utf8'), 'id'))
+
+  const invalidUtf8Entry = {
+    protocolVersion: 1,
+    requestId: 'id',
+    operation: 'observe-directory',
+    status: 'ok',
+    complete: true,
+    root: { objectKind: 'directory', fileAttributes: 16, reparseTag: 0, identity: { volumeSerialNumber: '0000000000000001', fileId128: '0'.repeat(32) }, identityStable: true },
+    entries: [{ name: 'alpha', objectKind: 'file', fileAttributes: 32, reparseTag: 0, candidateFileId128: '1'.repeat(32), parentHandleValid: true, reopenAttempted: true, reopenSucceeded: true, candidateMatchesHandle: true, childClosed: true, pathFallback: false }]
+  }
+  const validEntryBytes = Buffer.from(JSON.stringify(invalidUtf8Entry), 'utf8')
+  const marker = Buffer.from('"name":"alpha"', 'utf8')
+  const markerOffset = validEntryBytes.indexOf(marker)
+  assert.ok(markerOffset >= 0)
+  const invalidUtf8Bytes = Buffer.concat([
+    validEntryBytes.subarray(0, markerOffset),
+    Buffer.from('"name":"', 'utf8'),
+    Buffer.from([0xc3, 0x28]),
+    Buffer.from('"', 'utf8'),
+    validEntryBytes.subarray(markerOffset + marker.length)
+  ])
+  assert.throws(() => validateSuccess(invalidUtf8Bytes, 'id'))
+})
+
+test('B1 helper rejects malformed, bounded, and strictly typed requests fail-closed', { skip: !existsSync(helperPath) }, (testContext) => {
+  const root = join(fixtureParent, 'synthetic-root')
+  mkdirSync(root, { recursive: true })
+  try {
+    const malformed = runHelper('{', 'synthetic-root')
+    if (skipWhenProcessLaunchIsBlocked(testContext, malformed)) return
+    validateError(malformed.stdout, '', 'INVALID_REQUEST')
+    const oversized = runHelper('x'.repeat(64 * 1024 + 1), 'synthetic-root')
+    validateError(oversized.stdout, '', 'REQUEST_TOO_LARGE')
+    const requests = [
+      ['', '', 'INVALID_REQUEST'],
+      ['{"', '', 'INVALID_REQUEST'],
+      ['{"requestId":"id","operation":"observe-directory"}', 'id', 'INVALID_REQUEST'],
+      ['{"protocolVersion":1,"operation":"observe-directory"}', '', 'INVALID_REQUEST'],
+      ['{"protocolVersion":1,"requestId":"id"}', 'id', 'INVALID_REQUEST'],
+      ['{"protocolVersion":1,"requestId":"bad id","operation":"observe-directory"}', '', 'INVALID_REQUEST'],
+      ['{"requestId":"id","protocolVersion":"1","operation":"observe-directory"}', 'id', 'INVALID_REQUEST'],
+      ['{"protocolVersion":1,"requestId":5,"operation":"observe-directory"}', '', 'INVALID_REQUEST'],
+      ['{"protocolVersion":1,"requestId":"id","operation":5}', 'id', 'INVALID_REQUEST'],
+      ['{"protocolVersion":1,"requestId":"id","operation":"observe-directory","extra":1}', 'id', 'INVALID_REQUEST'],
+      ['{"protocolVersion":2,"requestId":"id","operation":"observe-directory"}', 'id', 'UNSUPPORTED_PROTOCOL'],
+      ['{"protocolVersion":1,"requestId":"id","operation":"other"}', 'id', 'UNSUPPORTED_OPERATION'],
+      ['{"protocolVersion":1,"requestId":"id","requestId":"other","operation":"observe-directory"}', 'id', 'INVALID_REQUEST'],
+      ['{"protocolVersion":1,"requestId":"id","operation":"observe-directory"}\n{"protocolVersion":1,"requestId":"second","operation":"observe-directory"}', 'id', 'INVALID_REQUEST'],
+      ['{"protocolVersion":01,"requestId":"id","operation":"observe-directory"}', '', 'INVALID_REQUEST']
+    ]
+    for (const [input, requestId, code] of requests) validateError(runHelper(input, 'synthetic-root').stdout, requestId, code)
+  } finally {
+    rmSync(fixtureParent, { recursive: true, force: true })
+  }
+})
+
+test('B1 helper observes a synthetic direct-child root and proves bounded reopen evidence', { skip: !existsSync(helperPath) }, (testContext) => {
+  const root = join(fixtureParent, 'synthetic-root')
+  mkdirSync(root, { recursive: true })
+  writeFileSync(join(root, 'alpha.txt'), 'synthetic')
+  mkdirSync(join(root, 'nested'), { recursive: true })
+  try {
+    const result = runHelper('{"protocolVersion":1,"requestId":"b1-test-001","operation":"observe-directory"}', 'synthetic-root')
+    if (skipWhenProcessLaunchIsBlocked(testContext, result)) return
+    assert.equal(result.status, 0)
+    const response = validateSuccess(result.stdout, 'b1-test-001')
+    assert.deepEqual(response.entries.map((entry) => entry.name).sort(), ['alpha.txt', 'nested'])
+  } finally {
+    rmSync(fixtureParent, { recursive: true, force: true })
+  }
+})
+
+test('B1 helper rejects missing and invalid test-only bootstrap roots', { skip: !existsSync(helperPath) }, (testContext) => {
+  const missing = runHelper('{"protocolVersion":1,"requestId":"missing-root","operation":"observe-directory"}', undefined)
+  if (skipWhenProcessLaunchIsBlocked(testContext, missing)) return
+  validateError(missing.stdout, 'missing-root', 'INVALID_ROOT_CONTEXT')
+  mkdirSync(fixtureParent, { recursive: true })
+  try {
+    const result = runHelper('{"protocolVersion":1,"requestId":"invalid-root","operation":"observe-directory"}', 'does-not-exist')
+    if (skipWhenProcessLaunchIsBlocked(testContext, result)) return
+    const response = validateError(result.stdout, 'invalid-root', 'ROOT_OBSERVATION_FAILED')
+    assert.equal(response.error.code, 'ROOT_OBSERVATION_FAILED')
+  } finally {
+    rmSync(fixtureParent, { recursive: true, force: true })
+  }
+})
+
+test('B1 helper rejects a synthetic root exceeding MAX_ENTRIES without partial success', { skip: !existsSync(helperPath) }, (testContext) => {
+  const root = join(fixtureParent, 'limit-root')
+  mkdirSync(root, { recursive: true })
+  for (let index = 0; index < 129; index += 1) writeFileSync(join(root, `entry-${String(index).padStart(3, '0')}`), '')
+  try {
+    const result = runHelper('{"protocolVersion":1,"requestId":"limit-129","operation":"observe-directory"}', 'limit-root')
+    if (skipWhenProcessLaunchIsBlocked(testContext, result)) return
+    const response = validateError(result.stdout, 'limit-129', 'ENUMERATION_LIMIT_EXCEEDED')
+    assert.equal(response.status, 'error')
+    assert.equal(response.complete, false)
+    assert.equal(Object.hasOwn(response, 'entries'), false)
+  } finally {
+    rmSync(fixtureParent, { recursive: true, force: true })
+  }
+})
+
+test('B1 bounded enumeration source seam rejects empty-success batches and excess calls', () => {
+  const source = readFileSync(join(repositoryRoot, 'prototype', 'windows-primitive-p0', 'src', 'p2_enumeration.cpp'), 'utf8')
+  assert.match(source, /enumerationCalls\s*>=\s*kP2MaximumEnumerationCallsPerCase/)
+  assert.match(source, /if \(batch\.empty\(\)\) \{[\s\S]*?ArtifactIncomplete/)
+})
+
+test('B1 fixed bootstrap source validates every ancestor with no-follow handles', () => {
+  const source = readFileSync(join(repositoryRoot, 'prototype', 'windows-primitive-p0', 'src', 'b1_main.cpp'), 'utf8')
+  assert.match(source, /ValidateFixedAncestorChain/)
+  assert.match(source, /FILE_FLAG_OPEN_REPARSE_POINT/)
+  assert.match(source, /QueryFileIdInfoTwice/)
+  assert.match(source, /bootstrapParent\.Close\(\)/)
+})

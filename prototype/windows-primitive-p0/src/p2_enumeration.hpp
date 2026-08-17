@@ -191,6 +191,31 @@ struct P2ParserTrace final {
   bool partialRecord = false;
 };
 
+struct B1EntryObservation final {
+  std::string component;
+  std::uint32_t candidateAttributes = 0;
+  std::uint32_t candidateReparseTag = 0;
+  std::array<std::uint8_t, 16> candidateFileId128{};
+  bool parentHandleValid = false;
+  bool reopenAttempted = false;
+  bool reopenSucceeded = false;
+  bool candidateMatchesHandle = false;
+  bool childClosed = false;
+  std::string reopenedObjectKind;
+  std::uint32_t reopenedAttributes = 0;
+  std::uint32_t reopenedReparseTag = 0;
+  FileIdentity reopenedIdentity{};
+  bool hasReopenedIdentity = false;
+  OperationError error{};
+};
+
+struct B1DirectoryObservation final {
+  bool success = false;
+  bool complete = false;
+  std::vector<B1EntryObservation> entries;
+  OperationError error{};
+};
+
 [[nodiscard]] bool IsValidP2Component(std::wstring_view component) noexcept;
 [[nodiscard]] bool ParseP2DirectoryBuffer(const std::vector<std::uint8_t>& buffer,
                                            std::vector<P2ParsedDirectoryEntry>& entries,
@@ -199,6 +224,8 @@ struct P2ParserTrace final {
                                            P2ParserTrace* trace = nullptr) noexcept;
 [[nodiscard]] P2DirectoryOpenResult OpenP2DirectoryRelative(const WinHandle& retainedRoot,
                                                               std::wstring_view component) noexcept;
+[[nodiscard]] B1DirectoryObservation ObserveP2DirectoryBounded(const WinHandle& retainedRoot,
+                                                                 std::uint64_t maximumEntries) noexcept;
 [[nodiscard]] P2RunObservation ObserveP2(const P2Manifest& manifest) noexcept;
 [[nodiscard]] int RunP2(int argc, wchar_t* const argv[]) noexcept;
 

@@ -383,6 +383,129 @@ P2DirectoryOpenResult OpenP2DirectoryRelative(const WinHandle& retainedRoot,
   return OpenP2Relative(retainedRoot, component, true, "INITIAL");
 }
 
+B1DirectoryObservation ObserveP2DirectoryBounded(const WinHandle& retainedRoot,
+                                                  const std::uint64_t maximumEntries) noexcept {
+  B1DirectoryObservation result;
+  if (!retainedRoot.valid() || maximumEntries == 0U || maximumEntries > kP2MaximumEntriesPerCase) {
+    result.error = MakeInputError(ErrorFamily::InputInvalid);
+    return result;
+  }
+  try {
+    std::uint64_t capacity = 4096U;
+    std::size_t growths = 0U;
+    std::size_t enumerationCalls = 0U;
+    std::vector<P2ParsedDirectoryEntry> parsedEntries;
+    for (;;) {
+      if (enumerationCalls >= kP2MaximumEnumerationCallsPerCase) {
+        result.error = MakeInputError(ErrorFamily::ObservationLimitExceeded);
+        return result;
+      }
+      ++enumerationCalls;
+      if (capacity > 1'048'576U) {
+        result.error = MakeInputError(ErrorFamily::ObservationLimitExceeded);
+        return result;
+      }
+      std::vector<std::uint8_t> buffer(static_cast<std::size_t>(capacity), 0U);
+      SetLastError(ERROR_SUCCESS);
+      const BOOL raw = GetFileInformationByHandleEx(
+          retainedRoot.get(), static_cast<FILE_INFO_BY_HANDLE_CLASS>(kFileIdExtdDirectoryInfo),
+          buffer.data(), static_cast<DWORD>(buffer.size()));
+      const DWORD rawError = raw ? ERROR_SUCCESS : GetLastError();
+      if (raw == FALSE && rawError == kErrorNoMoreFiles) {
+        result.entries.reserve(parsedEntries.size());
+        for (const P2ParsedDirectoryEntry& entry : parsedEntries) {
+          B1EntryObservation observed;
+          observed.component = ToUtf8(entry.component);
+          observed.candidateAttributes = entry.candidateAttributes;
+          observed.candidateReparseTag = entry.candidateReparseTag;
+          observed.candidateFileId128 = entry.candidateFileId128;
+          observed.parentHandleValid = retainedRoot.valid() && IsValidP2Component(entry.component);
+          observed.reopenAttempted = observed.parentHandleValid;
+          if (!observed.parentHandleValid) {
+            observed.error = MakeInputError(ErrorFamily::InputInvalid);
+            result.entries.push_back(std::move(observed));
+            result.error = observed.error;
+            return result;
+          }
+          P2DirectoryOpenResult reopened = OpenP2CandidateRelative(retainedRoot, entry.component);
+          observed.reopenedAttributes = reopened.tag.fileAttributes;
+          observed.reopenedReparseTag = reopened.tag.reparseTag;
+          observed.hasReopenedIdentity = reopened.identity.success;
+          observed.reopenedIdentity = reopened.identity.first;
+          if (reopened.tag.success) {
+            observed.reopenedObjectKind = IsDirectory(reopened.tag) ? "directory" : "file";
+          }
+          observed.reopenSucceeded = reopened.success;
+          observed.candidateMatchesHandle = reopened.success && reopened.identity.success &&
+              reopened.identity.identical && Id128Equal(entry.candidateFileId128, reopened.identity.first.fileId128) &&
+              IsOrdinary(reopened.tag);
+          observed.error = reopened.error;
+          if (reopened.handle.valid()) {
+            observed.childClosed = reopened.CloseHandle();
+          } else {
+            observed.childClosed = reopened.handle.close_result().succeeded;
+          }
+          if (!observed.reopenSucceeded || !observed.candidateMatchesHandle || !observed.childClosed) {
+            if (observed.childClosed) {
+              observed.error = MakeInputError(ErrorFamily::RootIdentityMismatch);
+            } else {
+              observed.error = MakeWin32Error(reopened.handle.close_result().rawWin32Error);
+              observed.error.family = ErrorFamily::HandleCloseFailed;
+            }
+            result.entries.push_back(std::move(observed));
+            result.error = result.entries.back().error;
+            return result;
+          }
+          result.entries.push_back(std::move(observed));
+        }
+        result.success = true;
+        result.complete = true;
+        result.error.supportState = SupportState::Supported;
+        result.error.family = ErrorFamily::HostStateUnknown;
+        return result;
+      }
+      if (raw == FALSE && IsShortage(rawError)) {
+        if (growths >= 8U || capacity >= 1'048'576U) {
+          result.error = MakeInputError(ErrorFamily::ObservationLimitExceeded);
+          return result;
+        }
+        ++growths;
+        capacity = std::min<std::uint64_t>(1'048'576U, capacity * 2U);
+        continue;
+      }
+      if (raw == FALSE) {
+        result.error = MakeWin32Error(rawError);
+        return result;
+      }
+      std::vector<P2ParsedDirectoryEntry> batch;
+      std::uint64_t consumed = 0U;
+      OperationError parseError;
+      if (!ParseP2DirectoryBuffer(buffer, batch, consumed, parseError)) {
+        result.error = parseError;
+        return result;
+      }
+      if (batch.empty()) {
+        result.error = MakeInputError(ErrorFamily::ArtifactIncomplete);
+        return result;
+      }
+      if (parsedEntries.size() > maximumEntries - std::min<std::uint64_t>(maximumEntries, batch.size())) {
+        result.error = MakeInputError(ErrorFamily::ObservationLimitExceeded);
+        return result;
+      }
+      parsedEntries.insert(parsedEntries.end(), batch.begin(), batch.end());
+      if (parsedEntries.size() > maximumEntries) {
+        result.error = MakeInputError(ErrorFamily::ObservationLimitExceeded);
+        return result;
+      }
+    }
+  } catch (...) {
+    result.entries.clear();
+    result.error = MakeInputError(ErrorFamily::ObservationLimitExceeded);
+    return result;
+  }
+}
+
+#ifndef PALGUARD_B1_HELPER
 P2RunObservation ObserveP2(const P2Manifest& manifest) noexcept {
   P2RunObservation observation;
   try {
@@ -845,5 +968,6 @@ int RunP2(const int argc, wchar_t* const argv[]) noexcept {
   if (!evidence.success || !observation.observationSucceeded || !observation.observerHandlesClosed) return 8;
   return 0;
 }
+#endif
 
 }  // namespace palguard::p0
