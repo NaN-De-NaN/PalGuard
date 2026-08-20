@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "PalGuard",
+  "project_id": "51026b90-3f69-4705-90da-78622a637dee"
+}
