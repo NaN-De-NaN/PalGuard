@@ -351,6 +351,19 @@ Host Runtime Gate
 → Luna / Multi-Agent Gate
 → Implementation
 
+## 14. Codex / Claude Code Shared-Agent Operation
+
+Codex and Claude Code are peer development agents for this repository. Neither is the permanent parent, primary, reviewer, or subordinate of the other.
+
+- The user may choose Codex only, Claude Code only, or both for any project, session, Stage, or task.
+- A single active agent may work without Agent Mail. Agent Mail is used when both agents are active and direct coordination materially helps.
+- On agent/session switch, refresh repository state from the current branch, relevant source-of-truth documents, and Beads (`bd prime`, then `bd ready` or the relevant issue).
+- When both agents are active, coordinate ownership before editing overlapping paths. Use file reservation only when concurrent overlapping edits create a real collision risk.
+- `Parent`, `leader`, `child`, and similar terms in Execution Topology describe roles inside the currently selected execution topology. They do not establish a permanent Codex↔Claude hierarchy.
+- The active owner or coordinating agent for the current task is responsible for integration and final review unless the task instruction explicitly assigns that responsibility elsewhere.
+- Repository documents remain the source of truth for durable product/design contracts; Beads tracks tasks, progress, dependencies, and persistent operational memory; Git tracks code/history; Agent Mail carries direct agent-to-agent communication.
+- Existing permissions remain unchanged. In particular, commit, push, PR, merge, release, or real Palworld environment writes still require the authorization defined in `## 11. Permissions and Git`.
+
 <!-- BEGIN BEADS INTEGRATION v:1 profile:minimal hash:970c3bf2 -->
 ## Beads Issue Tracker
 
