@@ -1,756 +1,803 @@
-# PalGuard Product Specification and MVP Roadmap
+# PalGuard OSS MVP Specification and Roadmap
 
 - Repository: `NaN-De-NaN/PalGuard`
-- Document role: Product target, MVP definition, architecture direction, and finite roadmap
-- Status: Draft for repository review
-- Prepared: 2026-08-02 (Asia/Tokyo)
-- Default containment: Static Containment / read-only
-- Proposed repository path: `docs/roadmap/PALGUARD_PRODUCT_SPEC_AND_MVP_ROADMAP.md`
+- Updated: 2026-08-25 (Asia/Tokyo)
+- Document role: Current product specification, MVP boundary, implementation roadmap, and post-MVP direction
+- Status: Current planning source of truth
+- Desktop shell: Tauri 2
+- Initial support target: maintainer's current Windows PC
+- Default containment: read-only / no real Palworld target mutation
 
-> This document defines the product destination and the path to the first usable release.
-> It does not authorize implementation, native execution, real-environment access, packaging,
-> signing, or mutation. Each implementation Stage still requires explicit authorization.
->
-> `PALGUARD_CURRENT_STATE.md` remains the dynamic source of truth for the active Stage and Gate.
-> Live repository code, tests, Git state, and the latest approved Stage documents override this
-> planning document when facts conflict.
+> This document defines what PalGuard is trying to become and the shortest safe path to the first useful MVP.
+> It is not an automatic authorization for real-environment mutation, Git commit/push, release, or future write features.
+> Live code, tests, Git state, `PALGUARD_CURRENT_STATE.md`, and an explicitly approved current Stage override stale planning text when facts conflict.
 
 ---
 
 ## 1. Executive Decision
 
-PalGuard will be developed in two clearly separated product horizons.
+PalGuard is an OSS tool, not a commercial product gate exercise.
 
-1. **MVP: PalGuard Read-only Diagnostic**
-   - Safely observe a user-approved Palworld environment.
-   - Detect, classify, and diagnose MOD-related packages and artifacts.
-   - Show evidence, uncertainty, unsupported states, and conflict candidates.
-   - Never modify the Palworld environment.
+Development now optimizes for a useful read-only MVP on the maintainer's current PC while preserving only the safety work needed to prevent destructive behavior.
 
-2. **Long-term product: PalGuard Safe MOD Manager**
-   - Add installation, deployment, enable/disable, configuration, profiles,
-     backups, rollback, recovery, and supported lifecycle management.
-   - All mutation must use a separately authorized transactional system.
-
-The MVP is complete when a normal user can launch the Windows application,
-select an explicitly supported Palworld Steam-client root, run a bounded read-only
-scan, understand the observed MOD state, and export a diagnostic report without
-PalGuard writing to the target environment.
-
-The current Stage 2-CNE work is not the MVP itself. It is evidence work required
-to establish a trustworthy Windows observation boundary before a real scanner is
-allowed to exist.
-
----
-
-## 2. Source and Freshness Boundary
-
-### 2.1 Source priority
-
-Use the following order when facts conflict:
-
-1. Live repository code, tests, Git state, and execution evidence
-2. Repository-maintained `PALGUARD_CURRENT_STATE.md`
-3. Latest approved Stage, audit, review, or contract document
-4. Root `AGENTS.md`
-5. Stable project knowledge documents
-6. This roadmap
-7. Conversation history and inference
-
-### 2.2 Current-state freshness note
-
-The repository-maintained current state could not be read live while preparing
-this draft. The current-progress section therefore combines:
-
-- confirmed repository snapshots through Stage 2-CNE planning and contract work;
-- subsequent user-provided Stage completion reports and handoff results through
-  2026-08-02.
-
-Before this document is committed, the live branch, `HEAD`, working tree,
-`PALGUARD_CURRENT_STATE.md`, latest audit documents, and tests must be checked.
-Any mismatch must be corrected in favor of the live repository.
-
----
-
-## 3. Product Mission
-
-PalGuard is a Windows-first, safety-first MOD management application for
-Palworld.
-
-It is evolving from a legacy PAK filename-switching utility into an application
-that can safely:
-
-1. observe the real environment;
-2. classify and diagnose what exists;
-3. explain evidence and uncertainty;
-4. preview safe actions;
-5. eventually manage supported MOD lifecycles through backup, verification,
-   and rollback.
-
-Long-term usefulness never overrides the active containment boundary or the
-explicitly approved Stage.
-
----
-
-## 4. Confirmed Progress to Date
-
-### 4.1 Foundation completed or established
-
-| Area | Result |
-| --- | --- |
-| Legacy safety audit | Unsafe mutation, IPC, raw-path, ownership, parser, and rollback gaps were identified. |
-| Emergency containment | Dangerous legacy behavior was replaced by a static read-only containment screen and regression boundary. |
-| Official specification review | Palworld 1.0 MOD-related official claims were reviewed; unresolved claims remain explicit unknowns. |
-| Read-only domain architecture | Target, provenance, technology, identity, evidence, ownership, authority, support, validation, availability, lifecycle, race state, and diagnostics were separated. |
-| Shared contracts | Pure Electron-independent read-only contracts, validators, mappings, diagnostics, and synthetic tests were implemented. |
-| Electron boundary | Main, Preload, Renderer, Shared Contract, Domain/Application, and Worker responsibilities were defined. |
-| Windows path-safety decision | Node-only validation was judged insufficient for the required Windows filesystem safety boundary. |
-| Native evidence program | A bounded evidence-closure plan and synthetic Windows filesystem laboratory program were created. |
-
-### 4.2 Native synthetic evidence progress
-
-Subsequent Stage 2-CNE work has materially advanced the Windows observation
-prototype and laboratory evidence. Reported progress includes:
-
-- trusted-root and local-volume handling work;
-- reparse-point and volume classification work;
-- handle-bound child enumeration and reopen validation;
-- parent/child handle lifetime ordering correction;
-- successful `184 / 184` child reopen observation in the retained run;
-- observer completion with exit code `0` in the successful enumeration run;
-- versioned evidence schemas and controller-side evidence validation;
-- fixed execution/evidence roots, one-shot authorization concepts, sentinels,
-  cleanup, leftover detection, and retained-run finalization controls;
-- no Palworld environment access and no user-data mutation during the synthetic
-  laboratory work.
-
-These results are important infrastructure evidence, but they do not yet form a
-product scanner or authorize a native route for production use.
-
-### 4.3 Latest known active blocker
-
-The latest user-provided handoff identifies:
+Priority:
 
 ```text
-Stage: Stage 2-CNE-U — ROUTE B ARCHITECTURE DECISION
-Status: CLOSED_WITH_DEFER
-Native route: ROUTE_B_SEPARATE_PROCESS_READ_ONLY_NATIVE_HELPER
-Probe consumed: NO
-Sentinel created: NO
-Result written: NO
-Evidence modified: NO
-Runtime/source/test changes: NO
+Prevent destructive behavior
+-> make one useful end-to-end read-only path work
+-> scan the maintainer's real Palworld environment
+-> show useful MOD inventory and diagnostics
+-> use it in practice
+-> fix ordinary bugs iteratively
+-> broaden compatibility after MVP
 ```
 
-The reported pre-execution blockers were:
+The project must not return to a verification-first loop where audits, compatibility proofs, or support matrices become the product.
 
-- the fixed authorization root was missing;
-- the fixed result root was missing;
-- the production entry still behaved as the earlier Stage P path and returned
-  authorization failure;
-- the one-shot probe remained unconsumed.
+### 1.1 What remains strict
 
-Therefore the project remains safely stopped before production execution. Stage-T
-is formally deferred and its unused authorization is retired by architecture
-decision; the next implementation work is separately scoped as the Route B
-helper contract and offline prototype.
+Before MVP use, PalGuard must prevent:
 
-Subsequent to this handoff, Stage 2-NR-B1 (read-only native helper contract and
-offline prototype) completed with result `PASS`. It implements and validates,
-offline only, a separate-process read-only native helper for the Route B
-design: a fixed-fixture synthetic bootstrap, fail-closed reparse handling,
-handle-bound parent-relative child reopen, and a strict versioned
-request/response contract. No Palworld, Steam, or `C:\PalGuard-Lab` path was
-accessed, and no Electron/Preload/Renderer integration occurred. Production
-helper location, integrity, launch/root authority, packaging, signing, and
-Electron Main integration remain unverified and unauthorized; a separately
-approved Route B production-boundary/integration authority Stage is required
-before any production use.
+- writes to Palworld save/user data;
+- unintended target writes;
+- unintended delete/move/rename;
+- following hostile or ambiguous filesystem indirections when authority depends on identity;
+- treating unknown files as PalGuard-owned;
+- silent repair of unsupported or inconsistent state;
+- exposing target mutation capability through the desktop UI.
 
-### 4.4 What is not complete
+### 1.2 What does not block MVP
 
-The following product capabilities remain unimplemented or unauthorized:
+The following are ordinary bugs or later compatibility work unless they create destructive behavior on the current supported PC:
 
-- real Palworld filesystem scanner;
-- Steam library or installation discovery;
-- real `Info.json`, Workshop, PAK, IoStore, UE4SS, Lua, LogicMods, or PalSchema
-  adapters;
-- Main-to-Preload-to-Renderer read-only IPC surface;
-- product scan UI and diagnostic report UI;
-- real-environment read-only validation;
-- supported production native route and support matrix;
-- packaged and signed production observation runtime;
-- installation, deployment, enable/disable, configuration, load-order,
-  profile, backup, rollback, recovery, or uninstall behavior.
+- a detector misses a MOD;
+- a parser does not understand a format;
+- the UI is incomplete or visually rough;
+- the app fails on another user's PC;
+- an unsupported Windows/filesystem combination is rejected;
+- a nonessential diagnostic is inaccurate or absent;
+- broad packaging/signing/update polish is missing.
 
 ---
 
-## 5. Final Product Specification
+## 2. Product Mission and Long-term Destination
 
-### 5.1 Product destination
+PalGuard is a Windows-first, local-first Palworld MOD diagnostic and, later, safe MOD-management tool.
 
-The final PalGuard product is a Japanese-first, English-capable Windows desktop
-application that safely observes and manages supported Palworld MOD environments
-for:
+The long-term tool should help a user understand and eventually manage:
 
-- Palworld Steam clients;
-- Windows dedicated servers;
-- official Workshop packages;
-- supported manual MOD formats;
-- supported external-loader formats and prerequisites.
+- Palworld Steam-client MOD environments;
+- Windows dedicated-server MOD environments;
+- official Workshop content;
+- supported manual PAK/LogicMods content;
+- supported UE4SS/Lua/native-loader content;
+- prerequisites such as PalSchema where relevant;
+- malformed, duplicate, residual, conflicting, ambiguous, unsupported, or outdated states.
 
-### 5.2 Long-term functional capabilities
+The long-term project may later add:
 
-#### Environment and target management
+- install/deploy;
+- enable/disable;
+- supported configuration changes;
+- profiles;
+- backup and rollback;
+- supported uninstall and cleanup;
+- recovery after interrupted operations.
 
-- Keep Steam-client and Windows dedicated-server targets separate.
-- Support multiple explicitly registered environments.
-- Show target health, process state, game version, supported tuple, and last scan.
-- Never infer a target from an arbitrary path alone.
+Those capabilities are explicitly **post-MVP** and do not justify delaying the read-only MVP.
 
-#### MOD inventory and diagnosis
+Permanent invariant:
 
-- Detect supported Workshop, manual PAK, UE4SS, Lua, LogicMods, PalSchema, and
-  related package/artifact structures.
-- Observe `Info.json`, `PackageName`, `InstallRule`, dependencies, manifests,
-  and configuration only within their verified scope.
-- Diagnose malformed, unsupported, outdated, residual, ambiguous,
-  contradictory, missing-prerequisite, unstable, and target-mismatched states.
-- Present asset, destination, and load-order conflict candidates without
-  claiming an unverified winner.
+> PalGuard never modifies Palworld save data.
 
-#### Safe lifecycle management
+---
 
-- Install or deploy supported packages.
-- Enable or disable supported packages.
-- Update supported configurations, including only those fields and files with
-  an approved contract.
-- Uninstall only PalGuard-managed or explicitly authorized content.
-- Treat disable, uninstall, residual cleanup, and external-manager ownership as
-  separate operations.
+## 3. Source and Freshness Priority
 
-#### Profiles, backup, and recovery
+When sources conflict, use this order:
 
-- Create target-specific MOD profiles.
-- Preview profile differences before activation.
-- Create verified backups before every mutation.
-- Maintain operation journals and last-known-good state.
-- Verify the resulting state or perform rollback.
-- Recover from interruption, crash, partial failure, or stale state.
+1. live repository code, tests, Git state, and execution evidence;
+2. `PALGUARD_CURRENT_STATE.md`;
+3. current explicitly approved Stage/Acceptance;
+4. `PALGUARD_SAFETY_CONSTRAINTS.md`;
+5. `docs/architecture/PALGUARD_TAURI_MVP_ARCHITECTURE.md`;
+6. this specification/roadmap;
+7. `PALGUARD_PROJECT_OVERVIEW.md` and `PALGUARD_REPOSITORY_GUIDE.md`;
+8. historical Stage/audit documents;
+9. conversation history or inference.
 
-### 5.3 Long-term write transaction contract
+Historical B3/B4/B5/native-evidence audits remain evidence of completed work. They do not automatically define the next product Stage.
 
-Every future write operation must follow:
+---
+
+## 4. Confirmed Foundation Before the MVP Track
+
+The project already has useful safety and architecture assets. They are infrastructure to reuse, not reasons to continue native-evidence work indefinitely.
+
+Confirmed foundation includes:
+
+- Static Containment replacing unsafe legacy mutation paths;
+- read-only domain/diagnostic contracts;
+- separation of evidence from ownership/authority;
+- Windows native no-follow/root identity primitives;
+- Route B bounded native-helper work;
+- B4 synthetic Main-owned root authority prototype;
+- B5A trusted native Windows host tuple source;
+- B5 read-only Windows synthetic root observation primitive;
+- B5 FIX1 preserving explicit native failure classification through the Main-side boundary;
+- strict rejection of destructive rights in the read-only native path;
+- explicit UNKNOWN/UNSUPPORTED/MALFORMED-style states rather than silent success.
+
+### 4.1 Current pivot
+
+B5 is the stop point for native-foundation work by default.
+
+New native/audit work must prove that it directly blocks the current MVP vertical slice or prevents destructive behavior. Otherwise it is deferred.
+
+---
+
+## 5. MVP Definition
+
+The first PalGuard MVP is **PalGuard Read-only Diagnostic for the maintainer's current PC**.
+
+MVP is complete when the maintainer can routinely do all of the following:
+
+1. launch the Tauri desktop app;
+2. explicitly select the Palworld Steam-client root;
+3. have the backend validate the selected root read-only;
+4. run a bounded scan of approved MOD-related locations;
+5. see a useful MOD-related inventory;
+6. see useful diagnostics for obvious missing, malformed, duplicate, unsupported, or ambiguous states;
+7. understand scan failures instead of receiving an empty false-success result;
+8. rescan without restarting the whole development environment;
+9. confirm PalGuard did not write/delete/move/rename target files;
+10. keep Palworld save/user data untouched.
+
+### 5.1 MVP user questions
+
+The MVP should answer, within the currently implemented detection depth:
+
+- What MOD-related content did PalGuard observe?
+- Where was it observed relative to the approved root?
+- What technology does the evidence suggest?
+- Is the observation recognized, malformed, unsupported, ambiguous, or unknown?
+- Are obvious prerequisites missing?
+- Are obvious duplicate loader/package candidates present?
+- Did the scan complete, partially fail, or reject the environment?
+
+It does **not** need to answer every possible semantic compatibility question before it is useful.
+
+### 5.2 Report export
+
+A report export is useful but is not allowed to hold the first usable UI hostage.
+
+If scan + inventory + diagnostics work reliably on the current PC, the MVP may close with report export as the immediate first post-MVP enhancement.
+
+---
+
+## 6. Initial Supported Environment
+
+The initial support target is intentionally narrow: the maintainer's current development environment.
+
+Current native evidence baseline:
 
 ```text
-Scan
-  -> Validate
-  -> Plan
-  -> Preview
-  -> User Approval
-  -> Backup
-  -> Apply
-  -> Verify
-  -> Commit or Rollback
+Windows version family: 10.0 / build 26200
+Product type: workstation
+Native architecture: amd64
+Volume policy: local fixed NTFS
+Target: Palworld Steam client
 ```
 
-No operation may skip approval, backup, verification, or rollback because the
-read-only result appears obvious.
+This is not a promise of compatibility with all Windows 11 systems.
+
+### 6.1 MVP support policy
+
+For MVP:
+
+- current maintainer PC: supported target;
+- current Palworld Steam-client installation: primary real target;
+- current local fixed NTFS layout: supported target;
+- other machines/configurations: unverified unless later tested.
+
+Unsupported/unverified environments may fail clearly. They do not require compatibility work before MVP completion.
+
+### 6.2 Explicitly deferred environments
+
+Unless required by the maintainer's current environment, defer:
+
+- ARM64;
+- Windows Server;
+- older Windows builds;
+- other Windows 11 build families;
+- network shares;
+- mapped drives;
+- removable drives;
+- ReFS/FAT/exFAT;
+- SUBST/DOS-device aliases;
+- VHD/VHDX and unusual volume mounts;
+- third-party reparse layouts not encountered on the supported target.
 
 ---
 
-## 6. MVP Specification — PalGuard Read-only Diagnostic
+## 7. MVP Functional Requirements
 
-### 6.1 MVP objective
+### FR-1 — Tauri desktop startup
 
-Deliver the first genuinely useful and safe product release without introducing
-mutation authority.
+- Tauri 2 is the canonical desktop shell.
+- The WebView/frontend must not receive raw filesystem mutation authority.
+- The frontend may request bounded operations and display results.
+- A startup failure is an ordinary bug unless it compromises data safety.
 
-A user must be able to answer:
+### FR-2 — Explicit Steam-client root selection
 
-- What MOD-related content was observed?
-- Which target and source does the evidence support?
-- Which formats are supported, unsupported, malformed, or unknown?
-- Which prerequisites or dependencies appear missing?
-- Which files or packages are residual or ambiguous candidates?
-- Which potential conflicts require human attention?
-- Why did PalGuard reach each conclusion?
+- The user explicitly selects the Palworld Steam-client root.
+- The backend decides whether the root is acceptable for the current-PC MVP.
+- Raw path strings are input, not ownership or mutation authority.
+- The validated root/capability must not be exported as a reusable arbitrary filesystem token to the WebView.
 
-### 6.2 Initial supported scope
+### FR-3 — Read-only root validation
 
-The MVP should deliberately begin with a narrow support matrix:
+Reuse B3/B4/B5 concepts where they materially protect the real target:
 
-- OS: explicitly approved Windows 11 x64 tuple;
-- filesystem: fixed local NTFS volume only;
-- application: packaged PalGuard desktop application;
-- target: Palworld Steam client first;
-- root: explicit user-selected and Main-validated Palworld root;
-- mode: read-only observation and report export;
-- unsupported environments: fail closed and display `UNVERIFIED` or
-  `UNSUPPORTED`.
+- root identity/containment;
+- no-follow/reparse rejection where required;
+- expected Palworld structure;
+- current supported host/filesystem tuple;
+- explicit failure if authority cannot be established safely.
 
-Network drives, removable drives, ReFS, FAT/exFAT, unknown reparse tags,
-unsupported Windows versions, and unapproved target layouts do not need to be
-supported by the first MVP. They must be rejected or reported, not guessed.
+Do not mechanically reproduce historical Stage machinery that adds no destructive-safety value to the Tauri command path.
 
-### 6.3 MVP functional requirements
+### FR-4 — Bounded scan
 
-#### FR-1 Application startup
+The backend scans only approved relative locations needed for the current MVP.
 
-- Launch as a hardened Electron application.
-- Preserve `contextIsolation`, sandboxing, disabled Node integration, denied
-  navigation, denied new windows, and denied permissions by default.
-- Display application version and supported environment tuple.
+The scan must be:
 
-#### FR-2 Explicit target registration
+- read-only;
+- bounded enough not to freeze the app indefinitely;
+- cancellable if the implementation naturally supports it;
+- explicit about incomplete/failure results;
+- free of cleanup operations against the real Palworld target.
 
-- Require the user to select `steam-client` explicitly.
-- Require explicit root selection through a bounded Main-owned operation.
-- Validate root type, normalized containment, filesystem, volume, reparse
-  state, and expected target markers.
-- Do not persist an arbitrary path as authority.
+### FR-5 — Useful inventory
 
-#### FR-3 Read-only scan
-
-- Create a bounded, cancellable scan request.
-- Observe only approved roots and approved relative locations.
-- Apply file-count, size, depth, duration, parser, and diagnostic limits.
-- Perform large scans, hashing, or package parsing outside the Renderer and
-  outside oversized IPC handlers.
-
-#### FR-4 Inventory
-
-For every observed package or artifact, expose bounded information including:
+For each useful observed artifact/package, expose a bounded DTO containing only information currently needed by the UI, such as:
 
 - observation ID;
-- target;
-- provenance candidates;
-- MOD technology candidates;
-- composite identity components;
-- declared names and IDs where observed;
-- support state;
-- validation state;
-- availability/lifecycle/race state where available;
-- ownership and management-authority evidence;
-- evidence references;
+- relative location or redacted display location;
+- technology candidate;
+- declared name/ID where safely parsed;
+- support/validation state;
+- relevant evidence summary;
 - diagnostics.
 
-#### FR-5 Diagnostics
+Do not turn filename/path/metadata into ownership authority.
 
-The MVP must preserve and display:
+### FR-6 — Minimum diagnostics
+
+The MVP should preserve useful distinctions such as:
 
 - `UNKNOWN`;
 - `UNSUPPORTED`;
 - `MALFORMED`;
 - `AMBIGUOUS`;
-- `CONTRADICTORY_EVIDENCE`;
-- `NOT_OBSERVED`;
-- `NOT_APPLICABLE`;
-- process/update instability;
-- target mismatch;
-- path or filesystem rejection;
-- bounded parser or observation failure.
+- missing prerequisite candidate;
+- duplicate-loader/package candidate;
+- target/root rejection;
+- observation failure;
+- incomplete scan.
 
-Unsupported or failed observations must never become an empty successful scan.
+Exact enum names may follow the existing domain vocabulary. The requirement is semantic separation, not a new schema for its own sake.
 
-#### FR-6 Conflict candidates
+### FR-7 — Rescan and UI state
 
-- Show evidence-backed candidate collisions or overlapping destinations/assets.
-- Never present an automatic winner or definitive conflict-free result unless a
-  future reviewed semantic contract proves it.
+The UI should support at minimum:
 
-#### FR-7 Report export
+- choose/select root;
+- scan;
+- rescan;
+- loading state;
+- empty state;
+- failure state;
+- inventory list;
+- diagnostic/status details.
 
-- Export a bounded diagnostic report containing DTO-safe observations,
-  diagnostics, evidence references, application version, support tuple, scan
-  timestamp, and redacted root identity.
-- Do not export raw file contents, secrets, unrestricted absolute paths, or
-  mutation tokens.
+### FR-8 — No-write guarantee
 
-#### FR-8 No-write guarantee
+During MVP real-target scanning, PalGuard must not:
 
-- The scanner, UI, report export, and native observation layer must not write to
-  the selected Palworld target.
-- Any application-local cache or report output must use a separate approved
-  PalGuard-owned location and must never be mistaken for target ownership.
+- write target files;
+- delete target files;
+- move/rename target files;
+- change MOD enable/disable state;
+- change load order;
+- change configuration;
+- touch Palworld save/user data.
 
-### 6.4 MVP non-functional requirements
+Application-local files/logs/cache may be written only to PalGuard-owned/user-selected locations and must not be confused with target ownership.
 
-| Requirement | MVP rule |
+---
+
+## 8. MVP Detection Scope
+
+Detection should be evidence-based but shallow enough to ship.
+
+### 8.1 Required for MVP where present on the maintainer's installation
+
+- Steam-client root structural validation;
+- Workshop layout/content candidates supported by existing official/detection knowledge;
+- manual PAK candidates;
+- LogicMods candidates;
+- UE4SS loader/package presence candidates;
+- Lua/native-loader layout candidates where cheaply observable;
+- PalSchema prerequisite/layout candidates;
+- obvious duplicate-loader candidate;
+- obvious malformed/unsupported/unknown states.
+
+### 8.2 Detection rule
+
+Use this progression:
+
+```text
+Observed artifact
+-> bounded evidence
+-> technology candidate
+-> support/validation state
+-> diagnostic
+```
+
+Do not require deep parser proof when shallow evidence is already enough for the current user-visible diagnostic.
+
+### 8.3 Explicitly not required for MVP
+
+- repak deep PAK inspection;
+- retoc deep IoStore inspection;
+- exact UE4SS fork/build identification;
+- exhaustive package dependency solving;
+- automatic conflict winner;
+- definitive "no conflict" claim;
+- ownership proof from filenames/metadata;
+- complete residual-cleanup classification;
+- install-rule execution.
+
+---
+
+## 9. MVP Non-functional Requirements
+
+These are intentionally narrower than commercial release requirements.
+
+| Area | MVP rule |
 | --- | --- |
-| Safety | No save-data access or target mutation. Unknowns fail closed. |
-| Performance | Scans are cancellable and bounded; Renderer remains responsive. |
-| Reliability | Partial scans are explicitly marked incomplete; no silent fallback. |
-| Security | Every IPC request and native result is runtime-validated. |
-| Privacy | Reports redact or pseudonymize user-specific absolute paths by default. |
-| Accessibility | Core results are understandable without reading raw logs. |
-| Language | Japanese first; English-capable message keys and UI structure. |
-| Reproducibility | Same stable fixture and tuple produce equivalent classified output. |
-| Supportability | Version, tuple, evidence, and diagnostics are exportable for support. |
-
-### 6.5 MVP explicit non-scope
-
-The MVP does not include:
-
-- installation or deployment;
-- enable or disable;
-- rename, move, delete, quarantine, or residual cleanup;
-- configuration or load-order changes;
-- `InstallRule` execution;
-- `PalModSettings.ini` or `ActiveModList` updates;
-- profiles or profile activation;
-- backups or rollback of the target environment;
-- automatic dependency installation;
-- automatic conflict winners;
-- Windows dedicated-server management;
-- unsupported filesystem or Windows tuple support.
-
-### 6.6 MVP acceptance criteria
-
-The MVP is complete only when all of the following are true:
-
-1. A supported packaged Windows build launches with the hardened Electron
-   boundary intact.
-2. A supported Steam-client root can be explicitly selected and validated.
-3. A real approved environment can be scanned read-only without modifying it.
-4. Supported fixtures and approved real observations produce bounded inventory,
-   evidence, and diagnostics.
-5. Unsupported, malformed, ambiguous, contradictory, and unknown inputs remain
-   visibly distinct.
-6. Renderer receives only versioned, serializable, bounded DTOs.
-7. Cancellation, timeout, process/update instability, and partial failure are
-   handled without false success.
-8. A diagnostic report can be exported to a PalGuard-owned location.
-9. Pre/post target snapshots confirm no target writes.
-10. All targeted contract, containment, IPC, native-boundary, integration,
-    typecheck, and packaging tests pass for the supported tuple.
-11. The support matrix clearly lists supported, unsupported, and unverified
-    environments.
-12. No MVP claim depends on future write capability.
+| Destructive safety | No target mutation or save/user-data access. |
+| Failures | No false successful empty scan when observation actually failed. |
+| Performance | Usable on the maintainer's current PC; pathological general-case optimization is deferred. |
+| Modularity | Detectors and backend operations should be replaceable independently. |
+| Security boundary | WebView does not decide filesystem authority or receive arbitrary filesystem power. |
+| Privacy | Avoid unnecessary exposure of absolute user paths in DTO/UI/report. |
+| Reliability | Ordinary crashes/bugs may be fixed iteratively; destructive partial state is unacceptable. |
+| Compatibility | Current PC first; broad Windows compatibility deferred. |
+| Packaging | Development/runnable Tauri app is sufficient for MVP; installer/signing may follow. |
 
 ---
 
-## 7. Architecture to the MVP
+## 10. Architecture to the MVP
 
-### 7.1 Layer responsibilities
+Canonical architecture is defined in:
 
-| Layer | Responsibilities | Prohibited responsibilities |
-| --- | --- | --- |
-| Renderer | UI, user input, localization, grouping, filtering, presentation | Filesystem access, reclassification, ownership or safety decisions |
-| Preload | Small typed operation-specific bridge | Full `ipcRenderer`, arbitrary channels, raw Electron API, arbitrary paths |
-| Main Process | IPC sender validation, request validation, root approval, filesystem/process boundary, orchestration, final security decisions | Large parser logic or unbounded synchronous scan work inside handlers |
-| Application | Use cases, scan orchestration, cancellation, limits, report creation | Electron/React UI details, direct mutation |
-| Domain | Identity, evidence, state axes, classification, diagnostics | Electron, React, filesystem, network, raw bytes |
-| Shared Contract | Versioned requests, responses, DTOs, diagnostics, error codes | `Buffer`, functions, class instances, arbitrary capability tokens |
-| Worker / Utility Process | Large scans, hashing, PAK/IoStore parsing, bounded CPU/I/O work | Final authority decisions or direct Renderer trust |
-| Native observation boundary | Handle-bound Windows observation and identity evidence | Mutation, target management, silent fallback to weaker path checks |
+`docs/architecture/PALGUARD_TAURI_MVP_ARCHITECTURE.md`
 
-### 7.2 Read-only data flow
+High-level flow:
 
 ```text
-User chooses explicit target and root
-  -> Renderer sends bounded selection request
-  -> Preload exposes operation-specific API
-  -> Main validates sender and request
-  -> Main establishes approved observation context
-  -> Native/Node observation adapters collect bounded evidence
-  -> Application maps observations into Domain classification
-  -> Domain emits diagnostics and immutable snapshots
-  -> Shared mapper creates versioned bounded DTO
-  -> Renderer displays results
-  -> Optional report is written only to a PalGuard-owned location
+Tauri WebView / React + TypeScript
+        |
+        | bounded command request
+        v
+Tauri Rust backend safety boundary
+        |
+        +-> root validation / observation
+        +-> existing native helper or Windows primitive when needed
+        +-> detector modules
+        +-> domain/diagnostic mapping
+        |
+        v
+versioned bounded DTO
+        |
+        v
+WebView presentation
 ```
 
-### 7.3 Trust rules
+### 10.1 Modularity rule
 
-- Paths are untrusted input, not authority.
-- Directory enumeration names are candidates, not authority.
-- Children are reopened relative to an approved parent handle where required.
-- File identity, volume, reparse state, filesystem, and target context remain
-  explicit evidence.
-- `Info.json`, manifests, package names, Workshop IDs, and path location are
-  observations, not ownership or deletion authority.
-- Native helper/addon output enters as `unknown` and is schema-validated.
-- No weaker Node-only fallback may silently replace a required native proof.
+Prefer small modules by responsibility:
 
-### 7.4 MVP adapter strategy
+- root selection/validation;
+- native observation bridge;
+- scanner orchestration;
+- Workshop detector;
+- PAK/LogicMods detector;
+- UE4SS detector;
+- PalSchema detector;
+- diagnostic mapping;
+- frontend presentation.
 
-Do not create a generic all-purpose scanner framework first. Add adapters only
-when required by the current phase.
+A module should be replaceable without rewriting the entire scan pipeline.
 
-Proposed minimum sequence:
+Do not add a generic Manager/Registry/Framework/Plugin system before a concrete MVP need exists.
 
-1. approved-root observation adapter;
-2. bounded directory/artifact inventory adapter;
-3. `Info.json` bounded parser;
-4. Workshop package-layout observer for the approved Steam-client tuple;
-5. manual PAK / supported external-loader observation adapters;
-6. conflict-candidate and dependency-diagnostic mappers;
-7. report exporter.
+### 10.2 Tauri authority rule
 
-Each adapter must preserve unsupported and unknown states rather than returning
-empty success.
+For the fastest safe MVP, prefer a bounded operation such as:
+
+```text
+scan_steam_client(selected_path)
+```
+
+where the Rust backend performs:
+
+```text
+validate input
+-> establish backend-only observation authority
+-> scan approved relative locations
+-> map bounded result
+-> return DTO
+```
+
+Do not export a long-lived arbitrary filesystem authority token to the WebView merely to preserve old Electron lifecycle shapes.
 
 ---
 
-## 8. Finite Roadmap
+## 11. Finite MVP Roadmap
 
-The following phases are planning groups, not automatic implementation
-authorization. Each approved Stage should still solve one problem and stop at
-its stated exit criteria.
+These are implementation chunks, not automatic reasons to create separate audit/review/fix Stages.
 
-### Phase 0 — Close or defer the current native evidence Gate
+A separate audit/FIX Stage is justified only when it isolates a real destructive-safety boundary or a blocker that cannot be fixed safely inside the current implementation chunk.
 
-**Current position:** Stage 2-CNE-U, closed with defer; Route B selected.
+### MVP-0 — Documentation and Direction Sync
 
-**Objective:** Reach a reviewed decision about the bounded Windows observation
-primitive without consuming authorization through accidental or unrelated work.
+**Status:** current roadmap/architecture refresh.
 
-**Required outcomes:**
+Outcome:
 
-- verify live branch, `HEAD`, working tree, Stage authorization, and latest
-  audit documents;
-- resolve why fixed authorization/result roots are missing;
-- resolve production-entry mismatch with the expected Stage T contract;
-- preserve the unconsumed probe until the exact authorized execution Gate;
-- either produce the required retained evidence or formally record a no-go /
-  defer decision;
-- update `PALGUARD_CURRENT_STATE.md`.
+- Tauri is canonical desktop target;
+- current-PC-first support is canonical;
+- OSS MVP speed policy is canonical;
+- destructive safety remains strict;
+- B5 native evidence work stops being the default next activity.
 
-**Exit Gate:**
+Exit:
 
 ```text
-GO_NATIVE_ROUTE_DECISION
-or
-DEFER_NATIVE_WITH_EXPLICIT_MVP_IMPACT
-or
-NO_GO_NATIVE_ROUTE_UNSAFE
+MVP_DIRECTION_SYNCED
 ```
 
-### Phase 1 — Native route and support-matrix decision
+### MVP-1 — Tauri Read-only Vertical Slice
 
-**Objective:** Select or reject a production observation route for a narrow
-supported tuple.
+**Goal:** prove the whole desktop path with minimal data.
 
-**Deliverables:**
+Deliver:
 
-- Route A / Route B / defer decision;
-- approved Windows, Electron, architecture, ABI, filesystem, and package tuple;
-- crash and isolation decision;
-- package loading/launch boundary;
-- artifact identity and integrity policy;
-- supported / unsupported / unverified matrix;
-- exact constraints for the real read-only scanner.
+- Tauri 2 app shell;
+- React/TypeScript frontend reuse where practical;
+- one bounded Rust scan command;
+- strict request validation;
+- backend-only filesystem authority;
+- invocation of existing native helper/primitives only where needed;
+- synthetic/repository-local Palworld-like root scan;
+- one bounded inventory result rendered in the UI.
 
-**Exit Gate:** approved bounded route or explicit architecture replanning.
+Acceptance:
 
-### Phase 2 — Read-only scanner core
+- app launches on current PC;
+- command round-trip works;
+- root validation/scanner code is not implemented in the WebView;
+- failure is visible rather than false success;
+- no real Palworld target mutation capability is introduced.
 
-**Objective:** Implement the smallest Electron-independent scan use case.
+Non-scope:
 
-**Deliverables:**
+- broad migration cleanup;
+- production installer;
+- signing;
+- other-PC compatibility;
+- deep MOD parsing;
+- write features.
 
-- `DetectionRequest` and scan application port implementation;
-- cancellation and resource limits;
-- approved-root observation context;
-- bounded inventory observations;
-- Domain classification and diagnostic mapping;
-- synthetic fixtures and contract tests;
-- no IPC or product UI yet unless strictly needed for the Stage.
+Exit:
 
-**Exit Gate:** deterministic fixture-based read-only scan results with no
-filesystem mutation capability.
+```text
+TAURI_VERTICAL_SLICE_WORKS_ON_CURRENT_PC
+```
 
-### Phase 3 — Steam-client observation adapters
+### MVP-2 — Real Palworld Read-only Scan
 
-**Objective:** Support the minimum package/artifact formats required for the MVP.
+**Goal:** scan one explicitly authorized real Palworld Steam-client root on the maintainer's PC.
 
-**Deliverables:**
+Deliver:
 
-- approved Steam-client root validation;
-- Workshop package-layout observation for the approved tuple;
-- bounded `Info.json` parsing;
-- initial manual PAK and supported loader observation;
-- package/artifact correlation without ownership inference;
-- dependency, residual, unsupported, and conflict-candidate diagnostics.
+- explicit root selection;
+- current-PC root validation;
+- bounded scan of approved relative locations;
+- sufficient pre/post evidence to confirm no target mutation by PalGuard;
+- explicit error on unsupported/unsafe state;
+- no automatic repair or cleanup.
 
-**Exit Gate:** supported synthetic environment produces complete bounded
-inventory and explicit diagnostics.
+Acceptance:
 
-### Phase 4 — Bounded Electron integration and UI
+- one real root scan completes or fails explicitly;
+- no target file write/delete/move/rename is observed;
+- save/user-data remains untouched;
+- scanner returns real observed inventory data rather than fixture-only data.
 
-**Objective:** Expose the read-only scanner to the user without weakening the
-Electron boundary.
+Exit:
 
-**Deliverables:**
+```text
+REAL_READ_ONLY_SCAN_WORKS
+```
 
-- versioned IPC schemas;
-- sender validation and operation-specific Main handlers;
-- minimal Preload API;
-- scan start, progress, cancellation, and result DTOs;
-- Japanese-first target selection, scan, inventory, diagnostic, evidence, and
-  report UI;
-- containment tests proving no mutation or arbitrary path capability was added.
+### MVP-3 — Minimum Useful MOD Inventory
 
-**Exit Gate:** full synthetic end-to-end scan through the packaged-style UI
-boundary.
+**Goal:** make the real scan useful rather than exhaustive.
 
-### Phase 5 — Approved real-environment read-only validation
+Implement small independent detectors based on what actually exists on the maintainer's installation.
 
-**Objective:** Prove the MVP against explicitly approved real Steam-client
-environments without writes.
+Priority examples:
 
-**Deliverables:**
+1. Workshop candidates;
+2. manual PAK / LogicMods;
+3. UE4SS presence/layout;
+4. PalSchema prerequisite/layout;
+5. obvious malformed/duplicate/prerequisite diagnostics.
 
-- pre/post filesystem observation proving no target writes;
-- representative supported and unsupported environments;
-- process/update race handling;
-- performance and cancellation evidence;
-- privacy/redaction review;
-- support matrix update;
-- known limitations and recovery instructions.
+Acceptance:
 
-**Exit Gate:** real-environment read-only validation accepted.
+- at least the currently relevant MOD classes appear separately in the UI/DTO;
+- UNKNOWN/UNSUPPORTED remains explicit;
+- detector failure does not erase unrelated successful observations;
+- no detector has mutation authority.
 
-### Phase 6 — Package and release the Read-only Diagnostic MVP
+Exit:
 
-**Objective:** Ship the first usable PalGuard product.
+```text
+USEFUL_MOD_INVENTORY_VISIBLE
+```
 
-**Deliverables:**
+### MVP-4 — Usable Diagnostic UI and MVP Close
 
-- reproducible approved package path;
-- integrity/signing policy required by the selected native route;
-- installation and update behavior that cannot weaken the native boundary;
-- versioned support bundle/report;
-- beginner-facing usage and limitation guide;
-- release checklist and rollback of the PalGuard application itself.
+**Goal:** make PalGuard convenient enough for routine personal use.
 
-**Exit Gate:** all MVP acceptance criteria in Section 6.6 pass.
+Deliver only what actual use needs:
+
+- target/root selection flow;
+- scan/rescan;
+- inventory list;
+- technology/status display;
+- diagnostic details;
+- useful evidence/details view where needed;
+- clear empty/loading/failure states;
+- basic layout usable on the maintainer's desktop.
+
+Optional if cheap:
+
+- report export;
+- simple filter/search;
+- copy diagnostic summary.
+
+MVP acceptance:
+
+1. Tauri app launches on the maintainer's current PC.
+2. Real Steam-client root can be selected explicitly.
+3. A bounded read-only scan runs.
+4. Useful MOD inventory is visible.
+5. Useful diagnostics are visible.
+6. Unsupported/unknown/failure states are not hidden as empty success.
+7. Rescan works.
+8. No target write/delete/move/rename occurs.
+9. Save/user data is untouched.
+10. No user-facing mutation command exists.
+
+Exit:
+
+```text
+PALGUARD_READ_ONLY_MVP_COMPLETE
+```
 
 ---
 
-## 9. Post-MVP Roadmap
+## 12. Verification and BFV Stop Rule
 
-### Post-MVP A — Windows dedicated-server read-only support
+Before adding an audit, proof, test matrix, compatibility lane, abstraction, helper, or extra Stage, ask:
 
-- separate server target and root contract;
-- official server Workshop layout observation;
-- `PalModSettings.ini` and `ActiveModList` read-only observation;
-- server-specific restart and process-state diagnostics;
-- no writes.
+> If this work is deleted, can the current MVP result still be implemented on the supported PC without risking destructive behavior?
 
-### Post-MVP B — Profiles and planning without application
+If yes, defer it.
 
-- target-specific profile model;
-- desired-state comparison;
-- write-plan generation and preview only;
-- backup-target calculation only;
-- no plan execution.
-
-### Post-MVP C — Transaction and rollback foundation
-
-- PalGuard-managed ownership registry for future operations;
-- durable operation journal;
-- backup format and verification;
-- rollback and crash/interruption recovery;
-- current-state revalidation;
-- synthetic write laboratory only before any real target write.
-
-### Post-MVP D — First supported write operation
-
-Choose one narrowly bounded operation, such as a supported PalGuard-managed
-package deployment, rather than implementing all lifecycle actions together.
-
-It must pass:
+Examples:
 
 ```text
-Validate -> Plan -> Preview -> Approval -> Backup -> Apply -> Verify -> Commit/Rollback
+Need to prove all Windows 11 builds?
+No -> defer.
+
+Need to reject reparse traversal before touching an approved real root?
+Yes -> keep.
+
+Need deep PAK parsing merely to show a PAK candidate in inventory?
+No -> defer.
+
+Need a test that prevents native error from becoming false-success E1 evidence?
+Yes -> keep.
 ```
 
-A failure or uncertainty must leave the previous verified state intact.
+Validation is a tool for shipping a safe useful program. It is not the product.
 
-### Post-MVP E — Full safe MOD management
+---
 
-Expand one operation and one supported package class at a time toward:
+## 13. MVP Explicit Non-scope
+
+The initial MVP does not require:
 
 - install/deploy;
-- update;
-- enable/disable;
-- approved configuration management;
-- profile activation;
-- supported uninstall;
-- residual cleanup with explicit ownership;
-- recovery and last-known-good restoration.
+- MOD enable/disable;
+- delete/move/rename/quarantine;
+- residual cleanup;
+- load-order changes;
+- configuration writes;
+- `InstallRule` execution;
+- profiles/profile activation;
+- target backup/rollback;
+- dependency auto-install;
+- automatic conflict winners;
+- dedicated-server management;
+- broad Windows support;
+- packaged/signed general-user release;
+- updater infrastructure;
+- telemetry/crash reporting;
+- complete accessibility/localization polish;
+- deep parser integration unless a concrete current-PC diagnostic requires it.
 
 ---
 
-## 10. Milestone Table
+## 14. Post-MVP Roadmap
 
-| Milestone | User-visible result | Mutation authority | Status |
-| --- | --- | --- | --- |
-| Safety containment | Unsafe legacy operations unavailable | None | Completed |
-| Read-only contract foundation | Domain and diagnostic vocabulary exists | None | Completed |
-| Native evidence closure | Windows observation route can be judged | None | Route B selected; NR-B1 offline prototype passed; production integration authority Stage still required |
-| Scanner core | Synthetic environment can be classified | None | Not started |
-| Steam-client adapters | Supported MOD inventory can be created | None | Not started |
-| Electron UI integration | User can run a synthetic end-to-end scan | None | Not started |
-| Real read-only validation | User-approved real environment can be diagnosed | None | Not started |
-| **Read-only Diagnostic MVP** | First usable PalGuard release | None | Not reached |
-| Server read-only expansion | Dedicated server can be diagnosed | None | Post-MVP |
-| Plan/profile preview | Desired changes can be previewed | None | Post-MVP |
-| Transaction foundation | Writes can be safely simulated and rolled back in lab | Synthetic only | Post-MVP |
-| Safe MOD Manager | Supported lifecycle operations are available | Explicit, bounded, transactional | Long-term target |
+Post-MVP priorities are driven by actual use, not completeness anxiety.
+
+### A — Fix real bugs and improve diagnostics
+
+- fix crashes and scan failures encountered in normal use;
+- improve misleading/missing diagnostics;
+- add detectors for real MOD types encountered by the maintainer;
+- improve performance where actual scans are slow.
+
+### B — Packaging and broader usability
+
+- clean Electron-era dead code when safe;
+- produce convenient Tauri builds;
+- installer/signing if useful for distribution;
+- improve localization/accessibility/UI polish;
+- document supported/unsupported environments.
+
+### C — Compatibility expansion
+
+Add only from demonstrated demand:
+
+- additional Windows builds;
+- other local filesystems;
+- ARM64;
+- additional target layouts;
+- Windows dedicated server.
+
+### D — Deeper read-only analysis
+
+Only when a real diagnostic needs it:
+
+- repak or equivalent PAK analysis;
+- retoc or equivalent IoStore analysis;
+- richer dependency/correlation logic;
+- more sophisticated conflict candidates.
+
+### E — Planning without mutation
+
+Before real writes, PalGuard may add:
+
+- desired-state/profile model;
+- write-plan generation;
+- preview/diff;
+- backup-target calculation;
+- no apply operation yet.
+
+### F — Transaction foundation
+
+Future real writes require a separate transactional foundation:
+
+- PalGuard-managed ownership/provenance;
+- durable operation journal;
+- backup verification;
+- rollback;
+- interruption recovery;
+- current-state revalidation.
+
+### G — First supported write operation
+
+Choose one narrow operation and one supported artifact class.
+
+Every real target mutation must follow:
+
+```text
+Validate
+-> Plan
+-> Preview
+-> User Approval
+-> Backup
+-> Apply
+-> Verify
+-> Commit or Rollback
+```
+
+Do not implement install/disable/update/uninstall all at once.
 
 ---
 
-## 11. Risks and Stop Conditions
+## 15. Risks and Stop Conditions
 
-| Risk | Required response |
+| Risk | Response |
 | --- | --- |
-| Native evidence cannot support a safe route | Defer native route and explicitly re-scope the MVP; do not silently downgrade safety. |
-| Stage 2-CNE continues indefinitely | Freeze its exit criteria to the narrow MVP support tuple and stop adding unrelated evidence requirements. |
-| Roadmap becomes automatic authorization | Repeat that every Stage needs explicit approval and one-problem scope. |
-| Unsupported input becomes empty success | Treat as a blocking correctness defect. |
-| UI begins making security decisions | Move the decision back to Main/Domain and add boundary tests. |
-| Paths or metadata become ownership authority | Block action and preserve evidence as insufficient/unknown. |
-| Scanner performance blocks Renderer | Move bounded work to Worker/Utility Process. |
-| MVP expands into write management | Remove write features from MVP and retain them in Post-MVP phases. |
-| Real validation modifies target data | Stop, preserve evidence, and treat as a BLOCKER. |
-| A write feature lacks backup or rollback | Do not authorize real-environment execution. |
+| Verification expands without direct MVP value | Apply BFV deletion test and defer. |
+| Tauri migration turns into total rewrite | Reuse stable domain/detection/native work where useful; migrate only active path. |
+| Current-PC focus accidentally becomes broad compatibility work | Reject/defer unneeded environments. |
+| Detector failure becomes empty successful scan | Treat as correctness bug; preserve explicit failure/incomplete state. |
+| WebView starts making filesystem-security decisions | Move decision to Rust backend. |
+| Paths/metadata become ownership or write authority | Keep as evidence only. |
+| MVP starts accumulating write features | Remove them from MVP. |
+| Real scan mutates target | Stop immediately and treat as destructive-safety blocker. |
+| Old Electron architecture reappears as mandatory | Current Tauri architecture supersedes it for new desktop implementation. |
+| Historical audit requirements become automatic next Stages | Historical evidence is reference, not authorization or roadmap. |
 
 ---
 
-## 12. Immediate Next Actions
+## 16. Milestone Table
 
-1. Stage 2-CNE-T is formally deferred and its unused authorization retired by
-   architecture decision (Stage 2-CNE-U); `PALGUARD_CURRENT_STATE.md` reflects
-   this result. No further Stage-T verification action is pending.
-2. Review and place this document at
-   `docs/roadmap/PALGUARD_PRODUCT_SPEC_AND_MVP_ROADMAP.md`.
-3. Treat **PalGuard Read-only Diagnostic** as the official MVP boundary.
-4. The native observation Gate is closed with defer; Route B is selected and
-   its Stage 2-NR-B1 offline prototype has passed. A separately approved Route B
-   production-boundary/integration authority Stage is required next.
-5. After that Route B production-boundary decision, authorize one finite Stage
-   for the Electron-independent read-only scanner core.
-6. Do not add write, profile activation, backup, rollback, or server-management
-   completion criteria to the MVP.
+| Milestone | User-visible value | Status |
+| --- | --- | --- |
+| Static Containment | Unsafe legacy mutation is blocked | Complete |
+| Read-only/domain foundation | Evidence/diagnostic contracts exist | Complete |
+| Windows observation foundation | Safe synthetic root observation exists | Complete through B5/FIX1 |
+| Tauri vertical slice | New desktop architecture actually runs | Next |
+| Real read-only scan | Real Palworld root can be observed | Not started |
+| Minimum useful inventory | Real MOD-related artifacts are listed | Not started |
+| Usable diagnostic UI | Routine personal use is possible | Not started |
+| **Read-only OSS MVP** | First genuinely useful PalGuard | Not reached |
+| Broader compatibility | Other environments supported | Post-MVP |
+| Safe write foundation | Transaction/rollback exists | Post-MVP |
+| Safe MOD management | Supported lifecycle operations | Long-term |
 
 ---
 
-## 13. Definition of Success
+## 17. Immediate Next Action
+
+The default next implementation Stage is:
+
+```text
+MVP-1 — TAURI READ-ONLY VERTICAL SLICE
+```
+
+It should not begin by creating another broad audit or support-matrix Stage.
+
+The purpose is to turn the completed safety foundation into visible user value as quickly as possible.
+
+---
+
+## 18. Definition of Success
 
 ### MVP success
 
-PalGuard is useful before it can manage anything: it safely explains the MOD
-environment, preserves uncertainty, and produces evidence without changing the
-target.
+PalGuard is useful on the maintainer's current PC before it can manage anything:
 
-### Final product success
+> Launch Tauri -> select real Palworld root -> scan read-only -> see useful MOD inventory and diagnostics -> target remains unchanged.
 
-PalGuard can manage supported MOD lifecycles while making accidental writes,
-unknown-file deletion, partial application, and unrecoverable state materially
-harder than manual management.
+### Long-term success
+
+PalGuard grows from a read-only diagnostic OSS tool into a safe MOD manager without losing the boundary that destructive actions require explicit ownership, planning, approval, backup, verification, and rollback.
 
 ### Permanent invariant
 
