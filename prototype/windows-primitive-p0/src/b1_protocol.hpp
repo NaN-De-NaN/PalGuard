@@ -15,6 +15,7 @@ struct Request final {
   std::uint32_t protocolVersion = 0U;
   std::string requestId;
   std::string operation;
+  std::string candidateRoot;
 };
 
 enum class ErrorCode {
@@ -29,7 +30,31 @@ enum class ErrorCode {
   NativeObservationFailed,
   ResponseLimitExceeded,
   InternalProtocolError,
+  NativeVersionApiFailed,
+  NativeArchitectureApiFailed,
+  HostTupleUnsupported,
+  TargetChangedDuringScan,
+  RequiredObjectMissing,
+  WrongObjectKind,
+  ReparseRejected,
+  UnsupportedFilesystem,
+  UnsupportedVolumeType,
+  CaseSensitiveStateRejected,
+  CaseSensitiveStateUnknown,
+  IdentityMismatch,
+  VolumeMismatch,
+  FinalNameCorrelationFailed,
+  ContradictionPresent,
+  ContradictionQueryFailed,
+  InitialConfirmationDrift,
+  FixtureContextInvalid,
+  NativeApiFailure,
 };
+
+inline constexpr std::string_view kObserveDirectoryOperation = "observe-directory";
+inline constexpr std::string_view kObserveHostTupleOperation = "observe-host-tuple";
+inline constexpr std::string_view kObserveWindowsRootOperation = "observe-windows-root";
+inline constexpr std::string_view kObservePalworldRootOperation = "observe-palworld-root";
 
 [[nodiscard]] std::string_view ErrorCodeName(ErrorCode code) noexcept;
 [[nodiscard]] bool ParseRequest(std::string_view input, Request& request, ErrorCode& error) noexcept;

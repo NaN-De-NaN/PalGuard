@@ -26,6 +26,7 @@ class FixedRequestParser final {
     bool protocolSeen = false;
     bool requestIdSeen = false;
     bool operationSeen = false;
+    bool candidateSeen = false;
     SkipWhitespace();
     if (Consume('}')) return false;
     for (;;) {
@@ -42,6 +43,9 @@ class FixedRequestParser final {
       } else if (key == "operation") {
         if (operationSeen || !ParseString(request.operation)) return false;
         operationSeen = true;
+      } else if (key == "candidateRoot") {
+        if (candidateSeen || !ParseString(request.candidateRoot, 32768U, true)) return false;
+        candidateSeen = true;
       } else {
         return false;
       }
@@ -53,7 +57,10 @@ class FixedRequestParser final {
     SkipWhitespace();
     return position_ == input_.size() && protocolSeen && requestIdSeen && operationSeen &&
            IsValidRequestId(request.requestId) &&
-           request.operation == "observe-directory";
+           ((request.operation == kObservePalworldRootOperation && candidateSeen && !request.candidateRoot.empty()) ||
+            ((request.operation == kObserveDirectoryOperation ||
+              request.operation == kObserveHostTupleOperation ||
+              request.operation == kObserveWindowsRootOperation) && !candidateSeen));
   }
 
  private:
@@ -70,15 +77,23 @@ class FixedRequestParser final {
     return true;
   }
 
-  bool ParseString(std::string& value) noexcept {
+  bool ParseString(std::string& value, const std::size_t maximum = 128U,
+                   const bool allowEscapedBackslash = false) noexcept {
     value.clear();
     if (!Consume('"')) return false;
     while (position_ < input_.size()) {
       const unsigned char character = static_cast<unsigned char>(input_[position_++]);
-      if (character == '"') return !value.empty() && value.size() <= 128U;
-      if (character == '\\' || character < 0x20U || character >= 0x80U) return false;
+      if (character == '"') return !value.empty() && value.size() <= maximum;
+      if (character == '\\') {
+        if (!allowEscapedBackslash || position_ >= input_.size() || input_[position_] != '\\') return false;
+        ++position_;
+        value.push_back('\\');
+        if (value.size() > maximum) return false;
+        continue;
+      }
+      if (character < 0x20U || character >= 0x80U) return false;
       value.push_back(static_cast<char>(character));
-      if (value.size() > 128U) return false;
+      if (value.size() > maximum) return false;
     }
     return false;
   }
@@ -118,6 +133,25 @@ std::string_view ErrorCodeName(const ErrorCode code) noexcept {
     case ErrorCode::NativeObservationFailed: return "NATIVE_OBSERVATION_FAILED";
     case ErrorCode::ResponseLimitExceeded: return "RESPONSE_LIMIT_EXCEEDED";
     case ErrorCode::InternalProtocolError: return "INTERNAL_PROTOCOL_ERROR";
+    case ErrorCode::NativeVersionApiFailed: return "NATIVE_VERSION_API_FAILED";
+    case ErrorCode::NativeArchitectureApiFailed: return "NATIVE_ARCHITECTURE_API_FAILED";
+    case ErrorCode::HostTupleUnsupported: return "HOST_TUPLE_UNSUPPORTED";
+    case ErrorCode::TargetChangedDuringScan: return "TARGET_CHANGED_DURING_SCAN";
+    case ErrorCode::RequiredObjectMissing: return "REQUIRED_OBJECT_MISSING";
+    case ErrorCode::WrongObjectKind: return "WRONG_OBJECT_KIND";
+    case ErrorCode::ReparseRejected: return "REPARSE_REJECTED";
+    case ErrorCode::UnsupportedFilesystem: return "UNSUPPORTED_FILESYSTEM";
+    case ErrorCode::UnsupportedVolumeType: return "UNSUPPORTED_VOLUME_TYPE";
+    case ErrorCode::CaseSensitiveStateRejected: return "CASE_SENSITIVE_STATE_REJECTED";
+    case ErrorCode::CaseSensitiveStateUnknown: return "CASE_SENSITIVE_STATE_UNKNOWN";
+    case ErrorCode::IdentityMismatch: return "IDENTITY_MISMATCH";
+    case ErrorCode::VolumeMismatch: return "VOLUME_MISMATCH";
+    case ErrorCode::FinalNameCorrelationFailed: return "FINAL_NAME_CORRELATION_FAILED";
+    case ErrorCode::ContradictionPresent: return "CONTRADICTION_PRESENT";
+    case ErrorCode::ContradictionQueryFailed: return "CONTRADICTION_QUERY_FAILED";
+    case ErrorCode::InitialConfirmationDrift: return "INITIAL_CONFIRMATION_DRIFT";
+    case ErrorCode::FixtureContextInvalid: return "FIXTURE_CONTEXT_INVALID";
+    case ErrorCode::NativeApiFailure: return "NATIVE_API_FAILURE";
   }
   return "INTERNAL_PROTOCOL_ERROR";
 }
@@ -129,7 +163,10 @@ bool ParseRequest(const std::string_view input, Request& request, ErrorCode& err
   if (!parser.Parse(request)) {
     if (request.protocolVersion != 0U && request.protocolVersion != kProtocolVersion) {
       error = ErrorCode::UnsupportedProtocol;
-    } else if (!request.operation.empty() && request.operation != "observe-directory") {
+    } else if (!request.operation.empty() && request.operation != kObserveDirectoryOperation &&
+               request.operation != kObserveHostTupleOperation &&
+               request.operation != kObserveWindowsRootOperation &&
+               request.operation != kObservePalworldRootOperation) {
       error = ErrorCode::UnsupportedOperation;
     }
     return false;
@@ -162,9 +199,18 @@ std::string MakeErrorResponse(const Request& request, const ErrorCode code) noex
   if (!request.requestId.empty() && !IsValidRequestId(request.requestId)) {
     return R"({"protocolVersion":1,"requestId":"","operation":"observe-directory","status":"error","complete":false,"error":{"code":"INVALID_REQUEST"}})";
   }
+  const std::string_view operation = request.operation == kObserveHostTupleOperation
+                                         ? kObserveHostTupleOperation
+                                         : request.operation == kObserveWindowsRootOperation
+                                             ? kObserveWindowsRootOperation
+                                             : request.operation == kObservePalworldRootOperation
+                                                 ? kObservePalworldRootOperation
+                                             : kObserveDirectoryOperation;
   std::string response = R"({"protocolVersion":1,"requestId":")";
   response += requestId;
-  response += R"(","operation":"observe-directory","status":"error","complete":false,"error":{"code":")";
+  response += R"(","operation":")";
+  response += operation;
+  response += R"(","status":"error","complete":false,"error":{"code":")";
   response += ErrorCodeName(code);
   response += R"("}})";
   return response;

@@ -2,7 +2,112 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://palguard.invalid/schemas/b1-helper-response.schema.json",
   "title": "PalGuard Stage 2-NR-B1 helper response",
+  "$defs": {
+    "b5Identity": {
+      "type": "object", "additionalProperties": false,
+      "required": ["volumeSerialNumber", "fileId128"],
+      "properties": {
+        "volumeSerialNumber": { "type": "string", "pattern": "^(?!0{16}$)[0-9a-f]{16}$" },
+        "fileId128": { "type": "string", "pattern": "^(?!0{32}$)[0-9a-f]{32}$" }
+      }
+    },
+    "b5Object": {
+      "type": "object", "additionalProperties": false,
+      "required": ["locator", "objectKind", "reparse", "fileAttributes", "reparseTag", "identity", "volumeSerialNumber", "epoch"],
+      "properties": {
+        "locator": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "objectKind": { "const": "directory" }, "reparse": { "const": "absent" },
+        "fileAttributes": { "type": "integer", "minimum": 16, "maximum": 4294967295 }, "reparseTag": { "const": 0 },
+        "identity": { "$ref": "#/$defs/b5Identity" },
+        "volumeSerialNumber": { "type": "string", "pattern": "^[0-9a-f]{16}$" },
+        "epoch": { "const": "b5-pass-epoch-1" }
+      }
+    },
+    "b5Chain": {
+      "type": "object", "additionalProperties": false,
+      "required": ["relativePath", "rootIdentity", "sameRoot", "components"],
+      "properties": {
+        "relativePath": { "type": "string", "enum": ["Pal\\Content\\Paks", "Pal\\Binaries\\Win64"] },
+        "rootIdentity": { "$ref": "#/$defs/b5Identity" }, "sameRoot": { "const": true },
+        "components": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "$ref": "#/$defs/b5Object" } }
+      }
+    },
+    "b5Probe": {
+      "type": "object", "additionalProperties": false,
+      "required": ["relativePath", "state", "objectKind", "reparse", "epoch"],
+      "properties": {
+        "relativePath": { "enum": ["PalServer.exe", "Mods\\Workshop", "Mods\\ManagedMods", "Content\\Pal\\Binaries\\WinGDK"] },
+        "state": { "const": "absent" }, "objectKind": { "const": "none" }, "reparse": { "const": "absent" }, "epoch": { "const": "b5-pass-epoch-1" }
+      }
+    },
+    "b5Snapshot": {
+      "type": "object", "additionalProperties": false,
+      "required": ["epoch", "root", "markers"],
+      "properties": {
+        "epoch": { "const": "b5-pass-epoch-1" }, "root": { "$ref": "#/$defs/b5Identity" },
+        "markers": { "type": "object", "additionalProperties": false,
+          "required": ["Pal", "Pal\\Content", "Pal\\Content\\Paks", "Pal\\Binaries", "Pal\\Binaries\\Win64"],
+          "properties": {
+            "Pal": { "$ref": "#/$defs/b5Identity" }, "Pal\\Content": { "$ref": "#/$defs/b5Identity" }, "Pal\\Content\\Paks": { "$ref": "#/$defs/b5Identity" },
+            "Pal\\Binaries": { "$ref": "#/$defs/b5Identity" }, "Pal\\Binaries\\Win64": { "$ref": "#/$defs/b5Identity" }
+          }
+        }
+      }
+    }
+    ,"b5Entry": {
+      "type": "object", "additionalProperties": false,
+      "required": ["relativePath", "objectKind", "byteSize", "lastWriteTimeUtcFileTime", "identity"],
+      "properties": {
+        "relativePath": { "type": "string", "minLength": 18, "maxLength": 512, "pattern": "^(Pal\\\\Content\\\\Paks|Pal\\\\Binaries\\\\Win64)\\\\[^\\\\/\\\"\\u0000-\\u001f]+$" },
+        "objectKind": { "enum": ["file", "directory"] },
+        "byteSize": { "type": "integer", "minimum": 0, "maximum": 18446744073709551615 },
+        "lastWriteTimeUtcFileTime": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "identity": { "$ref": "#/$defs/b5Identity" }
+      }
+    }
+  },
   "oneOf": [
+    {
+      "type": "object", "additionalProperties": false,
+      "required": ["protocolVersion", "requestId", "operation", "status", "complete", "host", "rootLocator", "environment", "pathEvidence", "root", "ancestors", "requiredChains", "contradictionProbes", "initialSnapshot", "confirmationSnapshot", "evidenceLevel"],
+      "properties": {
+        "protocolVersion": { "const": 1 }, "requestId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9._:-]+$" }, "operation": { "enum": ["observe-windows-root", "observe-palworld-root"] }, "status": { "const": "ok" }, "complete": { "const": true },
+        "host": { "type": "object", "additionalProperties": false, "required": ["majorVersion", "minorVersion", "buildNumber", "productType", "nativeMachine"], "properties": { "majorVersion": { "const": 10 }, "minorVersion": { "const": 0 }, "buildNumber": { "const": 26200 }, "productType": { "const": "workstation" }, "nativeMachine": { "const": "amd64" } } },
+        "rootLocator": { "type": "string", "minLength": 1, "maxLength": 32768 },
+        "environment": { "type": "object", "additionalProperties": false, "required": ["windowsVersion", "architecture", "driveType", "filesystem", "namespace", "network", "caseSensitive"], "properties": { "windowsVersion": { "const": "Windows 11" }, "architecture": { "const": "x64" }, "driveType": { "const": "local-fixed" }, "filesystem": { "const": "NTFS" }, "namespace": { "const": "DOS" }, "network": { "const": false }, "caseSensitive": { "const": false } } },
+        "pathEvidence": { "type": "object", "additionalProperties": false, "required": ["namespace", "drive", "components", "finalNameComponents", "finalNameAvailable", "finalNameMatches", "aliasSubstitution", "unicodeAmbiguity"], "properties": { "namespace": { "const": "DOS" }, "drive": { "type": "string", "pattern": "^[A-Za-z]:$" }, "components": { "type": "array", "maxItems": 64, "items": { "type": "string", "minLength": 1, "maxLength": 255 } }, "finalNameComponents": { "type": "array", "maxItems": 64, "items": { "type": "string", "minLength": 1, "maxLength": 255 } }, "finalNameAvailable": { "const": true }, "finalNameMatches": { "const": true }, "aliasSubstitution": { "const": false }, "unicodeAmbiguity": { "const": false } } },
+        "root": { "$ref": "#/$defs/b5Object" },
+        "ancestors": { "type": "array", "minItems": 1, "maxItems": 64, "items": { "$ref": "#/$defs/b5Object" } },
+        "requiredChains": { "type": "object", "additionalProperties": false, "required": ["palContentPaks", "palBinariesWin64"], "properties": { "palContentPaks": { "$ref": "#/$defs/b5Chain" }, "palBinariesWin64": { "$ref": "#/$defs/b5Chain" } } },
+        "contradictionProbes": { "type": "array", "minItems": 0, "maxItems": 4, "items": { "$ref": "#/$defs/b5Probe" } },
+        "initialEntries": { "type": "object", "additionalProperties": false, "required": ["contentPaks", "binariesWin64"], "properties": { "contentPaks": { "type": "array", "maxItems": 128, "items": { "$ref": "#/$defs/b5Entry" } }, "binariesWin64": { "type": "array", "maxItems": 128, "items": { "$ref": "#/$defs/b5Entry" } } } },
+        "confirmationEntries": { "type": "object", "additionalProperties": false, "required": ["contentPaks", "binariesWin64"], "properties": { "contentPaks": { "type": "array", "maxItems": 128, "items": { "$ref": "#/$defs/b5Entry" } }, "binariesWin64": { "type": "array", "maxItems": 128, "items": { "$ref": "#/$defs/b5Entry" } } } },
+        "initialSnapshot": { "$ref": "#/$defs/b5Snapshot" }, "confirmationSnapshot": { "$ref": "#/$defs/b5Snapshot" }, "evidenceLevel": { "const": "E1" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "operation": { "const": "observe-palworld-root" } }, "required": ["operation"] },
+          "then": { "required": ["initialEntries", "confirmationEntries"] },
+          "else": { "not": { "anyOf": [{ "required": ["initialEntries"] }, { "required": ["confirmationEntries"] }] } }
+        }
+      ]
+    },
+    {
+      "type": "object", "additionalProperties": false,
+      "required": ["protocolVersion", "requestId", "operation", "status", "complete", "error"],
+      "properties": {
+        "protocolVersion": { "const": 1 }, "requestId": { "type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9._:-]*$" }, "operation": { "const": "observe-windows-root" }, "status": { "const": "error" }, "complete": { "const": false },
+        "error": { "type": "object", "additionalProperties": false, "required": ["code"], "properties": { "code": { "enum": ["INVALID_REQUEST", "REQUEST_TOO_LARGE", "UNSUPPORTED_PROTOCOL", "UNSUPPORTED_OPERATION", "NATIVE_OBSERVATION_FAILED", "NATIVE_API_FAILURE", "RESPONSE_LIMIT_EXCEEDED", "INTERNAL_PROTOCOL_ERROR", "NATIVE_VERSION_API_FAILED", "NATIVE_ARCHITECTURE_API_FAILED", "HOST_TUPLE_UNSUPPORTED", "REQUIRED_OBJECT_MISSING", "WRONG_OBJECT_KIND", "REPARSE_REJECTED", "UNSUPPORTED_FILESYSTEM", "UNSUPPORTED_VOLUME_TYPE", "CASE_SENSITIVE_STATE_REJECTED", "CASE_SENSITIVE_STATE_UNKNOWN", "IDENTITY_MISMATCH", "VOLUME_MISMATCH", "FINAL_NAME_CORRELATION_FAILED", "CONTRADICTION_PRESENT", "CONTRADICTION_QUERY_FAILED", "INITIAL_CONFIRMATION_DRIFT", "TARGET_CHANGED_DURING_SCAN", "ENUMERATION_LIMIT_EXCEEDED", "FIXTURE_CONTEXT_INVALID"] } } }
+      }
+    },
+    {
+      "type": "object", "additionalProperties": false,
+      "required": ["protocolVersion", "requestId", "operation", "status", "complete", "error"],
+      "properties": {
+        "protocolVersion": { "const": 1 }, "requestId": { "type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9._:-]*$" }, "operation": { "const": "observe-palworld-root" }, "status": { "const": "error" }, "complete": { "const": false },
+        "error": { "type": "object", "additionalProperties": false, "required": ["code"], "properties": { "code": { "enum": ["INVALID_REQUEST", "REQUEST_TOO_LARGE", "UNSUPPORTED_PROTOCOL", "UNSUPPORTED_OPERATION", "NATIVE_OBSERVATION_FAILED", "NATIVE_API_FAILURE", "RESPONSE_LIMIT_EXCEEDED", "INTERNAL_PROTOCOL_ERROR", "NATIVE_VERSION_API_FAILED", "NATIVE_ARCHITECTURE_API_FAILED", "HOST_TUPLE_UNSUPPORTED", "REQUIRED_OBJECT_MISSING", "WRONG_OBJECT_KIND", "REPARSE_REJECTED", "UNSUPPORTED_FILESYSTEM", "UNSUPPORTED_VOLUME_TYPE", "CASE_SENSITIVE_STATE_REJECTED", "CASE_SENSITIVE_STATE_UNKNOWN", "IDENTITY_MISMATCH", "VOLUME_MISMATCH", "FINAL_NAME_CORRELATION_FAILED", "CONTRADICTION_PRESENT", "CONTRADICTION_QUERY_FAILED", "INITIAL_CONFIRMATION_DRIFT", "TARGET_CHANGED_DURING_SCAN", "ENUMERATION_LIMIT_EXCEEDED", "FIXTURE_CONTEXT_INVALID"] } } }
+      }
+    },
     {
       "type": "object", "additionalProperties": false,
       "required": ["protocolVersion", "requestId", "operation", "status", "complete", "root", "entries"],
@@ -47,6 +152,39 @@
         "status": { "const": "error" }, "complete": { "const": false },
         "error": { "type": "object", "additionalProperties": false, "required": ["code"],
           "properties": { "code": { "enum": ["INVALID_REQUEST", "REQUEST_TOO_LARGE", "UNSUPPORTED_PROTOCOL", "UNSUPPORTED_OPERATION", "INVALID_ROOT_CONTEXT", "ROOT_OBSERVATION_FAILED", "ENUMERATION_FAILED", "ENUMERATION_LIMIT_EXCEEDED", "NATIVE_OBSERVATION_FAILED", "RESPONSE_LIMIT_EXCEEDED", "INTERNAL_PROTOCOL_ERROR"] } }
+        }
+      }
+    },
+    {
+      "type": "object", "additionalProperties": false,
+      "required": ["protocolVersion", "requestId", "operation", "status", "complete", "host"],
+      "properties": {
+        "protocolVersion": { "const": 1 },
+        "requestId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9._:-]+$" },
+        "operation": { "const": "observe-host-tuple" }, "status": { "const": "ok" }, "complete": { "const": true },
+        "host": {
+          "type": "object", "additionalProperties": false,
+          "required": ["majorVersion", "minorVersion", "buildNumber", "productType", "nativeMachine"],
+          "properties": {
+            "majorVersion": { "type": "integer", "minimum": 0, "maximum": 65535 },
+            "minorVersion": { "type": "integer", "minimum": 0, "maximum": 65535 },
+            "buildNumber": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+            "productType": { "enum": ["workstation", "server", "unknown"] },
+            "nativeMachine": { "enum": ["amd64", "arm64", "x86", "unknown"] }
+          }
+        }
+      }
+    },
+    {
+      "type": "object", "additionalProperties": false,
+      "required": ["protocolVersion", "requestId", "operation", "status", "complete", "error"],
+      "properties": {
+        "protocolVersion": { "const": 1 },
+        "requestId": { "type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9._:-]*$" },
+        "operation": { "const": "observe-host-tuple" },
+        "status": { "const": "error" }, "complete": { "const": false },
+        "error": { "type": "object", "additionalProperties": false, "required": ["code"],
+          "properties": { "code": { "enum": ["INVALID_REQUEST", "REQUEST_TOO_LARGE", "UNSUPPORTED_PROTOCOL", "UNSUPPORTED_OPERATION", "NATIVE_OBSERVATION_FAILED", "RESPONSE_LIMIT_EXCEEDED", "INTERNAL_PROTOCOL_ERROR", "NATIVE_VERSION_API_FAILED", "NATIVE_ARCHITECTURE_API_FAILED"] } }
         }
       }
     }

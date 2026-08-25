@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/explicit-function-return-type */
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -60,12 +61,12 @@ function decodeTrustedResponse(bytes) {
   return response
 }
 
-function validateError(bytes, expectedRequestId, expectedCode) {
+function validateError(bytes, expectedRequestId, expectedCode, expectedOperation = 'observe-directory') {
   const response = decodeTrustedResponse(bytes)
   exactKeys(response, ['protocolVersion', 'requestId', 'operation', 'status', 'complete', 'error'])
   assert.equal(response.protocolVersion, 1)
   validateRequestId(response.requestId, expectedRequestId, expectedRequestId === '')
-  assert.equal(response.operation, 'observe-directory')
+  assert.equal(response.operation, expectedOperation)
   assert.equal(response.status, 'error')
   assert.equal(response.complete, false)
   exactKeys(response.error, ['code'])
@@ -139,8 +140,23 @@ test('B1 schemas are Draft 2020-12 and strict at both boundaries', () => {
   assert.equal(requestSchema.$schema, 'https://json-schema.org/draft/2020-12/schema')
   assert.equal(responseSchema.$schema, 'https://json-schema.org/draft/2020-12/schema')
   assert.equal(requestSchema.additionalProperties, false)
-  assert.equal(responseSchema.oneOf.length, 2)
+  assert.deepEqual(requestSchema.allOf[0].then.required, ['candidateRoot'])
+  assert.deepEqual(requestSchema.allOf[0].else.not.required, ['candidateRoot'])
+  assert.equal(responseSchema.oneOf.length, 7)
   for (const variant of responseSchema.oneOf) assert.equal(variant.additionalProperties, false)
+  const b5Success = responseSchema.oneOf.find((variant) => (variant.properties?.operation?.const === 'observe-windows-root' || variant.properties?.operation?.enum?.includes('observe-windows-root')) && variant.properties?.status?.const === 'ok')
+  const b5Error = responseSchema.oneOf.find((variant) => variant.properties?.operation?.const === 'observe-windows-root' && variant.properties?.status?.const === 'error')
+  const realRootError = responseSchema.oneOf.find((variant) => variant.properties?.operation?.const === 'observe-palworld-root' && variant.properties?.status?.const === 'error')
+  assert.ok(b5Success)
+  assert.ok(b5Error)
+  assert.ok(realRootError)
+  assert.deepEqual(b5Success.allOf[0].then.required, ['initialEntries', 'confirmationEntries'])
+  assert.match(
+    'Pal\\Content\\Paks\\actual.pak',
+    new RegExp(responseSchema.$defs.b5Entry.properties.relativePath.pattern)
+  )
+  assert.deepEqual(b5Success.required, ['protocolVersion', 'requestId', 'operation', 'status', 'complete', 'host', 'rootLocator', 'environment', 'pathEvidence', 'root', 'ancestors', 'requiredChains', 'contradictionProbes', 'initialSnapshot', 'confirmationSnapshot', 'evidenceLevel'])
+  assert.deepEqual(b5Error.required, ['protocolVersion', 'requestId', 'operation', 'status', 'complete', 'error'])
 })
 
 test('B1 response validator rejects untrusted malformed, correlated, and partial responses', () => {
@@ -226,13 +242,18 @@ test('B1 helper rejects malformed, bounded, and strictly typed requests fail-clo
       ['{"protocolVersion":1,"requestId":5,"operation":"observe-directory"}', '', 'INVALID_REQUEST'],
       ['{"protocolVersion":1,"requestId":"id","operation":5}', 'id', 'INVALID_REQUEST'],
       ['{"protocolVersion":1,"requestId":"id","operation":"observe-directory","extra":1}', 'id', 'INVALID_REQUEST'],
+      ['{"protocolVersion":1,"requestId":"id","operation":"observe-palworld-root"}', 'id', 'INVALID_REQUEST', 'observe-palworld-root'],
+      ['{"protocolVersion":1,"requestId":"id","operation":"observe-directory","candidateRoot":"C:\\\\Palworld"}', 'id', 'INVALID_REQUEST'],
+      ['{"protocolVersion":1,"requestId":"id","operation":"observe-palworld-root","candidateRoot":"C:\\\\Palworld","candidateRoot":"D:\\\\Palworld"}', 'id', 'INVALID_REQUEST', 'observe-palworld-root'],
       ['{"protocolVersion":2,"requestId":"id","operation":"observe-directory"}', 'id', 'UNSUPPORTED_PROTOCOL'],
       ['{"protocolVersion":1,"requestId":"id","operation":"other"}', 'id', 'UNSUPPORTED_OPERATION'],
       ['{"protocolVersion":1,"requestId":"id","requestId":"other","operation":"observe-directory"}', 'id', 'INVALID_REQUEST'],
       ['{"protocolVersion":1,"requestId":"id","operation":"observe-directory"}\n{"protocolVersion":1,"requestId":"second","operation":"observe-directory"}', 'id', 'INVALID_REQUEST'],
       ['{"protocolVersion":01,"requestId":"id","operation":"observe-directory"}', '', 'INVALID_REQUEST']
     ]
-    for (const [input, requestId, code] of requests) validateError(runHelper(input, 'synthetic-root').stdout, requestId, code)
+    for (const [input, requestId, code, operation] of requests) {
+      validateError(runHelper(input, 'synthetic-root').stdout, requestId, code, operation)
+    }
   } finally {
     rmSync(fixtureParent, { recursive: true, force: true })
   }

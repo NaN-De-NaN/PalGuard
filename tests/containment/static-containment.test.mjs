@@ -172,32 +172,45 @@ test('preload is side-effect-free and exposes no renderer bridge', () => {
   assert.doesNotMatch(preloadTypes, /(?:ElectronAPI|interface Window|\belectron\b|\bapi\b)/)
 })
 
-test('renderer entry point reaches only the static containment screen', () => {
+test('Tauri renderer exposes only the bounded read-only MVP-2 scan operation', () => {
   const app = readRepositoryFile('src/renderer/src/App.tsx')
-  const containment = readRepositoryFile('src/renderer/src/components/EmergencyContainment.tsx')
   const environment = readRepositoryFile('src/renderer/src/env.d.ts')
 
-  assert.match(app, /EmergencyContainment/)
+  assert.match(app, /from '@tauri-apps\/api\/core'/)
+  assert.match(app, /from '@tauri-apps\/plugin-dialog'/)
+  assert.match(app, /open\(\{ directory: true, multiple: false/)
+  assert.match(app, /invoke<ScanResult>\('scan_steam_client'/)
+  assert.match(app, /request:\s*\{\s*candidateRoot\s*\}/)
+  assert.match(app, /Palworld is stopped/)
+  assert.match(app, /Steam is not updating or installing Palworld/)
+  assert.match(app, /kind: 'idle'/)
+  assert.match(app, /kind: 'loading'/)
+  assert.match(app, /kind: 'success'/)
+  assert.match(app, /kind: 'failure'/)
   assert.doesNotMatch(
     app,
-    /(?:ModList|Logs|Settings|UpdateNotification|Versions|useStore|window\.|fetch\(|localStorage|sessionStorage)/
+    /(?:@tauri-apps\/plugin-(?:fs|shell|process)|ModList|Logs|Settings|UpdateNotification|Versions|useStore|window\.|fetch\(|localStorage|sessionStorage)/
   )
   assert.doesNotMatch(environment, /(?:interface Window|\belectron\b|\bapi\b|IAPI)/)
-  assert.doesNotMatch(
-    containment,
-    /(?:window\.|fetch\(|localStorage|sessionStorage|<a\b|https?:\/\/|disabled\s*=)/
-  )
+})
 
-  for (const text of [
-    'PalGuard 緊急安全モード',
-    'Palworldのインストール先、MOD、PAK、ログ、セーブデータ、設定ファイル',
-    'v1.2.1を使ってファイルを変更しないでください',
-    'PalGuard Emergency Safety Mode',
-    'Palworld installation, MODs, PAKs, logs, save data, or configuration files',
-    'Do not use v1.2.1 to modify files'
-  ]) {
-    assert.match(containment, new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
-  }
+test('Tauri backend keeps MVP-2 filesystem authority fixed, bounded, and read-only', () => {
+  const backend = readRepositoryFile('src-tauri/src/lib.rs')
+  const runtime = backend.split('#[cfg(test)]')[0]
+  const cargo = readRepositoryFile('src-tauri/Cargo.toml')
+  assert.match(runtime, /MVP1_FIXTURE_LOCATOR: &str = "repo:\/\/fixtures\/mvp1-steam-client"/)
+  assert.match(runtime, /candidate_root\.len\(\) > 32_768/)
+  assert.match(runtime, /observe-palworld-root/)
+  assert.match(runtime, /const DEFAULT_MAX_OBSERVATIONS: usize = 32/)
+  assert.match(runtime, /const MAX_DIRECTORY_ENTRIES_PER_AREA: usize = 64/)
+  assert.match(runtime, /FILE_ATTRIBUTE_REPARSE_POINT/)
+  assert.match(runtime, /fs::symlink_metadata\(path\)/)
+  assert.match(runtime, /canonical_candidate\.starts_with\(&canonical_root\)/)
+  assert.match(runtime, /confirmed_directory != directory/)
+  assert.match(runtime, /fs::read_dir\(&directory\)/)
+  assert.match(runtime, /generate_handler!\[scan_steam_client_command\]/)
+  assert.doesNotMatch(runtime, /(?:fs::write|File::create|OpenOptions|create_dir|remove_file|remove_dir|fs::rename)/)
+  assert.match(cargo, /tauri-plugin-dialog/)
 })
 
 test('document language metadata is initialized and synchronized with the selected language', () => {

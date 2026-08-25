@@ -1,4 +1,5 @@
 #include "b1_protocol.hpp"
+#include "b5_observation.hpp"
 
 #include <array>
 #include <iostream>
@@ -7,6 +8,7 @@
 #include <vector>
 
 #include <windows.h>
+#include <winternl.h>
 
 #include "p0_identity.hpp"
 #include "p0_root_open.hpp"
@@ -32,6 +34,77 @@ struct RootObservation final {
   TagObservation tag{};
   palguard::p0::IdentityPairResult identity{};
 };
+
+struct HostTuple final {
+  std::uint32_t majorVersion = 0U;
+  std::uint32_t minorVersion = 0U;
+  std::uint32_t buildNumber = 0U;
+  std::string productType;
+  std::string nativeMachine;
+};
+
+using RtlGetVersionFunction = LONG(WINAPI*)(RTL_OSVERSIONINFOEXW*);
+using IsWow64Process2Function = BOOL(WINAPI*)(HANDLE, USHORT*, USHORT*);
+
+[[nodiscard]] bool ObserveHostTuple(HostTuple& tuple, ErrorCode& error) noexcept {
+  tuple = {};
+  error = ErrorCode::NativeObservationFailed;
+
+  const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+  if (ntdll == nullptr) {
+    error = ErrorCode::NativeVersionApiFailed;
+    return false;
+  }
+  const auto rtlGetVersion = reinterpret_cast<RtlGetVersionFunction>(
+      GetProcAddress(ntdll, "RtlGetVersion"));
+  if (rtlGetVersion == nullptr) {
+    error = ErrorCode::NativeVersionApiFailed;
+    return false;
+  }
+  RTL_OSVERSIONINFOEXW version{};
+  version.dwOSVersionInfoSize = sizeof(version);
+  if (rtlGetVersion(&version) != 0) {
+    error = ErrorCode::NativeVersionApiFailed;
+    return false;
+  }
+
+  const HMODULE kernel32 = GetModuleHandleW(L"kernel32.dll");
+  const auto isWow64Process2 = kernel32 == nullptr
+                                   ? nullptr
+                                   : reinterpret_cast<IsWow64Process2Function>(
+                                         GetProcAddress(kernel32, "IsWow64Process2"));
+  if (isWow64Process2 == nullptr) {
+    error = ErrorCode::NativeArchitectureApiFailed;
+    return false;
+  }
+  USHORT processMachine = IMAGE_FILE_MACHINE_UNKNOWN;
+  USHORT nativeMachine = IMAGE_FILE_MACHINE_UNKNOWN;
+  if (isWow64Process2(GetCurrentProcess(), &processMachine, &nativeMachine) == FALSE) {
+    error = ErrorCode::NativeArchitectureApiFailed;
+    return false;
+  }
+
+  tuple.majorVersion = version.dwMajorVersion;
+  tuple.minorVersion = version.dwMinorVersion;
+  tuple.buildNumber = version.dwBuildNumber;
+  if (version.wProductType == VER_NT_WORKSTATION) {
+    tuple.productType = "workstation";
+  } else if (version.wProductType == VER_NT_SERVER || version.wProductType == VER_NT_DOMAIN_CONTROLLER) {
+    tuple.productType = "server";
+  } else {
+    tuple.productType = "unknown";
+  }
+  if (nativeMachine == IMAGE_FILE_MACHINE_AMD64) {
+    tuple.nativeMachine = "amd64";
+  } else if (nativeMachine == IMAGE_FILE_MACHINE_ARM64) {
+    tuple.nativeMachine = "arm64";
+  } else if (nativeMachine == IMAGE_FILE_MACHINE_I386) {
+    tuple.nativeMachine = "x86";
+  } else {
+    tuple.nativeMachine = "unknown";
+  }
+  return true;
+}
 
 [[nodiscard]] std::string HexId(const std::array<std::uint8_t, 16>& value) noexcept {
   constexpr char digits[] = "0123456789abcdef";
@@ -212,6 +285,68 @@ struct RootObservation final {
   }
 }
 
+[[nodiscard]] bool TryMakeHostTupleResponse(const Request& request,
+                                             const HostTuple& tuple,
+                                             std::string& response) noexcept {
+  try {
+    const std::string escapedRequestId = Escape(request.requestId);
+    if (escapedRequestId.empty()) return false;
+    response = R"({"protocolVersion":1,"requestId":")";
+    response += escapedRequestId;
+    response += R"(","operation":"observe-host-tuple","status":"ok","complete":true,"host":{")";
+    response += R"(majorVersion":)";
+    response += std::to_string(tuple.majorVersion);
+    response += R"(,"minorVersion":)";
+    response += std::to_string(tuple.minorVersion);
+    response += R"(,"buildNumber":)";
+    response += std::to_string(tuple.buildNumber);
+    response += R"(,"productType":")";
+    response += tuple.productType;
+    response += R"(","nativeMachine":")";
+    response += tuple.nativeMachine;
+    response += R"("}})";
+    return true;
+  } catch (...) {
+    response.clear();
+    return false;
+  }
+}
+
+[[nodiscard]] ErrorCode MapB5Error(const palguard::b5::ErrorCode error) noexcept {
+  switch (error) {
+    case palguard::b5::ErrorCode::RequiredObjectMissing: return ErrorCode::RequiredObjectMissing;
+    case palguard::b5::ErrorCode::WrongObjectKind: return ErrorCode::WrongObjectKind;
+    case palguard::b5::ErrorCode::ReparseRejected: return ErrorCode::ReparseRejected;
+    case palguard::b5::ErrorCode::UnsupportedFilesystem: return ErrorCode::UnsupportedFilesystem;
+    case palguard::b5::ErrorCode::UnsupportedVolumeType: return ErrorCode::UnsupportedVolumeType;
+    case palguard::b5::ErrorCode::CaseSensitiveStateRejected: return ErrorCode::CaseSensitiveStateRejected;
+    case palguard::b5::ErrorCode::CaseSensitiveStateUnknown: return ErrorCode::CaseSensitiveStateUnknown;
+    case palguard::b5::ErrorCode::IdentityMismatch: return ErrorCode::IdentityMismatch;
+    case palguard::b5::ErrorCode::VolumeMismatch: return ErrorCode::VolumeMismatch;
+    case palguard::b5::ErrorCode::FinalNameCorrelationFailed: return ErrorCode::FinalNameCorrelationFailed;
+    case palguard::b5::ErrorCode::ContradictionPresent: return ErrorCode::ContradictionPresent;
+    case palguard::b5::ErrorCode::ContradictionQueryFailed: return ErrorCode::ContradictionQueryFailed;
+    case palguard::b5::ErrorCode::InitialConfirmationDrift: return ErrorCode::InitialConfirmationDrift;
+    case palguard::b5::ErrorCode::TargetChangedDuringScan: return ErrorCode::TargetChangedDuringScan;
+    case palguard::b5::ErrorCode::EnumerationLimitExceeded: return ErrorCode::EnumerationLimitExceeded;
+    case palguard::b5::ErrorCode::FixtureContextInvalid: return ErrorCode::FixtureContextInvalid;
+    case palguard::b5::ErrorCode::HostTupleUnsupported: return ErrorCode::HostTupleUnsupported;
+    case palguard::b5::ErrorCode::NativeApiFailure: return ErrorCode::NativeApiFailure;
+  }
+  return ErrorCode::NativeObservationFailed;
+}
+
+[[nodiscard]] bool TryMakeWindowsRootResponse(const Request& request,
+                                              const std::string_view payload,
+                                              std::string& response) noexcept {
+  const std::string escapedRequestId = Escape(request.requestId);
+  constexpr std::string_view prefix = R"({"protocolVersion":1,)";
+  if (escapedRequestId.empty() || payload.rfind(prefix, 0U) != 0U) return false;
+  response.assign(payload);
+  response.replace(0U, prefix.size(), std::string(prefix) + R"("requestId":")" + escapedRequestId + R"(",)" );
+  return response.size() <= kMaxResponseBytes;
+}
+
 [[nodiscard]] std::string ReadRequest(bool& oversized) noexcept {
   oversized = false;
   std::vector<char> buffer(kMaxRequestBytes + 1U, '\0');
@@ -242,6 +377,42 @@ int main() {
   ErrorCode error = ErrorCode::InvalidRequest;
   if (oversized) return Emit(MakeErrorResponse(request, ErrorCode::RequestTooLarge));
   if (!ParseRequest(input, request, error)) return Emit(MakeErrorResponse(request, error));
+
+  if (request.operation == kObserveHostTupleOperation) {
+    HostTuple tuple;
+    if (!ObserveHostTuple(tuple, error)) return Emit(MakeErrorResponse(request, error));
+    std::string response;
+    if (!TryMakeHostTupleResponse(request, tuple, response)) {
+      return Emit(MakeErrorResponse(request, ErrorCode::InternalProtocolError));
+    }
+    if (response.size() > kMaxResponseBytes) return Emit(MakeErrorResponse(request, ErrorCode::ResponseLimitExceeded));
+    return Emit(response);
+  }
+
+  if (request.operation == kObserveWindowsRootOperation || request.operation == kObservePalworldRootOperation) {
+    HostTuple tuple;
+    if (!ObserveHostTuple(tuple, error)) return Emit(MakeErrorResponse(request, error));
+    if (tuple.majorVersion != 10U || tuple.minorVersion != 0U || tuple.buildNumber != 26200U ||
+        tuple.productType != "workstation" || tuple.nativeMachine != "amd64") {
+      return Emit(MakeErrorResponse(request, ErrorCode::HostTupleUnsupported));
+    }
+    const palguard::b5::TrustedHostTuple trusted{tuple.majorVersion, tuple.minorVersion,
+                                                  tuple.buildNumber, tuple.productType.c_str(),
+                                                  tuple.nativeMachine.c_str()};
+    palguard::b5::ErrorCode b5Error = palguard::b5::ErrorCode::NativeApiFailure;
+    std::string payload;
+    const bool observed = request.operation == kObservePalworldRootOperation
+                            ? palguard::b5::ObservePalworldRoot(trusted, request.candidateRoot, payload, b5Error)
+                            : palguard::b5::ObserveWindowsRoot(trusted, payload, b5Error);
+    if (!observed) {
+      return Emit(MakeErrorResponse(request, MapB5Error(b5Error)));
+    }
+    std::string response;
+    if (!TryMakeWindowsRootResponse(request, payload, response)) {
+      return Emit(MakeErrorResponse(request, ErrorCode::InternalProtocolError));
+    }
+    return Emit(response);
+  }
 
   RootObservation root = OpenSyntheticRoot();
   if (!root.contextPresent) return Emit(MakeErrorResponse(request, ErrorCode::InvalidRootContext));

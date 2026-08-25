@@ -1,0 +1,430 @@
+#include "b5_observation.hpp"
+
+#include <array>
+#include <algorithm>
+#include <cctype>
+#include <cstdint>
+#include <string_view>
+#include <vector>
+
+#include <windows.h>
+#include <winternl.h>
+
+#include "p0_root_open.hpp"
+#include "p2_enumeration.hpp"
+
+namespace palguard::b5 {
+namespace {
+
+using palguard::p0::FileIdentity;
+using palguard::p0::IdentitiesEqual;
+using palguard::p0::OpenChildRelative;
+using palguard::p0::QueryFileIdInfoTwice;
+using palguard::p0::QueryTagInfo;
+using palguard::p0::TagObservation;
+using palguard::p0::WinHandle;
+
+constexpr NTSTATUS kStatusObjectNameNotFound = static_cast<NTSTATUS>(0xC0000034U);
+constexpr NTSTATUS kStatusObjectPathNotFound = static_cast<NTSTATUS>(0xC000003AU);
+constexpr NTSTATUS kStatusNoSuchFile = static_cast<NTSTATUS>(0xC000000FU);
+constexpr NTSTATUS kStatusReparseEncountered = static_cast<NTSTATUS>(0xC000050BU);
+
+struct Object final { std::string locator; FileIdentity identity{}; std::uint32_t attributes=0, reparseTag=0; };
+struct Entry final {
+  std::string relativePath, objectKind;
+  FileIdentity identity{};
+  std::uint64_t byteSize=0, lastWriteTimeUtcFileTime=0;
+};
+struct Pass final {
+  Object volumeRoot{}, root{}; std::vector<Object> ancestors, paks, win64;
+  std::vector<Entry> paksEntries, win64Entries;
+  bool finalNameAvailable=false, finalNameMatches=false; std::vector<std::string> finalNameComponents;
+};
+struct Fixture final { std::wstring rootPath, driveRoot; std::vector<std::wstring> rootComponents; std::vector<std::string> rootComponentsUtf8; };
+
+[[nodiscard]] bool IsNotFound(const NTSTATUS status) noexcept {
+  return status==kStatusObjectNameNotFound || status==kStatusObjectPathNotFound || status==kStatusNoSuchFile;
+}
+[[nodiscard]] bool IsAsciiSafe(const std::wstring_view value) noexcept {
+  if (value.empty() || value.size()>255U) return false;
+  for (const wchar_t c:value) if (c<0x20 || c>0x7e || c==L'"' || c==L'\\') return false;
+  return true;
+}
+[[nodiscard]] std::string Narrow(const std::wstring_view value) noexcept {
+  std::string result; result.reserve(value.size());
+  for (const wchar_t c:value) { if (c>=0x80) return {}; result.push_back(static_cast<char>(c)); }
+  return result;
+}
+[[nodiscard]] std::string Escape(const std::string_view value) noexcept {
+  std::string result; result.reserve(value.size()+2U);
+  for (const unsigned char c:value) {
+    if (c=='\\' || c=='"') { result.push_back('\\'); result.push_back(static_cast<char>(c)); }
+    else if (c<0x20U) return {};
+    else result.push_back(static_cast<char>(c));
+  }
+  return result;
+}
+[[nodiscard]] bool ParseRelative(const std::wstring_view path, std::vector<std::wstring>& parts) noexcept {
+  parts.clear(); std::size_t cursor=0U;
+  while (cursor<path.size()) {
+    const std::size_t separator=path.find(L'\\',cursor); const std::size_t end=separator==std::wstring::npos?path.size():separator;
+    const std::wstring_view part(path.data()+cursor,end-cursor);
+    if (!IsAsciiSafe(part) || part==L"." || part==L"..") return false;
+    parts.emplace_back(part);
+    if (separator==std::wstring::npos) break;
+    cursor=separator+1U;
+  }
+  return !parts.empty();
+}
+[[nodiscard]] bool ParseDosPath(const std::wstring_view path, std::vector<std::wstring>& components) noexcept {
+  components.clear();
+  if (path.size()<4U || path[1]!=L':' || path[2]!=L'\\' ||
+      !((path[0]>=L'A'&&path[0]<=L'Z')||(path[0]>=L'a'&&path[0]<=L'z'))) return false;
+  std::size_t cursor=3U;
+  while (cursor<path.size()) {
+    const std::size_t separator=path.find(L'\\',cursor); const std::size_t end=separator==std::wstring::npos?path.size():separator;
+    const std::wstring_view component(path.data()+cursor,end-cursor);
+    if (!IsAsciiSafe(component) || component==L"." || component==L".." || component.find(L':')!=std::wstring::npos) return false;
+    components.emplace_back(component);
+    if (separator==std::wstring::npos) break;
+    cursor=separator+1U; if (cursor==path.size()) return false;
+  }
+  return !components.empty();
+}
+[[nodiscard]] bool RemoveExpected(std::wstring& path,const std::wstring_view name) noexcept {
+  const std::size_t separator=path.find_last_of(L"\\/");
+  if (separator==std::wstring::npos || path.substr(separator+1U)!=name) return false;
+  path.resize(separator); return true;
+}
+[[nodiscard]] bool DeriveFixture(Fixture& fixture) noexcept {
+  std::array<wchar_t,32768> module{}; const DWORD length=GetModuleFileNameW(nullptr,module.data(),static_cast<DWORD>(module.size()));
+  if (length==0U || length>=module.size()) return false;
+  std::wstring path(module.data(),length); const std::size_t separator=path.find_last_of(L"\\/");
+  const std::wstring moduleName = separator == std::wstring::npos ? std::wstring{} : path.substr(separator + 1U);
+  if (separator==std::wstring::npos || (moduleName!=L"b5_observer.exe" && moduleName!=L"b1_helper.exe")) return false;
+  path.resize(separator);
+  if (!RemoveExpected(path,L"Release") || (!RemoveExpected(path,L"b5") && !RemoveExpected(path,L"b1")) || !RemoveExpected(path,L"windows-primitive-p0-build") || !RemoveExpected(path,L"tmp")) return false;
+  fixture.rootPath=path+L"\\tmp\\b5-native-observer-fixture\\approved-root";
+  if (!ParseDosPath(fixture.rootPath,fixture.rootComponents) || fixture.rootComponents.size()<3U || fixture.rootComponents.back()!=L"approved-root") return false;
+  fixture.driveRoot=fixture.rootPath.substr(0U,3U); fixture.rootComponentsUtf8.reserve(fixture.rootComponents.size());
+  for (const std::wstring& component:fixture.rootComponents) { const std::string narrow=Narrow(component); if (narrow.empty()) return false; fixture.rootComponentsUtf8.push_back(narrow); }
+  return true;
+}
+[[nodiscard]] bool DeriveRoot(const std::string_view locator, Fixture& fixture) noexcept {
+  if (locator.empty() || locator.size() > 32768U) return false;
+  std::wstring wide;
+  wide.reserve(locator.size());
+  for (const unsigned char character : locator) {
+    if (character < 0x20U || character >= 0x80U) return false;
+    wide.push_back(static_cast<wchar_t>(character));
+  }
+  if (!ParseDosPath(wide, fixture.rootComponents) || fixture.rootComponents.empty()) return false;
+  fixture.rootPath = std::move(wide);
+  fixture.driveRoot = fixture.rootPath.substr(0U, 3U);
+  fixture.rootComponentsUtf8.reserve(fixture.rootComponents.size());
+  for (const std::wstring& component : fixture.rootComponents) {
+    const std::string narrow = Narrow(component);
+    if (narrow.empty()) return false;
+    fixture.rootComponentsUtf8.push_back(narrow);
+  }
+  return true;
+}
+[[nodiscard]] bool ObserveCase(const HANDLE handle,ErrorCode& error) noexcept {
+  FILE_CASE_SENSITIVE_INFORMATION info{};
+  if (!GetFileInformationByHandleEx(handle,FileCaseSensitiveInfo,&info,sizeof(info))) { error=ErrorCode::CaseSensitiveStateUnknown; return false; }
+  if (info.Flags!=0U) { error=ErrorCode::CaseSensitiveStateRejected; return false; }
+  return true;
+}
+[[nodiscard]] bool EnsureNonInheritable(const WinHandle& handle, ErrorCode& error) noexcept {
+  DWORD flags = 0U;
+  if (!GetHandleInformation(handle.get(), &flags)) { error = ErrorCode::NativeApiFailure; return false; }
+  if ((flags & HANDLE_FLAG_INHERIT) != 0U) {
+    if (!SetHandleInformation(handle.get(), HANDLE_FLAG_INHERIT, 0U) ||
+        !GetHandleInformation(handle.get(), &flags) || (flags & HANDLE_FLAG_INHERIT) != 0U) {
+      error = ErrorCode::NativeApiFailure;
+      return false;
+    }
+  }
+  return true;
+}
+[[nodiscard]] bool ObserveObject(const WinHandle& handle,const std::string_view locator,const std::string_view expectedKind,
+                                 const FileIdentity& volume,Object& object,ErrorCode& error) noexcept {
+  if (!EnsureNonInheritable(handle, error)) return false;
+  const TagObservation tag=QueryTagInfo(handle.get()); if (!tag.success) { error=ErrorCode::NativeApiFailure; return false; }
+  const bool directory=(tag.fileAttributes&FILE_ATTRIBUTE_DIRECTORY)!=0U;
+  if ((tag.fileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)!=0U || tag.reparseTag!=0U) { error=ErrorCode::ReparseRejected; return false; }
+  if ((expectedKind=="directory")!=directory) { error=ErrorCode::WrongObjectKind; return false; }
+  if (!ObserveCase(handle.get(),error)) return false;
+  const palguard::p0::IdentityPairResult identity=QueryFileIdInfoTwice(handle.get());
+  if (!identity.success) { error=ErrorCode::NativeApiFailure; return false; }
+  if (!identity.identical) { error=ErrorCode::IdentityMismatch; return false; }
+  if (volume.volumeSerialNumber!=0U && identity.first.volumeSerialNumber!=volume.volumeSerialNumber) { error=ErrorCode::VolumeMismatch; return false; }
+  object.locator=std::string(locator); object.identity=identity.first; object.attributes=tag.fileAttributes; object.reparseTag=tag.reparseTag; return true;
+}
+[[nodiscard]] bool OpenObject(const WinHandle& parent,const std::wstring_view component,const std::string_view expectedKind,
+                              const FileIdentity& volume,Object& object,WinHandle& child,ErrorCode& error,const bool missingIsAllowed=false) noexcept {
+  palguard::p0::ChildOpenResult opened=OpenChildRelative(parent,component,expectedKind);
+  if (!opened.success) {
+    if (opened.rawNtStatus==static_cast<std::int32_t>(kStatusReparseEncountered) ||
+        (opened.tag.success && ((opened.tag.fileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)!=0U || opened.tag.reparseTag!=0U))) error=ErrorCode::ReparseRejected;
+    else if (missingIsAllowed && IsNotFound(static_cast<NTSTATUS>(opened.rawNtStatus))) error=ErrorCode::RequiredObjectMissing;
+    else if (opened.error.family==palguard::p0::ErrorFamily::ObjectTypeRejected) error=ErrorCode::WrongObjectKind;
+    else error=ErrorCode::NativeApiFailure;
+    return false;
+  }
+  child=std::move(opened.handle); return ObserveObject(child,Narrow(component),expectedKind,volume,object,error);
+}
+[[nodiscard]] bool OpenEnumerableDirectory(const WinHandle& parent,const std::wstring_view component,
+                                           const FileIdentity& volume,Object& object,WinHandle& child,
+                                           ErrorCode& error) noexcept {
+  Object validated{};
+  WinHandle validationHandle;
+  if (!OpenObject(parent,component,"directory",volume,validated,validationHandle,error,true)) return false;
+  palguard::p0::P2DirectoryOpenResult opened=palguard::p0::OpenP2DirectoryRelative(parent,component);
+  if (!opened.success) {
+    error=ErrorCode::NativeApiFailure;
+    return false;
+  }
+  child=std::move(opened.handle);
+  if (!ObserveObject(child,Narrow(component),"directory",volume,object,error)) return false;
+  if (!IdentitiesEqual(validated.identity,object.identity)) { error=ErrorCode::IdentityMismatch; return false; }
+  if (!validationHandle.Close()) { error=ErrorCode::NativeApiFailure; return false; }
+  return true;
+}
+[[nodiscard]] bool BootstrapVolume(const std::wstring& driveRoot,WinHandle& handle,Object& object,ErrorCode& error) noexcept {
+  const HANDLE raw=CreateFileW(driveRoot.c_str(),FILE_READ_ATTRIBUTES|FILE_TRAVERSE|SYNCHRONIZE,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+  if (raw==INVALID_HANDLE_VALUE) { error=ErrorCode::NativeApiFailure; return false; }
+  handle=WinHandle(raw); return ObserveObject(handle,Narrow(driveRoot.substr(0U,2U)),"directory",FileIdentity{},object,error);
+}
+[[nodiscard]] bool FinalPathCorrelation(const WinHandle& handle,const std::wstring& expected,Pass& pass,ErrorCode& error) noexcept {
+  std::array<wchar_t,32768> buffer{}; const DWORD length=GetFinalPathNameByHandleW(handle.get(),buffer.data(),static_cast<DWORD>(buffer.size()),FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);
+  if (length==0U || length>=buffer.size()) { error=ErrorCode::FinalNameCorrelationFailed; return false; }
+  std::wstring actual(buffer.data(),length);
+  if (actual.rfind(L"\\\\?\\",0U)!=0U) { error=ErrorCode::FinalNameCorrelationFailed; return false; }
+  actual.erase(0U,4U);
+  if (actual.rfind(L"\\\\",0U)==0U || actual.rfind(L"\\.",0U)==0U || actual.size()<3U || actual[1]!=L':' || actual[2]!=L'\\' || actual[0]!=expected[0]) { error=ErrorCode::FinalNameCorrelationFailed; return false; }
+  pass.finalNameAvailable=true; pass.finalNameMatches=CompareStringOrdinal(actual.c_str(),-1,expected.c_str(),-1,TRUE)==CSTR_EQUAL;
+  std::vector<std::wstring> finalComponents;
+  if (!pass.finalNameMatches || !ParseDosPath(actual,finalComponents)) { error=ErrorCode::FinalNameCorrelationFailed; return false; }
+  for (const std::wstring& component : finalComponents) pass.finalNameComponents.push_back(Narrow(component));
+  if (pass.finalNameComponents.size() != finalComponents.size()) { error=ErrorCode::FinalNameCorrelationFailed; return false; }
+  return true;
+}
+[[nodiscard]] bool ObserveDirectEntries(const WinHandle& directory,
+                                        const std::string_view relativeDirectory, const FileIdentity& volume,
+                                        std::vector<Entry>& entries, ErrorCode& error) noexcept {
+  entries.clear();
+  const palguard::p0::B1DirectoryObservation listing = palguard::p0::ObserveP2DirectoryBounded(directory, 128U);
+  if (!listing.success || !listing.complete || listing.entries.size() > 128U) {
+    error = listing.error.family == palguard::p0::ErrorFamily::ObservationLimitExceeded
+              ? ErrorCode::EnumerationLimitExceeded : ErrorCode::NativeApiFailure;
+    return false;
+  }
+  for (const palguard::p0::B1EntryObservation& listed : listing.entries) {
+      const std::wstring name(listed.component.begin(), listed.component.end());
+      if (!IsAsciiSafe(name) || listed.reopenedObjectKind.empty()) { error = ErrorCode::NativeApiFailure; return false; }
+      const std::string narrow = Narrow(name);
+      const std::string_view kind = listed.reopenedObjectKind == "directory" ? "directory" : "file";
+      Object object{}; WinHandle child;
+      if (!OpenObject(directory, name, kind, volume, object, child, error, false)) return false;
+      FILE_STANDARD_INFO standard{}; FILE_BASIC_INFO basic{};
+      if (!GetFileInformationByHandleEx(child.get(), FileStandardInfo, &standard, sizeof(standard)) ||
+          !GetFileInformationByHandleEx(child.get(), FileBasicInfo, &basic, sizeof(basic))) {
+        error = ErrorCode::NativeApiFailure; return false;
+      }
+      Entry entry;
+      entry.relativePath = std::string(relativeDirectory) + "\\" + narrow;
+      entry.objectKind = std::string(kind);
+      entry.identity = object.identity;
+      entry.byteSize = standard.EndOfFile.QuadPart < 0 ? 0U : static_cast<std::uint64_t>(standard.EndOfFile.QuadPart);
+      entry.lastWriteTimeUtcFileTime = basic.LastWriteTime.QuadPart < 0 ? 0U : static_cast<std::uint64_t>(basic.LastWriteTime.QuadPart);
+      entries.push_back(std::move(entry));
+      if (!child.Close()) { error = ErrorCode::NativeApiFailure; return false; }
+  }
+  std::sort(entries.begin(), entries.end(), [](const Entry& left, const Entry& right) { return left.relativePath < right.relativePath; });
+  for (std::size_t index = 1U; index < entries.size(); ++index) {
+    std::string left = entries[index - 1U].relativePath;
+    std::string right = entries[index].relativePath;
+    std::transform(left.begin(), left.end(), left.begin(), [](const char value) { return static_cast<char>(std::tolower(static_cast<unsigned char>(value))); });
+    std::transform(right.begin(), right.end(), right.begin(), [](const char value) { return static_cast<char>(std::tolower(static_cast<unsigned char>(value))); });
+    if (left == right) { error = ErrorCode::NativeApiFailure; return false; }
+  }
+  return true;
+}
+[[nodiscard]] bool ObservePass(const Fixture& fixture,Pass& pass,std::vector<std::string>& probes,
+                               const bool includeProbes, ErrorCode& error) noexcept {
+  WinHandle volume; if (!BootstrapVolume(fixture.driveRoot,volume,pass.volumeRoot,error)) return false;
+  const FileIdentity volumeIdentity=pass.volumeRoot.identity; pass.ancestors.push_back(pass.volumeRoot); WinHandle parent;
+  for (std::size_t index=0U;index<fixture.rootComponents.size();++index) {
+    Object object{}; WinHandle child; const WinHandle& base=index==0U?volume:parent;
+    if (!OpenObject(base,fixture.rootComponents[index],"directory",volumeIdentity,object,child,error,true)) return false;
+    if (index+1U==fixture.rootComponents.size()) { pass.root=object; if (!FinalPathCorrelation(child,fixture.rootPath,pass,error)) return false; parent=std::move(child); }
+    else { pass.ancestors.push_back(object); parent=std::move(child); }
+  }
+  const auto openChain=[&](const std::wstring_view first,const std::wstring_view second,const std::wstring_view third,
+                           std::vector<Object>& output, std::vector<Entry>& entries) noexcept {
+    output.clear(); WinHandle one,two,three; Object a{},b{},c{};
+    if (!OpenObject(parent,first,"directory",volumeIdentity,a,one,error,true) ||
+        !OpenObject(one,second,"directory",volumeIdentity,b,two,error,true) ||
+        !OpenEnumerableDirectory(two,third,volumeIdentity,c,three,error)) return false;
+    a.locator=Narrow(first); b.locator=a.locator+"\\"+Narrow(second); c.locator=b.locator+"\\"+Narrow(third); output={a,b,c};
+    return includeProbes || ObserveDirectEntries(three, c.locator, volumeIdentity, entries, error);
+  };
+  if (!openChain(L"Pal",L"Content",L"Paks",pass.paks,pass.paksEntries) || !openChain(L"Pal",L"Binaries",L"Win64",pass.win64,pass.win64Entries)) return false;
+  const auto probe=[&](const std::wstring_view path,const std::string_view expectedKind) noexcept {
+    std::vector<std::wstring> parts; if (!ParseRelative(path,parts)) { error=ErrorCode::ContradictionQueryFailed; return false; }
+    WinHandle current; const WinHandle* base=&parent;
+    for (std::size_t index=0U;index<parts.size();++index) {
+      const bool final=index+1U==parts.size(); const std::string_view kind=final?expectedKind:"directory";
+      palguard::p0::ChildOpenResult opened=OpenChildRelative(*base,parts[index],kind);
+      if (!opened.success) { if (IsNotFound(static_cast<NTSTATUS>(opened.rawNtStatus))) { return true; } if (opened.rawNtStatus==static_cast<std::int32_t>(kStatusReparseEncountered) || (opened.tag.success && ((opened.tag.fileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)!=0U || opened.tag.reparseTag!=0U))) error=ErrorCode::ReparseRejected; else error=ErrorCode::ContradictionQueryFailed; return false; }
+      current=std::move(opened.handle); Object object{}; if (!ObserveObject(current,Narrow(parts[index]),kind,volumeIdentity,object,error)) { if (error!=ErrorCode::ReparseRejected) error=ErrorCode::ContradictionQueryFailed; return false; }
+      base=&current;
+    }
+    error=ErrorCode::ContradictionPresent; return false;
+  };
+  if (includeProbes) {
+    if (!probe(L"PalServer.exe","file")) return false; probes.push_back("absent");
+    if (!probe(L"Mods\\Workshop","directory")) return false; probes.push_back("absent");
+    if (!probe(L"Mods\\ManagedMods","directory")) return false; probes.push_back("absent");
+    if (!probe(L"Content\\Pal\\Binaries\\WinGDK","directory")) return false; probes.push_back("absent");
+  }
+  return true;
+}
+[[nodiscard]] std::string HexId(const std::array<std::uint8_t,16>& value) noexcept { constexpr char digits[]="0123456789abcdef"; std::string result(32U,'0'); for (std::size_t i=0U;i<value.size();++i) { result[i*2U]=digits[(value[i]>>4U)&0x0fU]; result[i*2U+1U]=digits[value[i]&0x0fU]; } return result; }
+[[nodiscard]] std::string HexVolume(const std::uint64_t value) noexcept { constexpr char digits[]="0123456789abcdef"; std::string result(16U,'0'); for (std::size_t i=0U;i<result.size();++i) result[i]=digits[(value>>((15U-i)*4U))&0x0fU]; return result; }
+[[nodiscard]] std::string IdentityJson(const FileIdentity& identity) noexcept { return std::string(R"({"volumeSerialNumber":")")+HexVolume(identity.volumeSerialNumber)+R"(","fileId128":")"+HexId(identity.fileId128)+R"("})"; }
+[[nodiscard]] std::string ObjectJson(const Object& object) noexcept {
+  return std::string(R"({"locator":")")+Escape(object.locator)+R"(","objectKind":"directory","reparse":"absent","fileAttributes":)"+
+         std::to_string(object.attributes)+R"(,"reparseTag":)"+std::to_string(object.reparseTag)+R"(,"identity":)"+
+         IdentityJson(object.identity)+R"(,"volumeSerialNumber":")"+HexVolume(object.identity.volumeSerialNumber)+R"(","epoch":"b5-pass-epoch-1"})";
+}
+[[nodiscard]] std::string SnapshotJson(const Pass& pass) noexcept {
+  std::string result = R"({"epoch":"b5-pass-epoch-1","root":)";
+  result += IdentityJson(pass.root.identity);
+  result += R"(,"markers":{"Pal":)" + IdentityJson(pass.paks[0].identity);
+  result += ",\"" + Escape("Pal\\Content") + "\":" + IdentityJson(pass.paks[1].identity);
+  result += ",\"" + Escape("Pal\\Content\\Paks") + "\":" + IdentityJson(pass.paks[2].identity);
+  result += ",\"" + Escape("Pal\\Binaries") + "\":" + IdentityJson(pass.win64[1].identity);
+  result += ",\"" + Escape("Pal\\Binaries\\Win64") + "\":" + IdentityJson(pass.win64[2].identity);
+  result += R"(}})";
+  return result;
+}
+[[nodiscard]] std::string EntriesJson(const std::vector<Entry>& entries) noexcept {
+  std::string result = "[";
+  for (std::size_t index = 0U; index < entries.size(); ++index) {
+    if (index != 0U) result.push_back(',');
+    const Entry& entry = entries[index];
+    result += R"({"relativePath":")" + Escape(entry.relativePath) + R"(","objectKind":")" +
+               Escape(entry.objectKind) + R"(","byteSize":)" + std::to_string(entry.byteSize) +
+               R"(,"lastWriteTimeUtcFileTime":)" + std::to_string(entry.lastWriteTimeUtcFileTime) +
+               R"(,"identity":)" + IdentityJson(entry.identity) + "}";
+  }
+  result.push_back(']');
+  return result;
+}
+[[nodiscard]] std::string ChainJson(const std::string_view path,const std::vector<Object>& objects,const FileIdentity& root) noexcept {
+  std::string result=std::string(R"({"relativePath":")")+Escape(path)+R"(","rootIdentity":)"+IdentityJson(root)+R"(,"sameRoot":true,"components":[)";
+  for (std::size_t i=0U;i<objects.size();++i) { if (i!=0U) result.push_back(','); result+=ObjectJson(objects[i]); }
+  result+="]}"; return result;
+}
+[[nodiscard]] bool SameObject(const Object& left, const Object& right) noexcept {
+  return IdentitiesEqual(left.identity, right.identity) && left.attributes == right.attributes &&
+         left.reparseTag == right.reparseTag;
+}
+[[nodiscard]] bool SameEntries(const std::vector<Entry>& left, const std::vector<Entry>& right) noexcept {
+  if (left.size() != right.size()) return false;
+  for (std::size_t index = 0U; index < left.size(); ++index) {
+    if (left[index].relativePath != right[index].relativePath || left[index].objectKind != right[index].objectKind ||
+        !IdentitiesEqual(left[index].identity, right[index].identity) ||
+        left[index].byteSize != right[index].byteSize ||
+        left[index].lastWriteTimeUtcFileTime != right[index].lastWriteTimeUtcFileTime) return false;
+  }
+  return true;
+}
+
+}  // namespace
+
+const char* ErrorCodeName(const ErrorCode code) noexcept {
+  switch (code) {
+    case ErrorCode::RequiredObjectMissing:return "REQUIRED_OBJECT_MISSING"; case ErrorCode::WrongObjectKind:return "WRONG_OBJECT_KIND"; case ErrorCode::ReparseRejected:return "REPARSE_REJECTED"; case ErrorCode::UnsupportedFilesystem:return "UNSUPPORTED_FILESYSTEM"; case ErrorCode::UnsupportedVolumeType:return "UNSUPPORTED_VOLUME_TYPE"; case ErrorCode::CaseSensitiveStateRejected:return "CASE_SENSITIVE_STATE_REJECTED"; case ErrorCode::CaseSensitiveStateUnknown:return "CASE_SENSITIVE_STATE_UNKNOWN"; case ErrorCode::IdentityMismatch:return "IDENTITY_MISMATCH"; case ErrorCode::VolumeMismatch:return "VOLUME_MISMATCH"; case ErrorCode::FinalNameCorrelationFailed:return "FINAL_NAME_CORRELATION_FAILED"; case ErrorCode::ContradictionPresent:return "CONTRADICTION_PRESENT"; case ErrorCode::ContradictionQueryFailed:return "CONTRADICTION_QUERY_FAILED"; case ErrorCode::InitialConfirmationDrift:return "INITIAL_CONFIRMATION_DRIFT"; case ErrorCode::TargetChangedDuringScan:return "TARGET_CHANGED_DURING_SCAN"; case ErrorCode::NativeApiFailure:return "NATIVE_API_FAILURE"; case ErrorCode::FixtureContextInvalid:return "FIXTURE_CONTEXT_INVALID"; case ErrorCode::HostTupleUnsupported:return "HOST_TUPLE_UNSUPPORTED";
+  }
+  return "NATIVE_API_FAILURE";
+}
+
+[[nodiscard]] bool ObserveWindowsRootAt(const TrustedHostTuple& host, const Fixture& fixture,
+                                        const std::string_view operation, const bool includeProbes,
+                                        std::string& payload,
+                                        ErrorCode& error) noexcept {
+  payload.clear(); error=ErrorCode::NativeApiFailure;
+  try {
+    if (host.majorVersion != 10U || host.minorVersion != 0U || host.buildNumber != 26200U ||
+        host.productType == nullptr || host.nativeMachine == nullptr ||
+        std::string_view(host.productType) != "workstation" ||
+        std::string_view(host.nativeMachine) != "amd64") {
+      error = ErrorCode::HostTupleUnsupported;
+      return false;
+    }
+    WinHandle check; const HANDLE raw=CreateFileW(fixture.driveRoot.c_str(),FILE_READ_ATTRIBUTES|SYNCHRONIZE,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,nullptr); if (raw==INVALID_HANDLE_VALUE) { error=ErrorCode::NativeApiFailure; return false; } check=WinHandle(raw); if (!EnsureNonInheritable(check,error)) return false;
+    wchar_t filesystem[32]{}; DWORD serial=0U,maximum=0U,flags=0U; if (!GetVolumeInformationByHandleW(check.get(),nullptr,0U,&serial,&maximum,&flags,filesystem,32U)) { error=ErrorCode::NativeApiFailure; return false; }
+    if (CompareStringOrdinal(filesystem,-1,L"NTFS",-1,TRUE)!=CSTR_EQUAL) { error=ErrorCode::UnsupportedFilesystem; return false; }
+    if (GetDriveTypeW(fixture.driveRoot.c_str())!=DRIVE_FIXED) { error=ErrorCode::UnsupportedVolumeType; return false; }
+    Pass initial,confirmation; std::vector<std::string> initialProbes,confirmationProbes;
+    if (!ObservePass(fixture,initial,initialProbes,includeProbes,error)) return false; if (!ObservePass(fixture,confirmation,confirmationProbes,includeProbes,error)) return false;
+    if (!SameObject(initial.root,confirmation.root)||!SameObject(initial.volumeRoot,confirmation.volumeRoot)||
+        initial.ancestors.size()!=confirmation.ancestors.size()||initialProbes!=confirmationProbes||
+        initial.paks.size()!=3U||confirmation.paks.size()!=3U||initial.win64.size()!=3U||confirmation.win64.size()!=3U||
+        initial.finalNameAvailable!=confirmation.finalNameAvailable||initial.finalNameMatches!=confirmation.finalNameMatches||
+        initial.finalNameComponents!=confirmation.finalNameComponents) { error=ErrorCode::InitialConfirmationDrift; return false; }
+    for (std::size_t i=0U;i<initial.ancestors.size();++i) if (!SameObject(initial.ancestors[i],confirmation.ancestors[i])) { error=ErrorCode::InitialConfirmationDrift; return false; }
+    for (std::size_t i=0U;i<3U;++i) if (!SameObject(initial.paks[i],confirmation.paks[i])||!SameObject(initial.win64[i],confirmation.win64[i])) { error=ErrorCode::InitialConfirmationDrift; return false; }
+    if (!includeProbes && (!SameEntries(initial.paksEntries, confirmation.paksEntries) ||
+                           !SameEntries(initial.win64Entries, confirmation.win64Entries))) {
+      error = ErrorCode::TargetChangedDuringScan;
+      return false;
+    }
+    const std::string locator=Escape(Narrow(fixture.rootPath)); if (locator.empty()) { error=ErrorCode::FixtureContextInvalid; return false; }
+    payload = R"({"protocolVersion":1,"operation":")";
+    payload += operation;
+    payload += R"(","status":"ok","complete":true,"host":{"majorVersion":)";
+    payload += std::to_string(host.majorVersion);
+    payload += R"(,"minorVersion":)" + std::to_string(host.minorVersion);
+    payload += R"(,"buildNumber":)" + std::to_string(host.buildNumber);
+    payload += R"(,"productType":")" + std::string(host.productType);
+    payload += R"(","nativeMachine":")" + std::string(host.nativeMachine);
+    payload += R"("},"rootLocator":")" + locator;
+    payload += R"(","environment":{"windowsVersion":"Windows 11","architecture":"x64","driveType":"local-fixed","filesystem":"NTFS","namespace":"DOS","network":false,"caseSensitive":false},"pathEvidence":{"namespace":"DOS","drive":")";
+    payload += Escape(Narrow(fixture.rootPath.substr(0U,2U)));
+    payload += R"(","components":[)";
+    for (std::size_t i=0U;i<fixture.rootComponentsUtf8.size();++i) { if (i!=0U) payload.push_back(','); payload+="\""+Escape(fixture.rootComponentsUtf8[i])+"\""; }
+    payload+=R"(],"finalNameComponents":[)"; for (std::size_t i=0U;i<initial.finalNameComponents.size();++i) { if (i!=0U) payload.push_back(','); payload+="\""+Escape(initial.finalNameComponents[i])+"\""; }
+    payload+=R"(],"finalNameAvailable":true,"finalNameMatches":true,"aliasSubstitution":false,"unicodeAmbiguity":false},"root":)"+ObjectJson(initial.root)+R"(,"ancestors":[)"; for (std::size_t i=0U;i<initial.ancestors.size();++i) { if (i!=0U) payload.push_back(','); payload+=ObjectJson(initial.ancestors[i]); }
+    const std::string probeTail = R"(,"state":"absent","objectKind":"none","reparse":"absent","epoch":"b5-pass-epoch-1"})";
+    const std::string contradictionProbes = includeProbes
+      ? std::string("[{\"relativePath\":\"PalServer.exe\"") + probeTail + ",{\"relativePath\":\"" + Escape("Mods\\Workshop") + "\"" + probeTail + ",{\"relativePath\":\"" + Escape("Mods\\ManagedMods") + "\"" + probeTail + ",{\"relativePath\":\"" + Escape("Content\\Pal\\Binaries\\WinGDK") + "\"" + probeTail + "]"
+      : "[]";
+    const std::string entrySuffix = includeProbes
+      ? std::string{}
+      : std::string(R"(,"initialEntries":{"contentPaks":)") + EntriesJson(initial.paksEntries) +
+        R"(,"binariesWin64":)" + EntriesJson(initial.win64Entries) + R"(},"confirmationEntries":{"contentPaks":)" +
+        EntriesJson(confirmation.paksEntries) + R"(,"binariesWin64":)" + EntriesJson(confirmation.win64Entries) + "}";
+    payload+=R"(],"requiredChains":{"palContentPaks":)"+ChainJson("Pal\\Content\\Paks",initial.paks,initial.root.identity)+R"(,"palBinariesWin64":)"+ChainJson("Pal\\Binaries\\Win64",initial.win64,initial.root.identity)+R"(},"contradictionProbes":)"+contradictionProbes+R"(,"initialSnapshot":)"+SnapshotJson(initial)+R"(,"confirmationSnapshot":)"+SnapshotJson(confirmation)+R"()"+entrySuffix+R"(,"evidenceLevel":"E1"})";
+    if (payload.size()>1024U*1024U) { payload.clear(); error=ErrorCode::NativeApiFailure; return false; }
+    return true;
+  } catch (...) { payload.clear(); error=ErrorCode::NativeApiFailure; return false; }
+}
+
+bool ObserveWindowsRoot(const TrustedHostTuple& host, std::string& payload, ErrorCode& error) noexcept {
+  Fixture fixture;
+  if (!DeriveFixture(fixture)) { payload.clear(); error = ErrorCode::FixtureContextInvalid; return false; }
+  return ObserveWindowsRootAt(host, fixture, "observe-windows-root", true, payload, error);
+}
+
+bool ObservePalworldRoot(const TrustedHostTuple& host, const std::string& rootPath,
+                         std::string& payload, ErrorCode& error) noexcept {
+  Fixture fixture;
+  if (!DeriveRoot(rootPath, fixture)) { payload.clear(); error = ErrorCode::FixtureContextInvalid; return false; }
+  return ObserveWindowsRootAt(host, fixture, "observe-palworld-root", false, payload, error);
+}
+
+}  // namespace palguard::b5

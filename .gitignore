@@ -3,10 +3,10 @@ node_modules/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
-package-lock.json
 
 # Build and Outputs
 dist/
+dist-tauri/
 out/
 build/
 *.exe
@@ -40,6 +40,10 @@ tmp/
 .eslintcache
 .stylelintcache
 .vite-inspect
+
+# Tauri generated files
+src-tauri/target/
+src-tauri/gen/
 
 # Beads / Dolt files (added by bd init)
 .dolt/
