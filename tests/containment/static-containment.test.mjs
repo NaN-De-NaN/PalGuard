@@ -172,13 +172,13 @@ test('preload is side-effect-free and exposes no renderer bridge', () => {
   assert.doesNotMatch(preloadTypes, /(?:ElectronAPI|interface Window|\belectron\b|\bapi\b)/)
 })
 
-test('Tauri renderer exposes only the bounded read-only MVP-2 scan operation', () => {
+test('Tauri renderer exposes only the bounded read-only MVP-3 scan operation', () => {
   const app = readRepositoryFile('src/renderer/src/App.tsx')
   const environment = readRepositoryFile('src/renderer/src/env.d.ts')
 
   assert.match(app, /from '@tauri-apps\/api\/core'/)
   assert.match(app, /from '@tauri-apps\/plugin-dialog'/)
-  assert.match(app, /open\(\{ directory: true, multiple: false/)
+  assert.match(app, /open\(\{[\s\S]*directory: true,[\s\S]*multiple: false/)
   assert.match(app, /invoke<ScanResult>\('scan_steam_client'/)
   assert.match(app, /request:\s*\{\s*candidateRoot\s*\}/)
   assert.match(app, /Palworld is stopped/)
@@ -194,14 +194,15 @@ test('Tauri renderer exposes only the bounded read-only MVP-2 scan operation', (
   assert.doesNotMatch(environment, /(?:interface Window|\belectron\b|\bapi\b|IAPI)/)
 })
 
-test('Tauri backend keeps MVP-2 filesystem authority fixed, bounded, and read-only', () => {
+test('Tauri backend keeps MVP-3 filesystem authority fixed, bounded, and read-only', () => {
   const backend = readRepositoryFile('src-tauri/src/lib.rs')
+  const inventory = readRepositoryFile('src-tauri/src/inventory.rs')
   const runtime = backend.split('#[cfg(test)]')[0]
   const cargo = readRepositoryFile('src-tauri/Cargo.toml')
   assert.match(runtime, /MVP1_FIXTURE_LOCATOR: &str = "repo:\/\/fixtures\/mvp1-steam-client"/)
   assert.match(runtime, /candidate_root\.len\(\) > 32_768/)
   assert.match(runtime, /observe-palworld-root/)
-  assert.match(runtime, /const DEFAULT_MAX_OBSERVATIONS: usize = 32/)
+  assert.match(runtime, /const DEFAULT_MAX_OBSERVATIONS: usize = 128/)
   assert.match(runtime, /const MAX_DIRECTORY_ENTRIES_PER_AREA: usize = 64/)
   assert.match(runtime, /FILE_ATTRIBUTE_REPARSE_POINT/)
   assert.match(runtime, /fs::symlink_metadata\(path\)/)
@@ -210,6 +211,8 @@ test('Tauri backend keeps MVP-2 filesystem authority fixed, bounded, and read-on
   assert.match(runtime, /fs::read_dir\(&directory\)/)
   assert.match(runtime, /generate_handler!\[scan_steam_client_command\]/)
   assert.doesNotMatch(runtime, /(?:fs::write|File::create|OpenOptions|create_dir|remove_file|remove_dir|fs::rename)/)
+  assert.doesNotMatch(runtime, /(?:Pal\\\\Saved|SaveGames)/)
+  assert.doesNotMatch(inventory, /(?:Pal\\\\Saved|SaveGames|fs::|std::process|Command::new)/)
   assert.match(cargo, /tauri-plugin-dialog/)
 })
 

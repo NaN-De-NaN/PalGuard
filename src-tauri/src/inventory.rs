@@ -1,0 +1,799 @@
+//! Bounded, read-only MOD inventory classification.
+//!
+//! This module deliberately accepts observations rather than filesystem paths or
+//! handles.  The caller owns the observation boundary; these functions only map
+//! already-bounded evidence into candidate DTOs.  No result grants ownership,
+//! compatibility, enablement, conflict-winner, or mutation authority.
+
+use serde::Serialize;
+use std::collections::HashSet;
+
+const PAKS_ROOT: &str = "pal\\content\\paks";
+const MANUAL_MODS_ROOT: &str = "pal\\content\\paks\\mods";
+const LOGIC_MODS_ROOT: &str = "pal\\content\\paks\\logicmods";
+const CURRENT_UE4SS_ROOT: &str = "pal\\binaries\\win64\\ue4ss";
+const LEGACY_UE4SS_ROOT: &str = "pal\\binaries\\win64";
+const PALSCHEMA_ROOT: &str = "pal\\binaries\\win64\\ue4ss\\mods\\palschema";
+const MEMBER_VARIABLE_LAYOUT: &str = "pal\\binaries\\win64\\ue4ss\\membervariablelayout.ini";
+const IN_ROOT_WORKSHOP: &str = "pal\\content\\paks\\~workshopmods";
+
+const PALSCHEMA_CATEGORIES: &[&str] = &[
+    "appearance",
+    "blueprints",
+    "buildings",
+    "enums",
+    "helpguide",
+    "items",
+    "pals",
+    "raw",
+    "skins",
+    "spawns",
+    "translations",
+];
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BoundedObservation {
+    pub relative_path: String,
+    pub kind: String,
+    pub status: String,
+    pub area: String,
+    pub byte_size: u64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct InventoryItem {
+    pub id: String,
+    pub technology_candidate: String,
+    pub relative_path: String,
+    pub kind: String,
+    pub validation_state: String,
+    pub evidence_summary: String,
+    pub diagnostics: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum DetectorStatus {
+    Complete,
+    Incomplete,
+    Failed,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectorResult {
+    pub detector: String,
+    pub status: DetectorStatus,
+    pub items: Vec<InventoryItem>,
+    pub diagnostics: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct InventoryResult {
+    pub complete: bool,
+    pub items: Vec<InventoryItem>,
+    pub diagnostics: Vec<String>,
+    pub detectors: Vec<DetectorResult>,
+}
+
+fn normalized(path: &str) -> String {
+    path.replace('/', "\\").to_ascii_lowercase()
+}
+
+fn basename(path: &str) -> &str {
+    path.rsplit(['\\', '/']).next().unwrap_or(path)
+}
+
+fn is_under(path: &str, root: &str) -> bool {
+    path == root
+        || path
+            .strip_prefix(root)
+            .is_some_and(|suffix| suffix.starts_with('\\'))
+}
+
+fn is_direct_child(path: &str, root: &str) -> bool {
+    let Some(suffix) = path.strip_prefix(root) else {
+        return false;
+    };
+    let Some(child) = suffix.strip_prefix('\\') else {
+        return false;
+    };
+    !child.is_empty() && !child.contains('\\')
+}
+
+fn is_pak_name(name: &str) -> bool {
+    name.ends_with(".pak") || name.ends_with(".pak.disabled")
+}
+
+fn is_observed(observation: &BoundedObservation) -> bool {
+    observation.status == "observed"
+}
+
+fn is_directory_observation(observation: &BoundedObservation) -> bool {
+    is_observed(observation) && observation.kind == "directory"
+}
+
+fn is_file_observation(observation: &BoundedObservation) -> bool {
+    is_observed(observation) && observation.kind != "directory"
+}
+
+fn is_pal_windows_pak(path: &str) -> bool {
+    matches!(
+        basename(path),
+        "pal-windows.pak" | "pal-windows.pak.disabled"
+    )
+}
+
+fn id_for(technology: &str, path: &str) -> String {
+    format!("{technology}:{path}")
+}
+
+fn item(
+    technology: &str,
+    observation: &BoundedObservation,
+    validation_state: &str,
+    evidence_summary: &str,
+    diagnostics: Vec<String>,
+) -> InventoryItem {
+    let path = observation.relative_path.replace('/', "\\");
+    InventoryItem {
+        id: id_for(technology, &normalized(&path)),
+        technology_candidate: technology.to_owned(),
+        relative_path: path,
+        kind: observation.kind.clone(),
+        validation_state: validation_state.to_owned(),
+        evidence_summary: evidence_summary.to_owned(),
+        diagnostics,
+    }
+}
+
+fn directory_item(
+    technology: &str,
+    path: &str,
+    validation_state: &str,
+    evidence_summary: &str,
+    diagnostics: Vec<String>,
+) -> InventoryItem {
+    let display_path = path.replace('/', "\\");
+    InventoryItem {
+        id: id_for(technology, &normalized(&display_path)),
+        technology_candidate: technology.to_owned(),
+        relative_path: display_path,
+        kind: "directory".to_owned(),
+        validation_state: validation_state.to_owned(),
+        evidence_summary: evidence_summary.to_owned(),
+        diagnostics,
+    }
+}
+
+fn complete(detector: &str, items: Vec<InventoryItem>, diagnostics: Vec<String>) -> DetectorResult {
+    DetectorResult {
+        detector: detector.to_owned(),
+        status: DetectorStatus::Complete,
+        items,
+        diagnostics,
+    }
+}
+
+/// Classify direct `.pak` and `.pak.disabled` children of the approved Paks root.
+/// `Pal-Windows.pak` is intentionally excluded because its name is a known game
+/// artifact, not evidence of a MOD.
+pub fn detect_manual_paks(observations: &[BoundedObservation]) -> DetectorResult {
+    let items = observations
+        .iter()
+        .filter(|observation| {
+            let path = normalized(&observation.relative_path);
+            is_file_observation(observation)
+                && (is_direct_child(&path, PAKS_ROOT)
+                || (is_under(&path, MANUAL_MODS_ROOT) && path != MANUAL_MODS_ROOT))
+                && is_pak_name(basename(&path))
+                && !is_pal_windows_pak(&path)
+        })
+        .map(|observation| {
+            item(
+                "manual-pak",
+                observation,
+                "candidate",
+                "Approved Pal/Content/Paks direct-child PAK-shaped artifact observed; format, ownership, and runtime state remain unverified.",
+                Vec::new(),
+            )
+        })
+        .collect();
+    complete("manualPak", items, Vec::new())
+}
+
+/// Classify PAK-shaped artifacts under the known LogicMods layout.  This is a
+/// candidate-level layout claim; no PAK parser or runtime loader is used.
+pub fn detect_logic_mods(observations: &[BoundedObservation]) -> DetectorResult {
+    let items = observations
+        .iter()
+        .filter(|observation| {
+            let path = normalized(&observation.relative_path);
+            is_file_observation(observation)
+                && is_under(&path, LOGIC_MODS_ROOT)
+                && path != LOGIC_MODS_ROOT
+                && is_pak_name(basename(&path))
+                && !is_pal_windows_pak(&path)
+        })
+        .map(|observation| {
+            item(
+                "logic-mod",
+                observation,
+                "candidate",
+                "PAK-shaped artifact observed under the known Pal/Content/Paks/LogicMods layout; internal mount semantics and runtime loading remain unverified.",
+                Vec::new(),
+            )
+        })
+        .collect();
+    complete("logicMods", items, Vec::new())
+}
+
+fn has_directory_path(observations: &[BoundedObservation], expected: &str) -> bool {
+    let expected = normalized(expected);
+    observations.iter().any(|observation| {
+        is_directory_observation(observation) && normalized(&observation.relative_path) == expected
+    })
+}
+
+fn has_file_path(observations: &[BoundedObservation], expected: &str) -> bool {
+    let expected = normalized(expected);
+    observations.iter().any(|observation| {
+        is_file_observation(observation) && normalized(&observation.relative_path) == expected
+    })
+}
+
+fn has_marker_in_root(observations: &[BoundedObservation], root: &str) -> bool {
+    let root = normalized(root);
+    observations.iter().any(|observation| {
+        let path = normalized(&observation.relative_path);
+        let in_root = is_direct_child(&path, &root);
+        let marker_kind = if basename(&path) == "mods" {
+            is_directory_observation(observation)
+        } else {
+            is_file_observation(observation)
+        };
+        in_root
+            && marker_kind
+            && matches!(
+                basename(&path),
+                "dwmapi.dll"
+                    | "ue4ss.dll"
+                    | "ue4ss-settings.ini"
+                    | "membervariablelayout.ini"
+                    | "mods"
+            )
+    })
+}
+
+fn ue4ss_item(observations: &[BoundedObservation], root: &str) -> Option<InventoryItem> {
+    let marker = has_marker_in_root(observations, root);
+    if !has_directory_path(observations, root) && !marker {
+        return None;
+    }
+    let fork_shaped = has_file_path(observations, MEMBER_VARIABLE_LAYOUT);
+    let (state, evidence) = if marker {
+        (
+            "structurally-observed",
+            if fork_shaped {
+                "Known UE4SS layout markers and MemberVariableLayout.ini observed; Palworld-fork-shaped lineage is only a candidate and runtime compatibility remains unverified."
+            } else {
+                "Known UE4SS layout markers observed; canonical-shaped lineage is only a candidate and runtime compatibility remains unverified."
+            },
+        )
+    } else {
+        (
+            "candidate",
+            "Known UE4SS layout directory observed without sufficient companion markers; loader lineage and runtime compatibility remain unknown.",
+        )
+    };
+    Some(directory_item("ue4ss", root, state, evidence, Vec::new()))
+}
+
+/// Recognize both legacy-flat and current `ue4ss/` working-directory layouts.
+pub fn detect_ue4ss(observations: &[BoundedObservation]) -> DetectorResult {
+    let mut items = Vec::new();
+    if let Some(item) = ue4ss_item(observations, LEGACY_UE4SS_ROOT) {
+        items.push(item);
+    }
+    if let Some(item) = ue4ss_item(observations, CURRENT_UE4SS_ROOT) {
+        items.push(item);
+    }
+
+    let mut diagnostics = Vec::new();
+    if items.len() > 1 {
+        diagnostics.push("AMBIGUOUS".to_owned());
+        diagnostics.push("DUPLICATE_LOADER_CANDIDATE".to_owned());
+        for candidate in &mut items {
+            candidate.diagnostics.push("AMBIGUOUS".to_owned());
+        }
+    }
+    let manual = items.iter().any(|candidate| {
+        normalized(&candidate.relative_path) == normalized(LEGACY_UE4SS_ROOT)
+            || normalized(&candidate.relative_path) == normalized(CURRENT_UE4SS_ROOT)
+    });
+    let official = observations.iter().any(|observation| {
+        is_under(
+            &normalized(&observation.relative_path),
+            "pal\\binaries\\win64\\mods\\nativemods\\ue4ss",
+        )
+    });
+    if manual && official {
+        diagnostics.push("DUPLICATE_LOADER_CANDIDATE".to_owned());
+    }
+    complete("ue4ss", items, diagnostics)
+}
+
+fn lua_main_path(path: &str) -> Option<(&str, String)> {
+    let path = normalized(path);
+    for root in [CURRENT_UE4SS_ROOT, LEGACY_UE4SS_ROOT] {
+        let prefix = format!("{root}\\mods\\");
+        let Some(suffix) = path.strip_prefix(&prefix) else {
+            continue;
+        };
+        let parts: Vec<&str> = suffix.split('\\').collect();
+        if parts.len() == 3
+            && !parts[0].is_empty()
+            && parts[1] == "scripts"
+            && parts[2] == "main.lua"
+        {
+            return Some((root, parts[0].to_owned()));
+        }
+    }
+    None
+}
+
+/// Lua is a candidate only when its canonical `Mods/<name>/Scripts/main.lua`
+/// shape is correlated with a known UE4SS layout marker.
+pub fn detect_lua(observations: &[BoundedObservation]) -> DetectorResult {
+    let items = observations
+        .iter()
+        .filter_map(|observation| {
+            let path = normalized(&observation.relative_path);
+            let (root, mod_name) = lua_main_path(&path)?;
+            if !is_file_observation(observation)
+                || (!has_directory_path(observations, root)
+                    && !has_marker_in_root(observations, root))
+            {
+                return None;
+            }
+            Some(item(
+                "lua",
+                observation,
+                "structurally-observed",
+                &format!(
+                    "UE4SS Mods/{mod_name}/Scripts/main.lua layout correlated with a known UE4SS candidate; script execution and enablement remain unverified."
+                ),
+                Vec::new(),
+            ))
+        })
+        .collect();
+    complete("lua", items, Vec::new())
+}
+
+pub fn detect_palschema(observations: &[BoundedObservation]) -> DetectorResult {
+    let schema_observation = observations.iter().find(|observation| {
+        is_directory_observation(observation)
+            && normalized(&observation.relative_path) == PALSCHEMA_ROOT
+    });
+    let Some(schema_observation) = schema_observation else {
+        return complete("palSchema", Vec::new(), Vec::new());
+    };
+    let mods_root = format!("{PALSCHEMA_ROOT}\\mods");
+    let has_mods = observations.iter().any(|observation| {
+        is_directory_observation(observation) && normalized(&observation.relative_path) == mods_root
+    });
+    let has_category = observations.iter().any(|observation| {
+        if !is_directory_observation(observation) {
+            return false;
+        }
+        let path = normalized(&observation.relative_path);
+        let Some(suffix) = path.strip_prefix(&format!("{mods_root}\\")) else {
+            return false;
+        };
+        let category = suffix.split('\\').next().unwrap_or_default();
+        PALSCHEMA_CATEGORIES.contains(&category)
+    });
+    let prerequisite = has_file_path(observations, MEMBER_VARIABLE_LAYOUT);
+    let mut diagnostics = Vec::new();
+    if !prerequisite {
+        diagnostics.push("MISSING_PREREQUISITE_CANDIDATE".to_owned());
+    }
+    if !has_mods || !has_category {
+        diagnostics.push("MALFORMED_LAYOUT".to_owned());
+    }
+    let state = if has_mods && has_category {
+        "structurally-observed"
+    } else {
+        "malformed"
+    };
+    let evidence = if prerequisite {
+        "PalSchema directory and recognized mods/category layout observed with MemberVariableLayout.ini present; runtime loading remains unverified."
+    } else {
+        "PalSchema directory/layout observed, but MemberVariableLayout.ini is absent; prerequisite-missing candidate only, not a claim that runtime loading will fail."
+    };
+    let mut result = complete(
+        "palSchema",
+        vec![item(
+            "palschema",
+            schema_observation,
+            state,
+            evidence,
+            diagnostics.clone(),
+        )],
+        diagnostics,
+    );
+    // Keep the input evidence path in the DTO even when the caller used `/`.
+    result.items[0].relative_path = schema_observation.relative_path.replace('/', "\\");
+    result
+}
+
+/// Workshop observation requires a separate external Steam/Workshop root.  The
+/// detector intentionally reports that boundary instead of expanding scope.
+pub fn detect_workshop(observations: &[BoundedObservation]) -> DetectorResult {
+    let items = observations
+        .iter()
+        .filter(|observation| {
+            is_directory_observation(observation)
+                && normalized(&observation.relative_path) == IN_ROOT_WORKSHOP
+        })
+        .map(|observation| {
+            item(
+                "workshop",
+                observation,
+                "candidate",
+                "Known in-root ~WorkshopMods layout observed; package ownership, Workshop source identity, and runtime loading remain unverified.",
+                Vec::new(),
+            )
+        })
+        .collect::<Vec<_>>();
+    if items.is_empty() {
+        DetectorResult {
+            detector: "workshop".to_owned(),
+            status: DetectorStatus::Unsupported,
+            items,
+            diagnostics: vec!["WORKSHOP_REAL_PATH_REQUIRES_NEW_READ_SCOPE".to_owned()],
+        }
+    } else {
+        complete("workshop", items, Vec::new())
+    }
+}
+
+fn is_unknown_mod_shaped(observation: &BoundedObservation, claimed: &HashSet<String>) -> bool {
+    if !is_file_observation(observation) {
+        return false;
+    }
+    let path = normalized(&observation.relative_path);
+    let legacy_marker = is_direct_child(&path, LEGACY_UE4SS_ROOT)
+        && matches!(
+            basename(&path),
+            "dwmapi.dll" | "ue4ss.dll" | "ue4ss-settings.ini" | "membervariablelayout.ini"
+        );
+    let current_marker = is_under(&path, CURRENT_UE4SS_ROOT)
+        && matches!(
+            basename(&path),
+            "ue4ss.dll" | "ue4ss-settings.ini" | "membervariablelayout.ini"
+        );
+    if claimed.contains(&path) || legacy_marker || current_marker || is_pal_windows_pak(&path) {
+        return false;
+    }
+    let name = basename(&path);
+    let paks_candidate = is_under(&path, PAKS_ROOT) && is_pak_name(name);
+    let ue4ss_mod_tree = is_under(&path, &format!("{LEGACY_UE4SS_ROOT}\\mods"))
+        || is_under(&path, &format!("{CURRENT_UE4SS_ROOT}\\mods"));
+    paks_candidate || (ue4ss_mod_tree && (name.ends_with(".dll") || name.ends_with(".lua")))
+}
+
+fn detect_unknown(
+    observations: &[BoundedObservation],
+    claimed: &HashSet<String>,
+) -> DetectorResult {
+    let items = observations
+        .iter()
+        .filter(|observation| is_unknown_mod_shaped(observation, claimed))
+        .map(|observation| {
+            item(
+                "unknown",
+                observation,
+                "unknown",
+                "MOD-shaped artifact retained as an unknown candidate because the bounded evidence does not establish a supported technology shape.",
+                vec!["UNKNOWN".to_owned()],
+            )
+        })
+        .collect();
+    complete("unknown", items, Vec::new())
+}
+
+/// Compose independently obtained detector outputs.  Successful results are
+/// preserved if another detector failed or was incomplete.  Unsupported
+/// Workshop scope is explicit but does not make the selected-root inventory
+/// incomplete by itself.
+pub fn compose_inventory(
+    observations: &[BoundedObservation],
+    mut detector_results: Vec<DetectorResult>,
+) -> InventoryResult {
+    let mut claimed = HashSet::new();
+    for detector in &detector_results {
+        for item in &detector.items {
+            claimed.insert(normalized(&item.relative_path));
+        }
+    }
+    detector_results.push(detect_unknown(observations, &claimed));
+
+    let complete = detector_results.iter().all(|detector| {
+        matches!(
+            detector.status,
+            DetectorStatus::Complete | DetectorStatus::Unsupported
+        )
+    });
+    let mut items = Vec::new();
+    let mut diagnostics = Vec::new();
+    let mut seen_ids = HashSet::new();
+    for detector in &detector_results {
+        diagnostics.extend(detector.diagnostics.iter().cloned());
+        for item in &detector.items {
+            diagnostics.extend(item.diagnostics.iter().cloned());
+            if seen_ids.insert(item.id.clone()) {
+                items.push(item.clone());
+            }
+        }
+    }
+    InventoryResult {
+        complete,
+        items,
+        diagnostics,
+        detectors: detector_results,
+    }
+}
+
+/// Run the small production detector set over an already-bounded observation
+/// vector.  The caller remains responsible for producing that vector safely.
+pub fn detect_all(observations: &[BoundedObservation]) -> InventoryResult {
+    compose_inventory(
+        observations,
+        vec![
+            detect_manual_paks(observations),
+            detect_logic_mods(observations),
+            detect_ue4ss(observations),
+            detect_lua(observations),
+            detect_palschema(observations),
+            detect_workshop(observations),
+        ],
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn observation(path: &str, kind: &str) -> BoundedObservation {
+        BoundedObservation {
+            relative_path: path.to_owned(),
+            kind: kind.to_owned(),
+            status: "observed".to_owned(),
+            area: "test".to_owned(),
+            byte_size: 1,
+        }
+    }
+
+    #[test]
+    fn manual_pak_includes_disabled_and_excludes_game_pak() {
+        let result = detect_manual_paks(&[
+            observation("Pal\\Content\\Paks\\MyMod.pak", "pak"),
+            observation("Pal/Content/Paks/MyMod.pak.disabled", "file"),
+            observation("Pal/Content/Paks/mods/ManagedMod.pak.disabled", "file"),
+            observation("Pal\\Content\\Paks\\Pal-Windows.pak", "pak"),
+            observation("Pal\\Content\\Paks\\Pal-Windows.pak.disabled", "file"),
+        ]);
+        assert_eq!(result.items.len(), 3);
+        assert!(result
+            .items
+            .iter()
+            .all(|item| item.technology_candidate == "manual-pak"));
+
+        let wrong_kind = detect_manual_paks(&[observation(
+            "Pal\\Content\\Paks\\DirectoryNamed.pak",
+            "directory",
+        )]);
+        assert!(wrong_kind.items.is_empty());
+    }
+
+    #[test]
+    fn logic_mods_are_classified_separately() {
+        let result = detect_logic_mods(&[
+            observation("Pal\\Content\\Paks\\LogicMods\\Blueprint.pak", "pak"),
+            observation(
+                "Pal\\Content\\Paks\\LogicMods\\Blueprint.pak.disabled",
+                "file",
+            ),
+        ]);
+        assert_eq!(result.items.len(), 2);
+        assert!(result
+            .items
+            .iter()
+            .all(|item| item.technology_candidate == "logic-mod"));
+    }
+
+    #[test]
+    fn ue4ss_detects_legacy_current_and_ambiguous_layouts() {
+        let result = detect_ue4ss(&[
+            observation("Pal\\Binaries\\Win64\\UE4SS.dll", "native-loader"),
+            observation("Pal\\Binaries\\Win64\\ue4ss", "directory"),
+            observation("Pal\\Binaries\\Win64\\ue4ss\\UE4SS-settings.ini", "file"),
+        ]);
+        assert_eq!(result.items.len(), 2);
+        assert!(result.diagnostics.contains(&"AMBIGUOUS".to_owned()));
+        assert!(result
+            .diagnostics
+            .contains(&"DUPLICATE_LOADER_CANDIDATE".to_owned()));
+        assert!(result
+            .items
+            .iter()
+            .all(|item| item.validation_state == "structurally-observed"));
+    }
+
+    #[test]
+    fn lua_requires_correlated_ue4ss_marker() {
+        let lua = observation(
+            "Pal\\Binaries\\Win64\\ue4ss\\Mods\\Example\\Scripts\\main.lua",
+            "file",
+        );
+        assert!(detect_lua(std::slice::from_ref(&lua)).items.is_empty());
+        let result = detect_lua(&[
+            observation("Pal\\Binaries\\Win64\\ue4ss", "directory"),
+            observation(
+                "Pal\\Binaries\\Win64\\ue4ss\\Mods\\Example\\Scripts\\main.lua",
+                "file",
+            ),
+        ]);
+        assert_eq!(result.items.len(), 1);
+        assert_eq!(result.items[0].technology_candidate, "lua");
+    }
+
+    #[test]
+    fn palschema_reports_prerequisite_and_malformed_layout() {
+        let result = detect_palschema(&[
+            observation("Pal\\Binaries\\Win64\\ue4ss\\Mods\\PalSchema", "directory"),
+            observation(
+                "Pal\\Binaries\\Win64\\ue4ss\\Mods\\PalSchema\\mods",
+                "directory",
+            ),
+        ]);
+        assert_eq!(result.items.len(), 1);
+        assert_eq!(result.items[0].validation_state, "malformed");
+        assert!(result
+            .diagnostics
+            .contains(&"MISSING_PREREQUISITE_CANDIDATE".to_owned()));
+        assert!(result.diagnostics.contains(&"MALFORMED_LAYOUT".to_owned()));
+
+        let complete = detect_palschema(&[
+            observation("Pal\\Binaries\\Win64\\ue4ss\\Mods\\PalSchema", "directory"),
+            observation(
+                "Pal\\Binaries\\Win64\\ue4ss\\Mods\\PalSchema\\mods",
+                "directory",
+            ),
+            observation(
+                "Pal\\Binaries\\Win64\\ue4ss\\Mods\\PalSchema\\mods\\items",
+                "directory",
+            ),
+            observation(
+                "Pal\\Binaries\\Win64\\ue4ss\\MemberVariableLayout.ini",
+                "file",
+            ),
+        ]);
+        assert_eq!(complete.items[0].validation_state, "structurally-observed");
+        assert!(complete.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn workshop_is_explicitly_unsupported_without_path_expansion() {
+        let result = detect_workshop(&[]);
+        assert_eq!(result.status, DetectorStatus::Unsupported);
+        assert!(result
+            .diagnostics
+            .contains(&"WORKSHOP_REAL_PATH_REQUIRES_NEW_READ_SCOPE".to_owned()));
+
+        let in_root = detect_workshop(&[observation(
+            "Pal\\Content\\Paks\\~WorkshopMods",
+            "directory",
+        )]);
+        assert_eq!(in_root.status, DetectorStatus::Complete);
+        assert_eq!(in_root.items.len(), 1);
+        assert_eq!(in_root.items[0].technology_candidate, "workshop");
+    }
+
+    #[test]
+    fn wrong_object_kinds_do_not_become_structurally_valid() {
+        let result = detect_palschema(&[
+            observation("Pal\\Binaries\\Win64\\ue4ss\\Mods\\PalSchema", "directory"),
+            observation("Pal\\Binaries\\Win64\\ue4ss\\Mods\\PalSchema\\mods", "file"),
+            observation(
+                "Pal\\Binaries\\Win64\\ue4ss\\Mods\\PalSchema\\mods\\items",
+                "file",
+            ),
+            observation(
+                "Pal\\Binaries\\Win64\\ue4ss\\MemberVariableLayout.ini",
+                "directory",
+            ),
+        ]);
+        assert_eq!(result.items[0].validation_state, "malformed");
+        assert!(result.diagnostics.contains(&"MALFORMED_LAYOUT".to_owned()));
+        assert!(result
+            .diagnostics
+            .contains(&"MISSING_PREREQUISITE_CANDIDATE".to_owned()));
+
+        let nested_marker = detect_ue4ss(&[
+            observation("Pal\\Binaries\\Win64\\ue4ss", "directory"),
+            observation(
+                "Pal\\Binaries\\Win64\\ue4ss\\Mods\\Example\\MemberVariableLayout.ini",
+                "file",
+            ),
+        ]);
+        assert_eq!(nested_marker.items[0].validation_state, "candidate");
+        assert!(!nested_marker.items[0]
+            .evidence_summary
+            .contains("Palworld-fork-shaped"));
+    }
+
+    #[test]
+    fn composition_preserves_success_when_another_detector_fails() {
+        let good = detect_manual_paks(&[observation("Pal\\Content\\Paks\\One.pak", "pak")]);
+        let failed = DetectorResult {
+            detector: "ue4ss".to_owned(),
+            status: DetectorStatus::Failed,
+            items: Vec::new(),
+            diagnostics: vec!["UE4SS_DETECTOR_FAILED".to_owned()],
+        };
+        let result = compose_inventory(&[], vec![good, failed]);
+        assert!(!result.complete);
+        assert!(result
+            .items
+            .iter()
+            .any(|item| item.relative_path.ends_with("One.pak")));
+        assert!(result
+            .diagnostics
+            .contains(&"UE4SS_DETECTOR_FAILED".to_owned()));
+    }
+
+    #[test]
+    fn failed_empty_composition_is_not_a_success() {
+        let result = compose_inventory(
+            &[],
+            vec![DetectorResult {
+                detector: "manualPak".to_owned(),
+                status: DetectorStatus::Incomplete,
+                items: Vec::new(),
+                diagnostics: vec!["LIMIT_EXCEEDED".to_owned()],
+            }],
+        );
+        assert!(!result.complete);
+        assert!(result.items.is_empty());
+    }
+
+    #[test]
+    fn unknown_mod_shaped_observation_is_retained() {
+        let result = detect_all(&[
+            observation(
+                "Pal\\Content\\Paks\\Unrecognized\\Thing.pak.disabled",
+                "file",
+            ),
+            observation(
+                "Pal\\Binaries\\Win64\\ue4ss\\Mods\\Mystery\\dlls\\mystery.dll",
+                "file",
+            ),
+        ]);
+        assert!(result.items.iter().any(|item| {
+            item.technology_candidate == "unknown"
+                && item.relative_path.ends_with("Thing.pak.disabled")
+        }));
+        assert!(result
+            .detectors
+            .iter()
+            .any(|detector| detector.detector == "workshop"
+                && detector.status == DetectorStatus::Unsupported));
+        assert!(result.complete);
+    }
+}

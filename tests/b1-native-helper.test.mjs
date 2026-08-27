@@ -151,10 +151,40 @@ test('B1 schemas are Draft 2020-12 and strict at both boundaries', () => {
   assert.ok(b5Error)
   assert.ok(realRootError)
   assert.deepEqual(b5Success.allOf[0].then.required, ['initialEntries', 'confirmationEntries'])
+  assert.deepEqual(b5Success.properties.initialEntries.required, [
+    'contentPaks',
+    'binariesWin64',
+    'modPaths',
+    'areaFailures'
+  ])
   assert.match(
     'Pal\\Content\\Paks\\actual.pak',
     new RegExp(responseSchema.$defs.b5Entry.properties.relativePath.pattern)
   )
+  const modPathPattern = new RegExp(
+    responseSchema.$defs.b5ModEntry.properties.relativePath.pattern
+  )
+  for (const path of [
+    'Pal\\Content\\Paks\\LogicMods\\logic.pak.disabled',
+    'Pal\\Binaries\\Win64\\ue4ss\\MemberVariableLayout.ini',
+    'Pal\\Binaries\\Win64\\Mods\\Example\\Scripts\\main.lua',
+    'Pal\\Binaries\\Win64\\ue4ss\\Mods\\PalSchema\\mods\\items'
+  ]) {
+    assert.match(path, modPathPattern)
+  }
+  for (const path of [
+    'Pal\\Saved\\SaveGames\\user.sav',
+    'Pal\\Binaries\\Win64\\ue4ss\\Mods\\Example\\arbitrary\\deep',
+    'Pal\\Binaries\\Win64\\ue4ss\\Mods\\Example\\arbitrary\\deep\\file.lua'
+  ]) {
+    assert.doesNotMatch(path, modPathPattern)
+  }
+  const areaFailurePattern = new RegExp(
+    responseSchema.$defs.b5AreaFailure.properties.relativePath.pattern
+  )
+  assert.match('Pal\\Content\\Paks', areaFailurePattern)
+  assert.match('Pal\\Binaries\\Win64\\ue4ss\\Mods', areaFailurePattern)
+  assert.doesNotMatch('Pal\\Saved\\SaveGames', areaFailurePattern)
   assert.deepEqual(b5Success.required, ['protocolVersion', 'requestId', 'operation', 'status', 'complete', 'host', 'rootLocator', 'environment', 'pathEvidence', 'root', 'ancestors', 'requiredChains', 'contradictionProbes', 'initialSnapshot', 'confirmationSnapshot', 'evidenceLevel'])
   assert.deepEqual(b5Error.required, ['protocolVersion', 'requestId', 'operation', 'status', 'complete', 'error'])
 })

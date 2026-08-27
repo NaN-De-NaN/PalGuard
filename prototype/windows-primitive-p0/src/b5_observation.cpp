@@ -35,9 +35,11 @@ struct Entry final {
   FileIdentity identity{};
   std::uint64_t byteSize=0, lastWriteTimeUtcFileTime=0;
 };
+struct AreaFailure final { std::string detector, relativePath, code; };
 struct Pass final {
   Object volumeRoot{}, root{}; std::vector<Object> ancestors, paks, win64;
-  std::vector<Entry> paksEntries, win64Entries;
+  std::vector<Entry> paksEntries, win64Entries, modEntries;
+  std::vector<AreaFailure> areaFailures;
   bool finalNameAvailable=false, finalNameMatches=false; std::vector<std::string> finalNameComponents;
 };
 struct Fixture final { std::wstring rootPath, driveRoot; std::vector<std::wstring> rootComponents; std::vector<std::string> rootComponentsUtf8; };
@@ -216,7 +218,8 @@ struct Fixture final { std::wstring rootPath, driveRoot; std::vector<std::wstrin
   entries.clear();
   const palguard::p0::B1DirectoryObservation listing = palguard::p0::ObserveP2DirectoryBounded(directory, 128U);
   if (!listing.success || !listing.complete || listing.entries.size() > 128U) {
-    error = listing.error.family == palguard::p0::ErrorFamily::ObservationLimitExceeded
+    error = listing.entries.size() >= 128U ||
+                    listing.error.family == palguard::p0::ErrorFamily::ObservationLimitExceeded
               ? ErrorCode::EnumerationLimitExceeded : ErrorCode::NativeApiFailure;
     return false;
   }
@@ -251,6 +254,98 @@ struct Fixture final { std::wstring rootPath, driveRoot; std::vector<std::wstrin
   }
   return true;
 }
+[[nodiscard]] bool EqualsIgnoreCase(const std::string_view left, const std::string_view right) noexcept {
+  if (left.size() != right.size()) return false;
+  for (std::size_t index = 0U; index < left.size(); ++index) {
+    if (std::tolower(static_cast<unsigned char>(left[index])) !=
+        std::tolower(static_cast<unsigned char>(right[index]))) return false;
+  }
+  return true;
+}
+[[nodiscard]] bool HasDirectoryEntry(const std::vector<Entry>& entries,
+                                     const std::string_view relativePath) noexcept {
+  return std::any_of(entries.begin(), entries.end(), [&](const Entry& entry) {
+    return entry.objectKind == "directory" && EqualsIgnoreCase(entry.relativePath, relativePath);
+  });
+}
+[[nodiscard]] bool AppendBoundedEntries(std::vector<Entry>& destination,
+                                        std::vector<Entry>& source) noexcept {
+  constexpr std::size_t kMaxNestedEntries = 128U;
+  if (source.size() > kMaxNestedEntries || destination.size() > kMaxNestedEntries - source.size()) {
+    return false;
+  }
+  destination.insert(destination.end(), source.begin(), source.end());
+  return true;
+}
+void RecordAreaFailure(Pass& pass, const std::string_view detector,
+                       const std::string_view relativePath, const ErrorCode error) {
+  if (std::any_of(pass.areaFailures.begin(), pass.areaFailures.end(),
+                  [&](const AreaFailure& failure) { return failure.detector == detector; })) return;
+  if (pass.areaFailures.size() >= 16U) return;
+  pass.areaFailures.push_back(
+      {std::string(detector), std::string(relativePath), ErrorCodeName(error)});
+}
+[[nodiscard]] bool ObserveNestedDirectory(const WinHandle& parent,
+                                          const std::wstring_view component,
+                                          const std::string_view relativePath,
+                                          const std::string_view detector,
+                                          const FileIdentity& volume, Pass& pass,
+                                          WinHandle& directory,
+                                          std::vector<Entry>& observed) noexcept {
+  Object object{};
+  ErrorCode nestedError = ErrorCode::NativeApiFailure;
+  if (!OpenEnumerableDirectory(parent, component, volume, object, directory, nestedError) ||
+      !ObserveDirectEntries(directory, relativePath, volume, observed, nestedError)) {
+    RecordAreaFailure(pass, detector, relativePath, nestedError);
+    observed.clear();
+    directory = WinHandle{};
+    return false;
+  }
+  if (!AppendBoundedEntries(pass.modEntries, observed)) {
+    RecordAreaFailure(pass, detector, relativePath, ErrorCode::EnumerationLimitExceeded);
+    observed.clear();
+    directory = WinHandle{};
+    return false;
+  }
+  return true;
+}
+void ObserveModChildren(const WinHandle& modsDirectory,
+                        const std::vector<Entry>& modEntries, const FileIdentity& volume,
+                        Pass& pass) noexcept {
+  for (const Entry& modEntry : modEntries) {
+    if (modEntry.objectKind != "directory") continue;
+    const std::size_t separator = modEntry.relativePath.find_last_of('\\');
+    if (separator == std::string::npos) continue;
+    const std::string component = modEntry.relativePath.substr(separator + 1U);
+    std::wstring wide(component.begin(), component.end());
+    WinHandle modDirectory;
+    std::vector<Entry> children;
+    constexpr std::string_view kPalSchema =
+        "Pal\\Binaries\\Win64\\ue4ss\\Mods\\PalSchema";
+    const std::string_view modDetector = EqualsIgnoreCase(modEntry.relativePath, kPalSchema)
+        ? std::string_view("palschema") : std::string_view("lua");
+    if (!ObserveNestedDirectory(modsDirectory, wide, modEntry.relativePath, modDetector, volume,
+                                pass, modDirectory, children)) continue;
+    for (const std::string_view leaf : {std::string_view("Scripts"), std::string_view("dlls")}) {
+      const std::string leafPath = modEntry.relativePath + "\\" + std::string(leaf);
+      if (!HasDirectoryEntry(children, leafPath)) continue;
+      std::wstring wideLeaf(leaf.begin(), leaf.end());
+      WinHandle leafDirectory;
+      std::vector<Entry> leafEntries;
+      const std::string_view detector = leaf == "Scripts" ? "lua" : "ue4ss";
+      (void)ObserveNestedDirectory(modDirectory, wideLeaf, leafPath, detector, volume, pass,
+                                   leafDirectory, leafEntries);
+    }
+    const std::string palSchemaModsPath = modEntry.relativePath + "\\mods";
+    if (EqualsIgnoreCase(modEntry.relativePath, kPalSchema) &&
+        HasDirectoryEntry(children, palSchemaModsPath)) {
+      WinHandle schemaModsDirectory;
+      std::vector<Entry> categoryEntries;
+      (void)ObserveNestedDirectory(modDirectory, L"mods", palSchemaModsPath, "palschema",
+                                   volume, pass, schemaModsDirectory, categoryEntries);
+    }
+  }
+}
 [[nodiscard]] bool ObservePass(const Fixture& fixture,Pass& pass,std::vector<std::string>& probes,
                                const bool includeProbes, ErrorCode& error) noexcept {
   WinHandle volume; if (!BootstrapVolume(fixture.driveRoot,volume,pass.volumeRoot,error)) return false;
@@ -262,15 +357,81 @@ struct Fixture final { std::wstring rootPath, driveRoot; std::vector<std::wstrin
     else { pass.ancestors.push_back(object); parent=std::move(child); }
   }
   const auto openChain=[&](const std::wstring_view first,const std::wstring_view second,const std::wstring_view third,
-                           std::vector<Object>& output, std::vector<Entry>& entries) noexcept {
+                           std::vector<Object>& output, std::vector<Entry>& entries,
+                           WinHandle& directory) noexcept {
     output.clear(); WinHandle one,two,three; Object a{},b{},c{};
     if (!OpenObject(parent,first,"directory",volumeIdentity,a,one,error,true) ||
         !OpenObject(one,second,"directory",volumeIdentity,b,two,error,true) ||
         !OpenEnumerableDirectory(two,third,volumeIdentity,c,three,error)) return false;
     a.locator=Narrow(first); b.locator=a.locator+"\\"+Narrow(second); c.locator=b.locator+"\\"+Narrow(third); output={a,b,c};
-    return includeProbes || ObserveDirectEntries(three, c.locator, volumeIdentity, entries, error);
+    if (!includeProbes) {
+      ErrorCode areaError = ErrorCode::NativeApiFailure;
+      if (!ObserveDirectEntries(three, c.locator, volumeIdentity, entries, areaError)) {
+        entries.clear();
+        if (c.locator == "Pal\\Content\\Paks") {
+          RecordAreaFailure(pass, "manual-pak", c.locator, areaError);
+          RecordAreaFailure(pass, "logic-mod", c.locator, areaError);
+        } else {
+          RecordAreaFailure(pass, "ue4ss", c.locator, areaError);
+          RecordAreaFailure(pass, "lua", c.locator, areaError);
+          RecordAreaFailure(pass, "palschema", c.locator, areaError);
+        }
+      }
+    }
+    directory = std::move(three);
+    return true;
   };
-  if (!openChain(L"Pal",L"Content",L"Paks",pass.paks,pass.paksEntries) || !openChain(L"Pal",L"Binaries",L"Win64",pass.win64,pass.win64Entries)) return false;
+  WinHandle paksDirectory, win64Directory;
+  if (!openChain(L"Pal",L"Content",L"Paks",pass.paks,pass.paksEntries,paksDirectory) ||
+      !openChain(L"Pal",L"Binaries",L"Win64",pass.win64,pass.win64Entries,win64Directory)) return false;
+  if (!includeProbes) {
+    const auto observePaksChild = [&](const std::string_view name,
+                                      const std::string_view detector) noexcept {
+      const std::string relativePath = "Pal\\Content\\Paks\\" + std::string(name);
+      if (!HasDirectoryEntry(pass.paksEntries, relativePath)) return;
+      std::wstring component(name.begin(), name.end());
+      WinHandle nestedDirectory;
+      std::vector<Entry> nestedEntries;
+      (void)ObserveNestedDirectory(paksDirectory, component, relativePath, detector, volumeIdentity,
+                                   pass, nestedDirectory, nestedEntries);
+    };
+    observePaksChild("LogicMods", "logic-mod");
+    observePaksChild("mods", "manual-pak");
+
+    const auto observeModsRoot = [&](const WinHandle& base,
+                                     const std::vector<Entry>& baseEntries,
+                                     const std::string_view basePath) noexcept {
+      const std::string modsPath = std::string(basePath) + "\\Mods";
+      if (!HasDirectoryEntry(baseEntries, modsPath)) return;
+      WinHandle modsDirectory;
+      std::vector<Entry> modsEntries;
+      if (ObserveNestedDirectory(base, L"Mods", modsPath, "ue4ss", volumeIdentity, pass,
+                                 modsDirectory, modsEntries)) {
+        ObserveModChildren(modsDirectory, modsEntries, volumeIdentity, pass);
+      }
+    };
+    observeModsRoot(win64Directory, pass.win64Entries, "Pal\\Binaries\\Win64");
+
+    const std::string ue4ssPath = "Pal\\Binaries\\Win64\\ue4ss";
+    if (HasDirectoryEntry(pass.win64Entries, ue4ssPath)) {
+      WinHandle ue4ssDirectory;
+      std::vector<Entry> ue4ssEntries;
+      if (ObserveNestedDirectory(win64Directory, L"ue4ss", ue4ssPath, "ue4ss",
+                                 volumeIdentity, pass, ue4ssDirectory, ue4ssEntries)) {
+        observeModsRoot(ue4ssDirectory, ue4ssEntries, ue4ssPath);
+      }
+    }
+    std::sort(pass.modEntries.begin(), pass.modEntries.end(),
+              [](const Entry& left, const Entry& right) {
+                return left.relativePath < right.relativePath;
+              });
+    std::sort(pass.areaFailures.begin(), pass.areaFailures.end(),
+              [](const AreaFailure& left, const AreaFailure& right) {
+                if (left.detector != right.detector) return left.detector < right.detector;
+                if (left.relativePath != right.relativePath) return left.relativePath < right.relativePath;
+                return left.code < right.code;
+              });
+  }
   const auto probe=[&](const std::wstring_view path,const std::string_view expectedKind) noexcept {
     std::vector<std::wstring> parts; if (!ParseRelative(path,parts)) { error=ErrorCode::ContradictionQueryFailed; return false; }
     WinHandle current; const WinHandle* base=&parent;
@@ -323,6 +484,17 @@ struct Fixture final { std::wstring rootPath, driveRoot; std::vector<std::wstrin
   result.push_back(']');
   return result;
 }
+[[nodiscard]] std::string AreaFailuresJson(const std::vector<AreaFailure>& failures) noexcept {
+  std::string result = "[";
+  for (std::size_t index = 0U; index < failures.size(); ++index) {
+    if (index != 0U) result.push_back(',');
+    const AreaFailure& failure = failures[index];
+    result += R"({"detector":")" + Escape(failure.detector) + R"(","relativePath":")" +
+              Escape(failure.relativePath) + R"(","code":")" + Escape(failure.code) + R"("})";
+  }
+  result.push_back(']');
+  return result;
+}
 [[nodiscard]] std::string ChainJson(const std::string_view path,const std::vector<Object>& objects,const FileIdentity& root) noexcept {
   std::string result=std::string(R"({"relativePath":")")+Escape(path)+R"(","rootIdentity":)"+IdentityJson(root)+R"(,"sameRoot":true,"components":[)";
   for (std::size_t i=0U;i<objects.size();++i) { if (i!=0U) result.push_back(','); result+=ObjectJson(objects[i]); }
@@ -339,6 +511,16 @@ struct Fixture final { std::wstring rootPath, driveRoot; std::vector<std::wstrin
         !IdentitiesEqual(left[index].identity, right[index].identity) ||
         left[index].byteSize != right[index].byteSize ||
         left[index].lastWriteTimeUtcFileTime != right[index].lastWriteTimeUtcFileTime) return false;
+  }
+  return true;
+}
+[[nodiscard]] bool SameAreaFailures(const std::vector<AreaFailure>& left,
+                                    const std::vector<AreaFailure>& right) noexcept {
+  if (left.size() != right.size()) return false;
+  for (std::size_t index = 0U; index < left.size(); ++index) {
+    if (left[index].detector != right[index].detector ||
+        left[index].relativePath != right[index].relativePath ||
+        left[index].code != right[index].code) return false;
   }
   return true;
 }
@@ -379,7 +561,9 @@ const char* ErrorCodeName(const ErrorCode code) noexcept {
     for (std::size_t i=0U;i<initial.ancestors.size();++i) if (!SameObject(initial.ancestors[i],confirmation.ancestors[i])) { error=ErrorCode::InitialConfirmationDrift; return false; }
     for (std::size_t i=0U;i<3U;++i) if (!SameObject(initial.paks[i],confirmation.paks[i])||!SameObject(initial.win64[i],confirmation.win64[i])) { error=ErrorCode::InitialConfirmationDrift; return false; }
     if (!includeProbes && (!SameEntries(initial.paksEntries, confirmation.paksEntries) ||
-                           !SameEntries(initial.win64Entries, confirmation.win64Entries))) {
+                           !SameEntries(initial.win64Entries, confirmation.win64Entries) ||
+                           !SameEntries(initial.modEntries, confirmation.modEntries) ||
+                           !SameAreaFailures(initial.areaFailures, confirmation.areaFailures))) {
       error = ErrorCode::TargetChangedDuringScan;
       return false;
     }
@@ -406,8 +590,13 @@ const char* ErrorCodeName(const ErrorCode code) noexcept {
     const std::string entrySuffix = includeProbes
       ? std::string{}
       : std::string(R"(,"initialEntries":{"contentPaks":)") + EntriesJson(initial.paksEntries) +
-        R"(,"binariesWin64":)" + EntriesJson(initial.win64Entries) + R"(},"confirmationEntries":{"contentPaks":)" +
-        EntriesJson(confirmation.paksEntries) + R"(,"binariesWin64":)" + EntriesJson(confirmation.win64Entries) + "}";
+        R"(,"binariesWin64":)" + EntriesJson(initial.win64Entries) +
+        R"(,"modPaths":)" + EntriesJson(initial.modEntries) +
+        R"(,"areaFailures":)" + AreaFailuresJson(initial.areaFailures) +
+        R"(},"confirmationEntries":{"contentPaks":)" + EntriesJson(confirmation.paksEntries) +
+        R"(,"binariesWin64":)" + EntriesJson(confirmation.win64Entries) +
+        R"(,"modPaths":)" + EntriesJson(confirmation.modEntries) +
+        R"(,"areaFailures":)" + AreaFailuresJson(confirmation.areaFailures) + "}";
     payload+=R"(],"requiredChains":{"palContentPaks":)"+ChainJson("Pal\\Content\\Paks",initial.paks,initial.root.identity)+R"(,"palBinariesWin64":)"+ChainJson("Pal\\Binaries\\Win64",initial.win64,initial.root.identity)+R"(},"contradictionProbes":)"+contradictionProbes+R"(,"initialSnapshot":)"+SnapshotJson(initial)+R"(,"confirmationSnapshot":)"+SnapshotJson(confirmation)+R"()"+entrySuffix+R"(,"evidenceLevel":"E1"})";
     if (payload.size()>1024U*1024U) { payload.clear(); error=ErrorCode::NativeApiFailure; return false; }
     return true;

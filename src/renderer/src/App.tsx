@@ -12,6 +12,30 @@ type Observation = {
   readonly byteSize: number
 }
 
+type InventoryItem = {
+  readonly id: string
+  readonly technologyCandidate: string
+  readonly relativePath: string
+  readonly kind: string
+  readonly validationState: string
+  readonly evidenceSummary: string
+  readonly diagnostics: readonly string[]
+}
+
+type DetectorResult = {
+  readonly detector: string
+  readonly status: 'complete' | 'incomplete' | 'failed' | 'unsupported'
+  readonly items: readonly InventoryItem[]
+  readonly diagnostics: readonly string[]
+}
+
+type InventoryResult = {
+  readonly complete: boolean
+  readonly items: readonly InventoryItem[]
+  readonly diagnostics: readonly string[]
+  readonly detectors: readonly DetectorResult[]
+}
+
 type ScanResult = {
   readonly version: string
   readonly target: string
@@ -22,6 +46,7 @@ type ScanResult = {
     readonly maxObservations: number
     readonly observationsReturned: number
   }
+  readonly inventory: InventoryResult
 }
 
 type ScanViewState =
@@ -43,7 +68,11 @@ function App(): JSX.Element {
   const [steamIdle, setSteamIdle] = useState(false)
 
   const chooseRoot = async (): Promise<void> => {
-    const selected = await open({ directory: true, multiple: false, title: 'Select the Palworld Steam client root' })
+    const selected = await open({
+      directory: true,
+      multiple: false,
+      title: 'Select the Palworld Steam client root'
+    })
     if (typeof selected === 'string') {
       setCandidateRoot(selected)
       setState({ kind: 'idle' })
@@ -69,7 +98,7 @@ function App(): JSX.Element {
     <main className="scan-app" aria-labelledby="scan-title">
       <header className="scan-header">
         <div>
-            <p className="scan-eyebrow">PalGuard · Tauri 2 · MVP-2</p>
+          <p className="scan-eyebrow">PalGuard · Tauri 2 · MVP-3</p>
           <h1 id="scan-title">Read-only Steam client scan</h1>
           <p className="scan-lede">
             Select the Palworld Steam client root for a bounded, read-only scan. PalGuard never
@@ -92,21 +121,47 @@ function App(): JSX.Element {
           Windows host, local fixed NTFS volume, and approved Pal directories.
         </p>
         <div className="scan-actions">
-          <button className="scan-button scan-button-secondary" type="button" onClick={chooseRoot} disabled={state.kind === 'loading'}>
+          <button
+            className="scan-button scan-button-secondary"
+            type="button"
+            onClick={chooseRoot}
+            disabled={state.kind === 'loading'}
+          >
             {candidateRoot === null ? 'Choose Palworld root' : 'Change root'}
           </button>
-          <button className="scan-button" type="button" disabled={state.kind === 'loading' || candidateRoot === null || !palworldStopped || !steamIdle} onClick={scan}>
-          {state.kind === 'loading'
-            ? 'Scanning…'
-            : state.kind === 'success'
-              ? 'Rescan root'
-              : 'Scan read-only'}
+          <button
+            className="scan-button"
+            type="button"
+            disabled={
+              state.kind === 'loading' || candidateRoot === null || !palworldStopped || !steamIdle
+            }
+            onClick={scan}
+          >
+            {state.kind === 'loading'
+              ? 'Scanning…'
+              : state.kind === 'success'
+                ? 'Rescan root'
+                : 'Scan read-only'}
           </button>
         </div>
         <fieldset className="scan-confirmations">
           <legend>Before scanning</legend>
-          <label><input type="checkbox" checked={palworldStopped} onChange={(event) => setPalworldStopped(event.target.checked)} /> Palworld is stopped</label>
-          <label><input type="checkbox" checked={steamIdle} onChange={(event) => setSteamIdle(event.target.checked)} /> Steam is not updating or installing Palworld</label>
+          <label>
+            <input
+              type="checkbox"
+              checked={palworldStopped}
+              onChange={(event) => setPalworldStopped(event.target.checked)}
+            />{' '}
+            Palworld is stopped
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={steamIdle}
+              onChange={(event) => setSteamIdle(event.target.checked)}
+            />{' '}
+            Steam is not updating or installing Palworld
+          </label>
           <small>PalGuard does not terminate processes or control Steam.</small>
         </fieldset>
       </section>
@@ -115,7 +170,8 @@ function App(): JSX.Element {
         {state.kind === 'idle' && <p>Idle — choose a root and confirm both pre-scan conditions.</p>}
         {state.kind === 'loading' && (
           <p>
-            Loading — observing only direct children of Pal/Content/Paks and Pal/Binaries/Win64…
+            Loading — observing approved bounded MOD layouts without executing or modifying target
+            files…
           </p>
         )}
         {state.kind === 'failure' && (
@@ -127,12 +183,77 @@ function App(): JSX.Element {
         {result !== undefined && (
           <div>
             <div className="scan-result-summary">
-              <strong>Scan complete</strong>
+              <strong>{result.complete ? 'Scan complete' : 'Scan partial'}</strong>
               <span>{result.observations.length} bounded observations</span>
               <span>contract {result.version}</span>
             </div>
+            <section className="inventory-panel" aria-labelledby="inventory-title">
+              <div className="inventory-heading">
+                <div>
+                  <p className="scan-label">Bounded candidate classification</p>
+                  <h2 id="inventory-title">MOD inventory</h2>
+                </div>
+                <span
+                  className={
+                    result.inventory.complete
+                      ? 'inventory-state'
+                      : 'inventory-state inventory-state-partial'
+                  }
+                >
+                  {result.inventory.complete ? 'Complete' : 'Partial / incomplete'}
+                </span>
+              </div>
+              {result.inventory.items.length === 0 ? (
+                <p className="inventory-empty">
+                  No MOD-shaped candidates were observed in approved layouts.
+                </p>
+              ) : (
+                <ul className="inventory-list">
+                  {result.inventory.items.map((inventoryItem) => (
+                    <li key={inventoryItem.id}>
+                      <div className="inventory-item-heading">
+                        <strong>{inventoryItem.technologyCandidate}</strong>
+                        <span>{inventoryItem.validationState}</span>
+                      </div>
+                      <code>{inventoryItem.relativePath}</code>
+                      <small>{inventoryItem.evidenceSummary}</small>
+                      {inventoryItem.diagnostics.length > 0 && (
+                        <ul className="inventory-diagnostics">
+                          {inventoryItem.diagnostics.map((diagnostic) => (
+                            <li key={`${inventoryItem.id}-${diagnostic}`}>{diagnostic}</li>
+                          ))}
+                        </ul>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {result.inventory.diagnostics.length > 0 && (
+                <div className="inventory-diagnostic-summary">
+                  <strong>Diagnostics</strong>
+                  <ul>
+                    {result.inventory.diagnostics.map((diagnostic, index) => (
+                      <li key={`${diagnostic}-${index}`}>{diagnostic}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              <details className="detector-details">
+                <summary>Detector status</summary>
+                <ul className="detector-list">
+                  {result.inventory.detectors.map((detector) => (
+                    <li key={detector.detector}>
+                      <span>{detector.detector}</span>
+                      <small>
+                        {detector.status} · {detector.items.length} item(s)
+                      </small>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            </section>
             {result.observations.length === 0 ? (
-              <p>No observations were returned.</p>
+              <p className="inventory-empty">No bounded observations were returned.</p>
             ) : (
               <ul className="observation-list">
                 {result.observations.map((observation) => (

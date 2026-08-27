@@ -1,4 +1,4 @@
-@import "tailwindcss";
+@import 'tailwindcss';
 
 @import './base.css';
 
@@ -8,7 +8,6 @@ body {
   background-size: cover;
   user-select: none;
 }
-
 
 code {
   font-weight: 600;
@@ -36,8 +35,7 @@ code {
   overflow: auto;
   padding: 48px clamp(24px, 6vw, 96px);
   background:
-    radial-gradient(circle at top right, rgba(37, 99, 235, 0.24), transparent 36rem),
-    #07111f;
+    radial-gradient(circle at top right, rgba(37, 99, 235, 0.24), transparent 36rem), #07111f;
   color: #e5edf8;
 }
 
@@ -215,6 +213,124 @@ code {
   font-size: 1.2rem;
 }
 
+.inventory-panel {
+  margin-top: 24px;
+  border-top: 1px solid #29405f;
+  padding-top: 22px;
+}
+
+.inventory-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+}
+
+.inventory-heading h2 {
+  margin-top: 6px;
+  color: #f8fafc;
+  font-size: 1.35rem;
+  font-weight: 700;
+}
+
+.inventory-state {
+  border: 1px solid rgba(52, 211, 153, 0.5);
+  border-radius: 999px;
+  padding: 4px 10px;
+  color: #6ee7b7;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.inventory-state-partial {
+  border-color: rgba(251, 191, 36, 0.6);
+  color: #fcd34d;
+}
+
+.inventory-empty {
+  margin-top: 16px;
+  color: #a8bad1;
+}
+
+.inventory-list,
+.detector-list {
+  display: grid;
+  gap: 10px;
+  margin-top: 18px;
+  padding: 0;
+}
+
+.inventory-list > li {
+  display: grid;
+  gap: 7px;
+  border: 1px solid #29405f;
+  border-radius: 10px;
+  padding: 12px 14px;
+  background: #09192d;
+}
+
+.inventory-item-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.inventory-item-heading strong {
+  color: #e0f2fe;
+  text-transform: uppercase;
+}
+
+.inventory-item-heading span,
+.inventory-list small,
+.detector-list small {
+  color: #8da5c0;
+  font-size: 0.8rem;
+}
+
+.inventory-list code {
+  width: fit-content;
+  color: #bae6fd;
+  background: #071426;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.inventory-diagnostics,
+.inventory-diagnostic-summary ul {
+  display: grid;
+  gap: 4px;
+  padding-left: 18px;
+  color: #fcd34d;
+  font-size: 0.82rem;
+}
+
+.inventory-diagnostic-summary {
+  margin-top: 18px;
+  border-left: 3px solid #f59e0b;
+  padding-left: 12px;
+}
+
+.inventory-diagnostic-summary strong {
+  color: #fcd34d;
+}
+
+.detector-details {
+  margin-top: 18px;
+}
+
+.detector-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  border-bottom: 1px solid rgba(41, 64, 95, 0.65);
+  padding: 7px 0;
+}
+
+.detector-list span {
+  color: #dbeafe;
+}
+
 .observation-list {
   display: grid;
   gap: 10px;
@@ -274,7 +390,6 @@ code {
   display: flex;
   flex-direction: column;
 }
-
 
 .logo {
   margin-bottom: 20px;
@@ -407,7 +522,6 @@ code {
 }
 
 @media (max-width: 350px) {
-
   .tip,
   .actions {
     display: none;

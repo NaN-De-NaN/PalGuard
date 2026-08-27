@@ -64,6 +64,29 @@
         "lastWriteTimeUtcFileTime": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
         "identity": { "$ref": "#/$defs/b5Identity" }
       }
+    },
+    "b5ModEntry": {
+      "type": "object", "additionalProperties": false,
+      "required": ["relativePath", "objectKind", "byteSize", "lastWriteTimeUtcFileTime", "identity"],
+      "properties": {
+        "relativePath": {
+          "type": "string", "minLength": 24, "maxLength": 1024,
+          "pattern": "^(Pal\\\\Content\\\\Paks\\\\(LogicMods|mods)\\\\[^\\\\/\\\"\\u0000-\\u001f]+|Pal\\\\Binaries\\\\Win64\\\\ue4ss\\\\[^\\\\/\\\"\\u0000-\\u001f]+|Pal\\\\Binaries\\\\Win64\\\\(ue4ss\\\\)?Mods\\\\[^\\\\/\\\"\\u0000-\\u001f]+(\\\\[^\\\\/\\\"\\u0000-\\u001f]+|\\\\(Scripts|dlls|mods)\\\\[^\\\\/\\\"\\u0000-\\u001f]+)?)$"
+        },
+        "objectKind": { "enum": ["file", "directory"] },
+        "byteSize": { "type": "integer", "minimum": 0, "maximum": 18446744073709551615 },
+        "lastWriteTimeUtcFileTime": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "identity": { "$ref": "#/$defs/b5Identity" }
+      }
+    },
+    "b5AreaFailure": {
+      "type": "object", "additionalProperties": false,
+      "required": ["detector", "relativePath", "code"],
+      "properties": {
+        "detector": { "enum": ["manual-pak", "logic-mod", "ue4ss", "lua", "palschema"] },
+        "relativePath": { "type": "string", "minLength": 16, "maxLength": 1024, "pattern": "^Pal\\\\(Content\\\\Paks|Binaries\\\\Win64)(\\\\[^\\\\/\\\"\\u0000-\\u001f]+){0,5}$" },
+        "code": { "enum": ["REQUIRED_OBJECT_MISSING", "WRONG_OBJECT_KIND", "REPARSE_REJECTED", "CASE_SENSITIVE_STATE_REJECTED", "CASE_SENSITIVE_STATE_UNKNOWN", "IDENTITY_MISMATCH", "VOLUME_MISMATCH", "ENUMERATION_LIMIT_EXCEEDED", "NATIVE_API_FAILURE"] }
+      }
     }
   },
   "oneOf": [
@@ -80,8 +103,8 @@
         "ancestors": { "type": "array", "minItems": 1, "maxItems": 64, "items": { "$ref": "#/$defs/b5Object" } },
         "requiredChains": { "type": "object", "additionalProperties": false, "required": ["palContentPaks", "palBinariesWin64"], "properties": { "palContentPaks": { "$ref": "#/$defs/b5Chain" }, "palBinariesWin64": { "$ref": "#/$defs/b5Chain" } } },
         "contradictionProbes": { "type": "array", "minItems": 0, "maxItems": 4, "items": { "$ref": "#/$defs/b5Probe" } },
-        "initialEntries": { "type": "object", "additionalProperties": false, "required": ["contentPaks", "binariesWin64"], "properties": { "contentPaks": { "type": "array", "maxItems": 128, "items": { "$ref": "#/$defs/b5Entry" } }, "binariesWin64": { "type": "array", "maxItems": 128, "items": { "$ref": "#/$defs/b5Entry" } } } },
-        "confirmationEntries": { "type": "object", "additionalProperties": false, "required": ["contentPaks", "binariesWin64"], "properties": { "contentPaks": { "type": "array", "maxItems": 128, "items": { "$ref": "#/$defs/b5Entry" } }, "binariesWin64": { "type": "array", "maxItems": 128, "items": { "$ref": "#/$defs/b5Entry" } } } },
+        "initialEntries": { "type": "object", "additionalProperties": false, "required": ["contentPaks", "binariesWin64", "modPaths", "areaFailures"], "properties": { "contentPaks": { "type": "array", "maxItems": 128, "items": { "$ref": "#/$defs/b5Entry" } }, "binariesWin64": { "type": "array", "maxItems": 128, "items": { "$ref": "#/$defs/b5Entry" } }, "modPaths": { "type": "array", "maxItems": 128, "items": { "$ref": "#/$defs/b5ModEntry" } }, "areaFailures": { "type": "array", "maxItems": 16, "items": { "$ref": "#/$defs/b5AreaFailure" } } } },
+        "confirmationEntries": { "type": "object", "additionalProperties": false, "required": ["contentPaks", "binariesWin64", "modPaths", "areaFailures"], "properties": { "contentPaks": { "type": "array", "maxItems": 128, "items": { "$ref": "#/$defs/b5Entry" } }, "binariesWin64": { "type": "array", "maxItems": 128, "items": { "$ref": "#/$defs/b5Entry" } }, "modPaths": { "type": "array", "maxItems": 128, "items": { "$ref": "#/$defs/b5ModEntry" } }, "areaFailures": { "type": "array", "maxItems": 16, "items": { "$ref": "#/$defs/b5AreaFailure" } } } },
         "initialSnapshot": { "$ref": "#/$defs/b5Snapshot" }, "confirmationSnapshot": { "$ref": "#/$defs/b5Snapshot" }, "evidenceLevel": { "const": "E1" }
       },
       "allOf": [

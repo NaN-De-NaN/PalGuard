@@ -200,8 +200,32 @@ test('MVP-2 real-root operation returns stable handle-bound direct-child entries
   }
   mkdirSync(join(realScanRoot, 'Pal', 'Content', 'Paks'), { recursive: true })
   mkdirSync(join(realScanRoot, 'Pal', 'Binaries', 'Win64'), { recursive: true })
+  mkdirSync(join(realScanRoot, 'Pal', 'Content', 'Paks', 'LogicMods'), { recursive: true })
+  mkdirSync(join(realScanRoot, 'Pal', 'Binaries', 'Win64', 'Mods', 'LuaExample', 'Scripts'), {
+    recursive: true
+  })
+  mkdirSync(
+    join(realScanRoot, 'Pal', 'Binaries', 'Win64', 'ue4ss', 'Mods', 'PalSchema', 'mods'),
+    { recursive: true }
+  )
+  mkdirSync(
+    join(realScanRoot, 'Pal', 'Binaries', 'Win64', 'ue4ss', 'Mods', 'PalSchema', 'mods', 'items'),
+    { recursive: true }
+  )
   writeFileSync(join(realScanRoot, 'Pal', 'Content', 'Paks', 'actual.pak'), 'pak')
+  writeFileSync(
+    join(realScanRoot, 'Pal', 'Content', 'Paks', 'LogicMods', 'logic.pak.disabled'),
+    'logic'
+  )
   writeFileSync(join(realScanRoot, 'Pal', 'Binaries', 'Win64', 'loader.dll'), 'dll')
+  writeFileSync(
+    join(realScanRoot, 'Pal', 'Binaries', 'Win64', 'Mods', 'LuaExample', 'Scripts', 'main.lua'),
+    'return true'
+  )
+  writeFileSync(
+    join(realScanRoot, 'Pal', 'Binaries', 'Win64', 'ue4ss', 'MemberVariableLayout.ini'),
+    'layout'
+  )
   const selectedRoot = realpathSync(realScanRoot)
   const realRequest = JSON.stringify({
     protocolVersion: 1,
@@ -229,24 +253,145 @@ test('MVP-2 real-root operation returns stable handle-bound direct-child entries
     assert.deepEqual(response.initialEntries, response.confirmationEntries)
     assert.deepEqual(
       response.initialEntries.contentPaks.map((entry) => entry.relativePath),
-      ['Pal\\Content\\Paks\\actual.pak']
+      ['Pal\\Content\\Paks\\LogicMods', 'Pal\\Content\\Paks\\actual.pak']
     )
     assert.deepEqual(
       response.initialEntries.binariesWin64.map((entry) => entry.relativePath),
-      ['Pal\\Binaries\\Win64\\loader.dll']
+      [
+        'Pal\\Binaries\\Win64\\Mods',
+        'Pal\\Binaries\\Win64\\loader.dll',
+        'Pal\\Binaries\\Win64\\ue4ss'
+      ]
+    )
+    assert.deepEqual(response.initialEntries.areaFailures, [])
+    assert.deepEqual(
+      response.initialEntries.modPaths.map((entry) => entry.relativePath),
+      [
+        'Pal\\Binaries\\Win64\\Mods\\LuaExample',
+        'Pal\\Binaries\\Win64\\Mods\\LuaExample\\Scripts',
+        'Pal\\Binaries\\Win64\\Mods\\LuaExample\\Scripts\\main.lua',
+        'Pal\\Binaries\\Win64\\ue4ss\\MemberVariableLayout.ini',
+        'Pal\\Binaries\\Win64\\ue4ss\\Mods',
+        'Pal\\Binaries\\Win64\\ue4ss\\Mods\\PalSchema',
+        'Pal\\Binaries\\Win64\\ue4ss\\Mods\\PalSchema\\mods',
+        'Pal\\Binaries\\Win64\\ue4ss\\Mods\\PalSchema\\mods\\items',
+        'Pal\\Content\\Paks\\LogicMods\\logic.pak.disabled'
+      ]
     )
     for (const entry of [
       ...response.initialEntries.contentPaks,
-      ...response.initialEntries.binariesWin64
+      ...response.initialEntries.binariesWin64,
+      ...response.initialEntries.modPaths
     ]) {
-      assert.equal(entry.objectKind, 'file')
-      assert.equal(entry.byteSize, 3)
+      assert.ok(entry.objectKind === 'file' || entry.objectKind === 'directory')
+      assert.ok(entry.byteSize >= 0)
       assert.ok(entry.lastWriteTimeUtcFileTime > 0)
       assert.match(entry.identity.volumeSerialNumber, /^(?!0{16}$)[0-9a-f]{16}$/)
       assert.match(entry.identity.fileId128, /^(?!0{32}$)[0-9a-f]{32}$/)
     }
+
+    for (let index = 0; index < 129; index += 1) {
+      writeFileSync(
+        join(realScanRoot, 'Pal', 'Content', 'Paks', 'LogicMods', `bounded-${index}.pak`),
+        'x'
+      )
+    }
+    const isolated = JSON.parse(
+      spawnSync(helperPath, {
+        cwd: repositoryRoot,
+        input: realRequest,
+        encoding: 'utf8'
+      }).stdout
+    )
+    assert.equal(isolated.status, 'ok')
+    assert.equal(isolated.complete, true)
+    assert.deepEqual(isolated.initialEntries.modPaths, isolated.confirmationEntries.modPaths)
+    assert.deepEqual(isolated.initialEntries.areaFailures, [
+      {
+        detector: 'logic-mod',
+        relativePath: 'Pal\\Content\\Paks\\LogicMods',
+        code: 'NATIVE_API_FAILURE'
+      }
+    ])
+    assert.ok(
+      isolated.initialEntries.modPaths.some(
+        (entry) => entry.relativePath === 'Pal\\Binaries\\Win64\\Mods\\LuaExample'
+      )
+    )
+    for (let index = 0; index < 129; index += 1) {
+      unlinkSync(join(realScanRoot, 'Pal', 'Content', 'Paks', 'LogicMods', `bounded-${index}.pak`))
+    }
+
+    for (let index = 0; index < 129; index += 1) {
+      writeFileSync(
+        join(realScanRoot, 'Pal', 'Content', 'Paks', `direct-bounded-${index}.pak`),
+        'x'
+      )
+    }
+    const directAreaIsolated = JSON.parse(
+      spawnSync(helperPath, {
+        cwd: repositoryRoot,
+        input: realRequest,
+        encoding: 'utf8'
+      }).stdout
+    )
+    assert.equal(directAreaIsolated.status, 'ok')
+    assert.equal(directAreaIsolated.complete, true)
+    assert.deepEqual(directAreaIsolated.initialEntries.contentPaks, [])
+    assert.ok(directAreaIsolated.initialEntries.binariesWin64.length > 0)
+    assert.deepEqual(
+      directAreaIsolated.initialEntries.areaFailures.map((failure) => [
+        failure.detector,
+        failure.relativePath
+      ]),
+      [
+        ['logic-mod', 'Pal\\Content\\Paks'],
+        ['manual-pak', 'Pal\\Content\\Paks']
+      ]
+    )
+    assert.ok(
+      directAreaIsolated.initialEntries.modPaths.some(
+        (entry) => entry.relativePath === 'Pal\\Binaries\\Win64\\Mods\\LuaExample'
+      )
+    )
+    for (let index = 0; index < 129; index += 1) {
+      unlinkSync(join(realScanRoot, 'Pal', 'Content', 'Paks', `direct-bounded-${index}.pak`))
+    }
   } finally {
+    for (let index = 0; index < 129; index += 1) {
+      const bounded = join(
+        realScanRoot,
+        'Pal',
+        'Content',
+        'Paks',
+        'LogicMods',
+        `bounded-${index}.pak`
+      )
+      if (existsSync(bounded)) unlinkSync(bounded)
+      const directBounded = join(
+        realScanRoot,
+        'Pal',
+        'Content',
+        'Paks',
+        `direct-bounded-${index}.pak`
+      )
+      if (existsSync(directBounded)) unlinkSync(directBounded)
+    }
+    unlinkSync(join(realScanRoot, 'Pal', 'Content', 'Paks', 'LogicMods', 'logic.pak.disabled'))
+    rmdirSync(join(realScanRoot, 'Pal', 'Content', 'Paks', 'LogicMods'))
     unlinkSync(join(realScanRoot, 'Pal', 'Content', 'Paks', 'actual.pak'))
+    unlinkSync(
+      join(realScanRoot, 'Pal', 'Binaries', 'Win64', 'Mods', 'LuaExample', 'Scripts', 'main.lua')
+    )
+    rmdirSync(join(realScanRoot, 'Pal', 'Binaries', 'Win64', 'Mods', 'LuaExample', 'Scripts'))
+    rmdirSync(join(realScanRoot, 'Pal', 'Binaries', 'Win64', 'Mods', 'LuaExample'))
+    rmdirSync(join(realScanRoot, 'Pal', 'Binaries', 'Win64', 'Mods'))
+    rmdirSync(join(realScanRoot, 'Pal', 'Binaries', 'Win64', 'ue4ss', 'Mods', 'PalSchema', 'mods', 'items'))
+    rmdirSync(join(realScanRoot, 'Pal', 'Binaries', 'Win64', 'ue4ss', 'Mods', 'PalSchema', 'mods'))
+    rmdirSync(join(realScanRoot, 'Pal', 'Binaries', 'Win64', 'ue4ss', 'Mods', 'PalSchema'))
+    rmdirSync(join(realScanRoot, 'Pal', 'Binaries', 'Win64', 'ue4ss', 'Mods'))
+    unlinkSync(join(realScanRoot, 'Pal', 'Binaries', 'Win64', 'ue4ss', 'MemberVariableLayout.ini'))
+    rmdirSync(join(realScanRoot, 'Pal', 'Binaries', 'Win64', 'ue4ss'))
     unlinkSync(join(realScanRoot, 'Pal', 'Binaries', 'Win64', 'loader.dll'))
     rmdirSync(join(realScanRoot, 'Pal', 'Content', 'Paks'))
     rmdirSync(join(realScanRoot, 'Pal', 'Content'))

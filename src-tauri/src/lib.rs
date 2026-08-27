@@ -1,3 +1,5 @@
+mod inventory;
+
 #[cfg(windows)]
 use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
@@ -15,8 +17,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub const MVP1_FIXTURE_LOCATOR: &str = "repo://fixtures/mvp1-steam-client";
-const SCAN_RESULT_VERSION: &str = "mvp1.scan-result.v1";
-const DEFAULT_MAX_OBSERVATIONS: usize = 32;
+const SCAN_RESULT_VERSION: &str = "mvp3.scan-result.v1";
+const DEFAULT_MAX_OBSERVATIONS: usize = 128;
 const MAX_DIRECTORY_ENTRIES_PER_AREA: usize = 64;
 const MAX_HELPER_OUTPUT_BYTES: usize = 1024 * 1024;
 #[cfg(windows)]
@@ -39,6 +41,7 @@ pub struct ScanResult {
     pub observations: Vec<Observation>,
     pub diagnostics: Vec<String>,
     pub limits: ScanLimits,
+    pub inventory: inventory::InventoryResult,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -57,6 +60,78 @@ pub struct Observation {
 pub struct ScanLimits {
     pub max_observations: usize,
     pub observations_returned: usize,
+}
+
+fn bounded_observations(observations: &[Observation]) -> Vec<inventory::BoundedObservation> {
+    observations
+        .iter()
+        .map(|observation| inventory::BoundedObservation {
+            relative_path: observation.relative_path.clone(),
+            kind: observation.kind.to_owned(),
+            status: observation.status.to_owned(),
+            area: observation.area.to_owned(),
+            byte_size: observation.byte_size,
+        })
+        .collect()
+}
+
+fn detect_inventory(observations: &[Observation]) -> inventory::InventoryResult {
+    inventory::detect_all(&bounded_observations(observations))
+}
+
+#[cfg(windows)]
+fn detect_inventory_with_failures(
+    observations: &[Observation],
+    failures: &[NativeAreaFailure],
+) -> inventory::InventoryResult {
+    let bounded = bounded_observations(observations);
+    let mut detectors = vec![
+        inventory::detect_manual_paks(&bounded),
+        inventory::detect_logic_mods(&bounded),
+        inventory::detect_ue4ss(&bounded),
+        inventory::detect_lua(&bounded),
+        inventory::detect_palschema(&bounded),
+        inventory::detect_workshop(&bounded),
+    ];
+    for failure in failures {
+        let mut affected = match failure.detector.as_str() {
+            "manual-pak" => vec!["manualPak"],
+            "logic-mod" => vec!["logicMods"],
+            "ue4ss" => vec!["ue4ss"],
+            "lua" => vec!["lua"],
+            "palschema" => vec!["palSchema"],
+            _ => Vec::new(),
+        };
+        if failure.detector == "ue4ss"
+            && matches!(
+                failure.relative_path.as_str(),
+                "Pal\\Binaries\\Win64\\Mods"
+                    | "Pal\\Binaries\\Win64\\ue4ss"
+                    | "Pal\\Binaries\\Win64\\ue4ss\\Mods"
+            )
+        {
+            affected.push("lua");
+            if failure
+                .relative_path
+                .starts_with("Pal\\Binaries\\Win64\\ue4ss")
+            {
+                affected.push("palSchema");
+            }
+        }
+        for detector_name in affected {
+            if let Some(detector) = detectors
+                .iter_mut()
+                .find(|detector| detector.detector == detector_name)
+            {
+                detector.status = inventory::DetectorStatus::Incomplete;
+                detector.diagnostics.push(format!(
+                    "DETECTOR_AREA_INCOMPLETE:{}:{}",
+                    failure.relative_path, failure.code
+                ));
+            }
+        }
+    }
+    inventory::compose_inventory(&bounded, detectors)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -123,6 +198,20 @@ struct NativeEntries {
     content_paks: Vec<NativeEntry>,
     #[serde(rename = "binariesWin64")]
     binaries_win64: Vec<NativeEntry>,
+    #[serde(rename = "modPaths")]
+    mod_paths: Vec<NativeEntry>,
+    #[serde(rename = "areaFailures")]
+    area_failures: Vec<NativeAreaFailure>,
+}
+
+#[cfg(windows)]
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct NativeAreaFailure {
+    detector: String,
+    #[serde(rename = "relativePath")]
+    relative_path: String,
+    code: String,
 }
 
 #[cfg(windows)]
@@ -290,7 +379,7 @@ fn scan_real_root(candidate_root: &str) -> Result<ScanResult, ScanError> {
     };
     let request = NativeRequest {
         protocol_version: 1,
-        request_id: "palguard-mvp2-scan",
+        request_id: "palguard-mvp3-scan",
         operation: "observe-palworld-root",
         candidate_root,
     };
@@ -393,7 +482,7 @@ fn scan_real_root(candidate_root: &str) -> Result<ScanResult, ScanError> {
                 message: format!("native helper returned a malformed error envelope: {error}"),
             })?;
         if response.protocol_version != 1
-            || response.request_id != "palguard-mvp2-scan"
+            || response.request_id != "palguard-mvp3-scan"
             || response.operation != "observe-palworld-root"
             || response.status != "error"
             || response.complete
@@ -422,7 +511,8 @@ fn scan_real_root(candidate_root: &str) -> Result<ScanResult, ScanError> {
         .initial_entries
         .content_paks
         .iter()
-        .chain(response.initial_entries.binaries_win64.iter());
+        .chain(response.initial_entries.binaries_win64.iter())
+        .chain(response.initial_entries.mod_paths.iter());
     let mut observations = Vec::new();
     for (index, entry) in all_entries.enumerate() {
         if index >= DEFAULT_MAX_OBSERVATIONS {
@@ -442,6 +532,16 @@ fn scan_real_root(candidate_root: &str) -> Result<ScanResult, ScanError> {
         };
         let area = if entry.relative_path.starts_with("Pal\\Content\\Paks\\") {
             "content-paks"
+        } else if entry
+            .relative_path
+            .starts_with("Pal\\Binaries\\Win64\\ue4ss\\Mods\\")
+        {
+            "ue4ss-mods"
+        } else if entry
+            .relative_path
+            .starts_with("Pal\\Binaries\\Win64\\Mods\\")
+        {
+            "legacy-ue4ss-mods"
         } else {
             "binaries-win64"
         };
@@ -455,16 +555,21 @@ fn scan_real_root(candidate_root: &str) -> Result<ScanResult, ScanError> {
         });
     }
     let observations_returned = observations.len();
+    let inventory =
+        detect_inventory_with_failures(&observations, &response.initial_entries.area_failures);
+    let complete = inventory.complete;
+    let diagnostics = inventory.diagnostics.clone();
     Ok(ScanResult {
         version: SCAN_RESULT_VERSION,
         target: "steam-client",
-        complete: true,
+        complete,
         observations,
-        diagnostics: Vec::new(),
+        diagnostics,
         limits: ScanLimits {
             max_observations: DEFAULT_MAX_OBSERVATIONS,
             observations_returned,
         },
+        inventory,
     })
 }
 
@@ -482,7 +587,7 @@ fn validate_native_root(
     candidate_root: &str,
 ) -> Result<(), ScanError> {
     if response.protocol_version != 1
-        || response.request_id != "palguard-mvp2-scan"
+        || response.request_id != "palguard-mvp3-scan"
         || response.operation != "observe-palworld-root"
         || response.status != "ok"
         || !response.complete
@@ -581,6 +686,8 @@ fn validate_native_root(
         || !path_ok
         || response.initial_entries.content_paks.len() > 128
         || response.initial_entries.binaries_win64.len() > 128
+        || response.initial_entries.mod_paths.len() > 128
+        || response.initial_entries.area_failures.len() > 16
         || !validate_native_structure(response, candidate_root)
     {
         return Err(ScanError {
@@ -619,6 +726,35 @@ fn validate_native_root(
                 });
             }
         }
+    }
+    let root_volume = response.root.get("identity").and_then(identity_volume);
+    for entry in &response.initial_entries.mod_paths {
+        if !valid_native_mod_path(&entry.relative_path)
+            || (entry.object_kind != "file" && entry.object_kind != "directory")
+            || !valid_identity(&entry.identity)
+            || entry
+                .identity
+                .get("volumeSerialNumber")
+                .and_then(serde_json::Value::as_str)
+                != root_volume
+        {
+            return Err(ScanError {
+                code: "NATIVE_OBSERVATION_FAILED",
+                message: "native helper returned an entry outside the finite approved MOD paths"
+                    .into(),
+            });
+        }
+    }
+    if !response
+        .initial_entries
+        .area_failures
+        .iter()
+        .all(valid_native_area_failure)
+    {
+        return Err(ScanError {
+            code: "NATIVE_OBSERVATION_FAILED",
+            message: "native helper returned an invalid detector area failure".into(),
+        });
     }
     Ok(())
 }
@@ -765,6 +901,71 @@ fn valid_native_component(component: &str) -> bool {
         && !(base.len() == 4
             && (base.starts_with("COM") || base.starts_with("LPT"))
             && matches!(base.as_bytes()[3], b'1'..=b'9'))
+}
+
+#[cfg(windows)]
+fn valid_mods_suffix(path: &str, prefix: &str) -> bool {
+    let Some(suffix) = path.strip_prefix(prefix) else {
+        return false;
+    };
+    let components: Vec<&str> = suffix.split('\\').collect();
+    (1..=3).contains(&components.len())
+        && components
+            .iter()
+            .all(|component| valid_native_component(component))
+        && (components.len() < 3
+            || matches!(
+                components[1].to_ascii_lowercase().as_str(),
+                "scripts" | "dlls" | "mods"
+            ))
+}
+
+#[cfg(windows)]
+fn valid_native_mod_path(path: &str) -> bool {
+    for prefix in [
+        "Pal\\Content\\Paks\\LogicMods\\",
+        "Pal\\Content\\Paks\\mods\\",
+        "Pal\\Binaries\\Win64\\ue4ss\\",
+    ] {
+        if let Some(component) = path.strip_prefix(prefix) {
+            if valid_native_component(component) {
+                return true;
+            }
+        }
+    }
+    valid_mods_suffix(path, "Pal\\Binaries\\Win64\\Mods\\")
+        || valid_mods_suffix(path, "Pal\\Binaries\\Win64\\ue4ss\\Mods\\")
+}
+
+#[cfg(windows)]
+fn valid_native_area_failure(failure: &NativeAreaFailure) -> bool {
+    let detector_ok = matches!(
+        failure.detector.as_str(),
+        "manual-pak" | "logic-mod" | "ue4ss" | "lua" | "palschema"
+    );
+    let code_ok = matches!(
+        failure.code.as_str(),
+        "REQUIRED_OBJECT_MISSING"
+            | "WRONG_OBJECT_KIND"
+            | "REPARSE_REJECTED"
+            | "CASE_SENSITIVE_STATE_REJECTED"
+            | "CASE_SENSITIVE_STATE_UNKNOWN"
+            | "IDENTITY_MISMATCH"
+            | "VOLUME_MISMATCH"
+            | "ENUMERATION_LIMIT_EXCEEDED"
+            | "NATIVE_API_FAILURE"
+    );
+    let known_root = matches!(
+        failure.relative_path.as_str(),
+        "Pal\\Content\\Paks"
+            | "Pal\\Content\\Paks\\LogicMods"
+            | "Pal\\Content\\Paks\\mods"
+            | "Pal\\Binaries\\Win64"
+            | "Pal\\Binaries\\Win64\\Mods"
+            | "Pal\\Binaries\\Win64\\ue4ss"
+            | "Pal\\Binaries\\Win64\\ue4ss\\Mods"
+    );
+    detector_ok && code_ok && (known_root || valid_native_mod_path(&failure.relative_path))
 }
 
 #[cfg(windows)]
@@ -1082,16 +1283,20 @@ fn scan_fixture(root: &Path, max_observations: usize) -> Result<ScanResult, Scan
         &mut observations,
     )?;
 
+    let inventory = detect_inventory(&observations);
+    let complete = inventory.complete;
+    let diagnostics = inventory.diagnostics.clone();
     Ok(ScanResult {
         version: SCAN_RESULT_VERSION,
         target: "steam-client",
-        complete: true,
-        diagnostics: Vec::new(),
+        complete,
+        diagnostics,
         limits: ScanLimits {
             max_observations,
             observations_returned: observations.len(),
         },
         observations,
+        inventory,
     })
 }
 
@@ -1250,6 +1455,48 @@ mod tests {
         assert!(!valid_native_component("CON.txt"));
         assert!(!valid_native_component("trailing."));
         assert!(valid_native_component("actual.pak"));
+        assert!(valid_native_mod_path(
+            r"Pal\Binaries\Win64\ue4ss\Mods\PalSchema\mods\items"
+        ));
+        assert!(!valid_native_mod_path(r"Pal\Saved\SaveGames\user.sav"));
+        assert!(!valid_native_mod_path(
+            r"Pal\Binaries\Win64\ue4ss\Mods\Example\arbitrary\deep\file.lua"
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn detector_area_failure_preserves_unrelated_inventory_and_marks_incomplete() {
+        let observations = vec![Observation {
+            id: "obs-content-paks-0".into(),
+            relative_path: r"Pal\Content\Paks\working.pak".into(),
+            kind: "pak",
+            status: "observed",
+            area: "content-paks",
+            byte_size: 1,
+        }];
+        let inventory = detect_inventory_with_failures(
+            &observations,
+            &[NativeAreaFailure {
+                detector: "ue4ss".into(),
+                relative_path: r"Pal\Binaries\Win64\ue4ss".into(),
+                code: "NATIVE_API_FAILURE".into(),
+            }],
+        );
+        assert!(!inventory.complete);
+        assert!(inventory
+            .items
+            .iter()
+            .any(|item| item.relative_path.ends_with("working.pak")));
+        assert!(inventory.detectors.iter().any(|detector| {
+            detector.detector == "ue4ss" && detector.status == inventory::DetectorStatus::Incomplete
+        }));
+        for dependent in ["lua", "palSchema"] {
+            assert!(inventory.detectors.iter().any(|detector| {
+                detector.detector == dependent
+                    && detector.status == inventory::DetectorStatus::Incomplete
+            }));
+        }
     }
 
     #[test]
@@ -1282,6 +1529,11 @@ mod tests {
             .observations
             .iter()
             .any(|item| item.relative_path == "Pal/Content/Paks/example.pak"));
+        assert!(result
+            .inventory
+            .items
+            .iter()
+            .any(|item| item.technology_candidate == "manual-pak"));
         fs::remove_dir_all(root).expect("remove temporary fixture");
     }
 
