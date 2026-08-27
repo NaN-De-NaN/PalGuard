@@ -1,59 +1,26 @@
 import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
 import type { JSX } from 'react'
-import { useState } from 'react'
-
-type Observation = {
-  readonly id: string
-  readonly relativePath: string
-  readonly kind: string
-  readonly status: string
-  readonly area: string
-  readonly byteSize: number
-}
-
-type InventoryItem = {
-  readonly id: string
-  readonly technologyCandidate: string
-  readonly relativePath: string
-  readonly kind: string
-  readonly validationState: string
-  readonly evidenceSummary: string
-  readonly diagnostics: readonly string[]
-}
-
-type DetectorResult = {
-  readonly detector: string
-  readonly status: 'complete' | 'incomplete' | 'failed' | 'unsupported'
-  readonly items: readonly InventoryItem[]
-  readonly diagnostics: readonly string[]
-}
-
-type InventoryResult = {
-  readonly complete: boolean
-  readonly items: readonly InventoryItem[]
-  readonly diagnostics: readonly string[]
-  readonly detectors: readonly DetectorResult[]
-}
-
-type ScanResult = {
-  readonly version: string
-  readonly target: string
-  readonly complete: boolean
-  readonly observations: readonly Observation[]
-  readonly diagnostics: readonly string[]
-  readonly limits: {
-    readonly maxObservations: number
-    readonly observationsReturned: number
-  }
-  readonly inventory: InventoryResult
-}
+import { useMemo, useState } from 'react'
+import {
+  collectDiagnostics,
+  humanizeScanError,
+  inventoryEmptyMessage,
+  presentDiagnostic,
+  presentStatus,
+  presentTechnology,
+  type DetectorResult,
+  type InventoryItem,
+  type ScanResult
+} from './diagnosticPresenter'
 
 type ScanViewState =
   | { readonly kind: 'idle' }
   | { readonly kind: 'loading' }
   | { readonly kind: 'success'; readonly result: ScanResult }
-  | { readonly kind: 'failure'; readonly message: string }
+  | { readonly kind: 'failure'; readonly rawMessage: string }
+
+type DiagnosticTone = 'info' | 'attention' | 'problem'
 
 function errorMessage(error: unknown): string {
   if (typeof error === 'string') return error
@@ -61,76 +28,246 @@ function errorMessage(error: unknown): string {
   return 'The backend rejected the scan without a readable error.'
 }
 
+function detectorLabel(detector: string): string {
+  return presentTechnology(detector)
+}
+
+function detectorStatusLabel(status: DetectorResult['status']): string {
+  const labels: Readonly<Record<DetectorResult['status'], string>> = {
+    complete: '確認完了',
+    incomplete: '一部未確認',
+    failed: '確認失敗',
+    unsupported: '未対応範囲'
+  }
+  return labels[status]
+}
+
+function diagnosticToneClass(tone: DiagnosticTone): string {
+  return `diagnostic diagnostic-${tone}`
+}
+
+function InventoryRow({ item }: { readonly item: InventoryItem }): JSX.Element {
+  const itemDiagnostics = item.diagnostics.map(presentDiagnostic)
+  return (
+    <li className="inventory-row">
+      <div className="inventory-row-main">
+        <div className="inventory-row-title">
+          <strong>{item.id}</strong>
+          <span className="technology-pill">{presentTechnology(item.technologyCandidate)}</span>
+        </div>
+        <span className={`status-pill status-${item.validationState}`}>
+          {presentStatus(item.validationState)}
+        </span>
+      </div>
+      <code className="inventory-path">{item.relativePath}</code>
+      {itemDiagnostics.length > 0 && (
+        <div className="inventory-row-diagnostics">
+          {itemDiagnostics.map((diagnostic) => (
+            <span key={`${item.id}-${diagnostic.code}`} className="inline-diagnostic">
+              {diagnostic.title}
+            </span>
+          ))}
+        </div>
+      )}
+      <details className="item-details">
+        <summary>詳細を見る</summary>
+        <dl>
+          <div>
+            <dt>技術コード</dt>
+            <dd>{item.technologyCandidate}</dd>
+          </div>
+          <div>
+            <dt>判定コード</dt>
+            <dd>{item.validationState}</dd>
+          </div>
+          <div>
+            <dt>観測種別</dt>
+            <dd>{item.kind}</dd>
+          </div>
+          <div>
+            <dt>根拠</dt>
+            <dd>{item.evidenceSummary}</dd>
+          </div>
+          {itemDiagnostics.length > 0 && (
+            <div>
+              <dt>関連する診断</dt>
+              <dd>
+                {itemDiagnostics.map((diagnostic) => (
+                  <span key={`${item.id}-detail-${diagnostic.code}`} className="detail-diagnostic">
+                    {diagnostic.title} <code>{diagnostic.code}</code>
+                  </span>
+                ))}
+              </dd>
+            </div>
+          )}
+        </dl>
+      </details>
+    </li>
+  )
+}
+
+function DiagnosticCard({ code }: { readonly code: string }): JSX.Element {
+  const diagnostic = presentDiagnostic(code)
+  return (
+    <li className={diagnosticToneClass(diagnostic.tone)}>
+      <div className="diagnostic-heading">
+        <span className="diagnostic-mark" aria-hidden="true">
+          {diagnostic.tone === 'problem' ? '!' : diagnostic.tone === 'attention' ? '△' : 'i'}
+        </span>
+        <strong>{diagnostic.title}</strong>
+      </div>
+      <p>{diagnostic.description}</p>
+      <code>{diagnostic.code}</code>
+    </li>
+  )
+}
+
+function FailureState({ rawMessage }: { readonly rawMessage: string }): JSX.Element {
+  const error = humanizeScanError(rawMessage)
+  return (
+    <div className="failure-state">
+      <div className="failure-heading">
+        <span className="diagnostic-mark" aria-hidden="true">
+          !
+        </span>
+        <div>
+          <p className="section-kicker">スキャン結果</p>
+          <h2>スキャンできませんでした</h2>
+        </div>
+      </div>
+      <p>{error.message}</p>
+      <details>
+        <summary>技術情報を表示</summary>
+        <code>{error.code}</code>
+        <pre>{rawMessage}</pre>
+      </details>
+    </div>
+  )
+}
+
 function App(): JSX.Element {
   const [state, setState] = useState<ScanViewState>({ kind: 'idle' })
   const [candidateRoot, setCandidateRoot] = useState<string | null>(null)
   const [palworldStopped, setPalworldStopped] = useState(false)
   const [steamIdle, setSteamIdle] = useState(false)
+  const [technologyFilter, setTechnologyFilter] = useState('all')
+  const [attentionOnly, setAttentionOnly] = useState(false)
+  const [query, setQuery] = useState('')
 
   const chooseRoot = async (): Promise<void> => {
-    const selected = await open({
-      directory: true,
-      multiple: false,
-      title: 'Select the Palworld Steam client root'
-    })
-    if (typeof selected === 'string') {
-      setCandidateRoot(selected)
-      setState({ kind: 'idle' })
+    try {
+      const selected = await open({
+        directory: true,
+        multiple: false,
+        title: 'Palworldフォルダーを選択'
+      })
+      if (typeof selected === 'string') {
+        setCandidateRoot(selected)
+        setState({ kind: 'idle' })
+      }
+    } catch (error: unknown) {
+      setState({ kind: 'failure', rawMessage: errorMessage(error) })
     }
   }
 
   const scan = async (): Promise<void> => {
-    if (candidateRoot === null || !palworldStopped || !steamIdle) return
+    if (candidateRoot === null || !palworldStopped || !steamIdle || state.kind === 'loading') return
     setState({ kind: 'loading' })
     try {
-      const result = await invoke<ScanResult>('scan_steam_client', {
-        request: { candidateRoot }
-      })
+      const result = await invoke<ScanResult>('scan_steam_client', { request: { candidateRoot } })
+      setTechnologyFilter('all')
+      setAttentionOnly(false)
+      setQuery('')
       setState({ kind: 'success', result })
     } catch (error: unknown) {
-      setState({ kind: 'failure', message: errorMessage(error) })
+      setState({ kind: 'failure', rawMessage: errorMessage(error) })
     }
   }
 
   const result = state.kind === 'success' ? state.result : undefined
+  const diagnostics = useMemo(
+    () => (result === undefined ? [] : collectDiagnostics(result)),
+    [result]
+  )
+  const technologies = useMemo(
+    () =>
+      result === undefined
+        ? []
+        : [...new Set(result.inventory.items.map((item) => item.technologyCandidate))].sort(),
+    [result]
+  )
+  const filteredItems = useMemo(() => {
+    if (result === undefined) return []
+    const normalizedQuery = query.trim().toLocaleLowerCase()
+    return result.inventory.items.filter((item) => {
+      const matchesTechnology =
+        technologyFilter === 'all' || item.technologyCandidate === technologyFilter
+      const matchesAttention = !attentionOnly || item.diagnostics.length > 0
+      const matchesQuery =
+        normalizedQuery.length === 0 ||
+        [
+          item.id,
+          item.relativePath,
+          item.evidenceSummary,
+          presentTechnology(item.technologyCandidate)
+        ]
+          .join(' ')
+          .toLocaleLowerCase()
+          .includes(normalizedQuery)
+      return matchesTechnology && matchesAttention && matchesQuery
+    })
+  }, [attentionOnly, query, result, technologyFilter])
+  const categoryCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    result?.inventory.items.forEach((item) =>
+      counts.set(item.technologyCandidate, (counts.get(item.technologyCandidate) ?? 0) + 1)
+    )
+    return counts
+  }, [result])
+  const isPartial = result !== undefined && (!result.complete || !result.inventory.complete)
 
   return (
     <main className="scan-app" aria-labelledby="scan-title">
       <header className="scan-header">
         <div>
-          <p className="scan-eyebrow">PalGuard · Tauri 2 · MVP-3</p>
-          <h1 id="scan-title">Read-only Steam client scan</h1>
+          <p className="scan-eyebrow">PalGuard · Read-only Diagnostic</p>
+          <h1 id="scan-title">Palworld MOD 診断</h1>
           <p className="scan-lede">
-            Select the Palworld Steam client root for a bounded, read-only scan. PalGuard never
-            writes, deletes, moves, or renames target files.
+            PalworldのMOD候補を読み取り専用で確認します。PalGuardは対象ファイルを変更しません。
           </p>
         </div>
-        <span className="scan-safety-badge">READ ONLY</span>
+        <span className="scan-safety-badge">読み取り専用</span>
       </header>
 
-      <section className="scan-card" aria-labelledby="target-title">
-        <div className="scan-card-heading">
+      <section className="target-card" aria-labelledby="target-title">
+        <div className="target-card-heading">
           <div>
-            <p className="scan-label">Explicit user-selected root</p>
-            <h2 id="target-title">Palworld Steam client</h2>
+            <p className="section-kicker">対象</p>
+            <h2 id="target-title">Palworld Steamクライアント</h2>
           </div>
-          <code>{candidateRoot ?? 'No root selected'}</code>
+          <span
+            className={`connection-dot ${candidateRoot === null ? 'connection-dot-muted' : ''}`}
+          >
+            {candidateRoot === null ? '未選択' : '選択済み'}
+          </span>
         </div>
-        <p className="scan-note">
-          The Rust backend treats this locator as untrusted and accepts only the current supported
-          Windows host, local fixed NTFS volume, and approved Pal directories.
+        <div className="target-path" aria-label="選択中のPalworldフォルダー">
+          <code>{candidateRoot ?? 'Palworldフォルダーを選択してください'}</code>
+        </div>
+        <p className="target-note">
+          選択したパスはRustバックエンドで検証され、承認済みの範囲だけが読み取られます。
         </p>
         <div className="scan-actions">
           <button
-            className="scan-button scan-button-secondary"
+            className="button button-secondary"
             type="button"
             onClick={chooseRoot}
             disabled={state.kind === 'loading'}
           >
-            {candidateRoot === null ? 'Choose Palworld root' : 'Change root'}
+            {candidateRoot === null ? 'フォルダーを選択' : 'フォルダーを変更'}
           </button>
           <button
-            className="scan-button"
+            className="button button-primary"
             type="button"
             disabled={
               state.kind === 'loading' || candidateRoot === null || !palworldStopped || !steamIdle
@@ -138,123 +275,192 @@ function App(): JSX.Element {
             onClick={scan}
           >
             {state.kind === 'loading'
-              ? 'Scanning…'
-              : state.kind === 'success'
-                ? 'Rescan root'
-                : 'Scan read-only'}
+              ? 'スキャン中…'
+              : result === undefined
+                ? 'スキャン'
+                : '再スキャン'}
           </button>
         </div>
         <fieldset className="scan-confirmations">
-          <legend>Before scanning</legend>
-          <label>
+          <legend>スキャン前の確認</legend>
+          <label aria-label="Palworld is stopped">
             <input
               type="checkbox"
               checked={palworldStopped}
               onChange={(event) => setPalworldStopped(event.target.checked)}
-            />{' '}
-            Palworld is stopped
+            />
+            Palworldを終了している
           </label>
-          <label>
+          <label aria-label="Steam is not updating or installing Palworld">
             <input
               type="checkbox"
               checked={steamIdle}
               onChange={(event) => setSteamIdle(event.target.checked)}
-            />{' '}
-            Steam is not updating or installing Palworld
+            />
+            SteamがPalworldを更新・インストールしていない
           </label>
-          <small>PalGuard does not terminate processes or control Steam.</small>
+          <small>PalGuardがプロセスを終了したり、Steamを操作したりすることはありません。</small>
         </fieldset>
       </section>
 
       <section className={`scan-status scan-status-${state.kind}`} aria-live="polite">
-        {state.kind === 'idle' && <p>Idle — choose a root and confirm both pre-scan conditions.</p>}
-        {state.kind === 'loading' && (
-          <p>
-            Loading — observing approved bounded MOD layouts without executing or modifying target
-            files…
-          </p>
-        )}
-        {state.kind === 'failure' && (
-          <div>
-            <strong>Scan failed</strong>
-            <p>{state.message}</p>
+        {state.kind === 'idle' && (
+          <div className="empty-state">
+            <span className="empty-state-icon" aria-hidden="true">
+              ◎
+            </span>
+            <div>
+              <h2>スキャンを始めましょう</h2>
+              <p>Palworldフォルダーを選択し、スキャン前の確認を済ませてください。</p>
+            </div>
           </div>
         )}
-        {result !== undefined && (
-          <div>
-            <div className="scan-result-summary">
-              <strong>{result.complete ? 'Scan complete' : 'Scan partial'}</strong>
-              <span>{result.observations.length} bounded observations</span>
-              <span>contract {result.version}</span>
+        {state.kind === 'loading' && (
+          <div className="progress-state">
+            <span className="spinner" aria-hidden="true" />
+            <div>
+              <h2>スキャン中…</h2>
+              <p>承認済みの範囲を読み取っています。対象ファイルは変更しません。</p>
             </div>
-            <section className="inventory-panel" aria-labelledby="inventory-title">
-              <div className="inventory-heading">
+          </div>
+        )}
+        {state.kind === 'failure' && <FailureState rawMessage={state.rawMessage} />}
+
+        {result !== undefined && (
+          <div className="result-content">
+            <div className="result-banner">
+              <div>
+                <p className="section-kicker">最終スキャン結果</p>
+                <h2>{isPartial ? '一部の確認に失敗しました' : 'スキャン完了'}</h2>
+                {isPartial && <p>取得できた結果を表示しています。未確認の範囲があります。</p>}
+              </div>
+              <div className="result-meta">
+                <strong>{result.inventory.items.length}</strong>
+                <span>MOD候補</span>
+                <small>
+                  {result.observations.length} observations · {result.version}
+                </small>
+              </div>
+            </div>
+
+            <section className="summary-section" aria-labelledby="summary-title">
+              <div className="section-heading">
                 <div>
-                  <p className="scan-label">Bounded candidate classification</p>
-                  <h2 id="inventory-title">MOD inventory</h2>
+                  <p className="section-kicker">概要</p>
+                  <h2 id="summary-title">見つかった候補</h2>
                 </div>
-                <span
-                  className={
-                    result.inventory.complete
-                      ? 'inventory-state'
-                      : 'inventory-state inventory-state-partial'
-                  }
-                >
-                  {result.inventory.complete ? 'Complete' : 'Partial / incomplete'}
+                <span className={`result-state ${isPartial ? 'result-state-partial' : ''}`}>
+                  {isPartial ? '部分結果' : '確認完了'}
                 </span>
               </div>
-              {result.inventory.items.length === 0 ? (
+              <div className="summary-grid">
+                <div className="summary-total">
+                  <strong>{result.inventory.items.length}</strong>
+                  <span>Inventory total</span>
+                </div>
+                {technologies.map((technology) => (
+                  <div className="summary-stat" key={technology}>
+                    <strong>{categoryCounts.get(technology) ?? 0}</strong>
+                    <span>{presentTechnology(technology)}</span>
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            <section className="diagnostics-section" aria-labelledby="diagnostics-title">
+              <div className="section-heading">
+                <div>
+                  <p className="section-kicker">確認ポイント</p>
+                  <h2 id="diagnostics-title">Diagnostics</h2>
+                </div>
+                <span
+                  className={`diagnostic-count ${diagnostics.length === 0 ? 'diagnostic-count-clear' : ''}`}
+                >
+                  {diagnostics.length === 0 ? '問題候補なし' : `${diagnostics.length}件`}
+                </span>
+              </div>
+              {diagnostics.length === 0 ? (
+                <p className="section-clear">現在の読み取り範囲で追加の診断はありません。</p>
+              ) : (
+                <ul className="diagnostic-list">
+                  {diagnostics.map((diagnostic) => (
+                    <DiagnosticCard key={diagnostic.code} code={diagnostic.code} />
+                  ))}
+                </ul>
+              )}
+            </section>
+
+            <section className="inventory-section" aria-labelledby="inventory-title">
+              <div className="section-heading inventory-heading">
+                <div>
+                  <p className="section-kicker">Inventory</p>
+                  <h2 id="inventory-title">MOD候補一覧</h2>
+                </div>
+                <span className="inventory-result-count">
+                  {filteredItems.length} / {result.inventory.items.length}
+                </span>
+              </div>
+              <div className="inventory-controls" aria-label="Inventoryの絞り込み">
+                <label className="search-field">
+                  <span>検索</span>
+                  <input
+                    type="search"
+                    value={query}
+                    onChange={(event) => setQuery(event.target.value)}
+                    placeholder="名前・パスを検索"
+                  />
+                </label>
+                <label className="filter-field">
+                  <span>技術</span>
+                  <select
+                    value={technologyFilter}
+                    onChange={(event) => setTechnologyFilter(event.target.value)}
+                  >
+                    <option value="all">すべて</option>
+                    {technologies.map((technology) => (
+                      <option value={technology} key={technology}>
+                        {presentTechnology(technology)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="attention-toggle">
+                  <input
+                    type="checkbox"
+                    checked={attentionOnly}
+                    onChange={(event) => setAttentionOnly(event.target.checked)}
+                  />
+                  注意のみ
+                </label>
+              </div>
+              {filteredItems.length === 0 ? (
                 <p className="inventory-empty">
-                  No MOD-shaped candidates were observed in approved layouts.
+                  {inventoryEmptyMessage(result.inventory.items.length, filteredItems.length)}
                 </p>
               ) : (
                 <ul className="inventory-list">
-                  {result.inventory.items.map((inventoryItem) => (
-                    <li key={inventoryItem.id}>
-                      <div className="inventory-item-heading">
-                        <strong>{inventoryItem.technologyCandidate}</strong>
-                        <span>{inventoryItem.validationState}</span>
-                      </div>
-                      <code>{inventoryItem.relativePath}</code>
-                      <small>{inventoryItem.evidenceSummary}</small>
-                      {inventoryItem.diagnostics.length > 0 && (
-                        <ul className="inventory-diagnostics">
-                          {inventoryItem.diagnostics.map((diagnostic) => (
-                            <li key={`${inventoryItem.id}-${diagnostic}`}>{diagnostic}</li>
-                          ))}
-                        </ul>
-                      )}
-                    </li>
+                  {filteredItems.map((item) => (
+                    <InventoryRow key={item.id} item={item} />
                   ))}
                 </ul>
               )}
-              {result.inventory.diagnostics.length > 0 && (
-                <div className="inventory-diagnostic-summary">
-                  <strong>Diagnostics</strong>
-                  <ul>
-                    {result.inventory.diagnostics.map((diagnostic, index) => (
-                      <li key={`${diagnostic}-${index}`}>{diagnostic}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              <details className="detector-details">
-                <summary>Detector status</summary>
-                <ul className="detector-list">
-                  {result.inventory.detectors.map((detector) => (
-                    <li key={detector.detector}>
-                      <span>{detector.detector}</span>
-                      <small>
-                        {detector.status} · {detector.items.length} item(s)
-                      </small>
-                    </li>
-                  ))}
-                </ul>
-              </details>
             </section>
-            {result.observations.length === 0 ? (
-              <p className="inventory-empty">No bounded observations were returned.</p>
-            ) : (
+
+            <details className="detector-details">
+              <summary>検出器の状態（技術情報）</summary>
+              <ul className="detector-list">
+                {result.inventory.detectors.map((detector) => (
+                  <li key={detector.detector}>
+                    <span>{detectorLabel(detector.detector)}</span>
+                    <small>
+                      {detectorStatusLabel(detector.status)} · {detector.items.length}件
+                    </small>
+                  </li>
+                ))}
+              </ul>
+            </details>
+            <details className="observations-details">
+              <summary>観測の根拠（{result.observations.length}件）</summary>
               <ul className="observation-list">
                 {result.observations.map((observation) => (
                   <li key={observation.id}>
@@ -265,14 +471,13 @@ function App(): JSX.Element {
                   </li>
                 ))}
               </ul>
-            )}
-            <details>
-              <summary>View returned ScanResult DTO</summary>
-              <pre>{JSON.stringify(result, null, 2)}</pre>
             </details>
           </div>
         )}
       </section>
+      <footer className="scan-footer">
+        読み取り専用 · PalGuardはスキャン中にゲーム・セーブ・ユーザーデータを変更しません
+      </footer>
     </main>
   )
 }

@@ -2,7 +2,7 @@
 
 - Repository: `NaN-De-NaN/PalGuard`
 - State type: Dynamic repository source of truth
-- Updated: 2026-08-25 (Asia/Tokyo)
+- Updated: 2026-08-27 (Asia/Tokyo)
 - Live Git verification required: Yes
 
 > This file intentionally summarizes the current actionable state. Historical Stage detail belongs in `docs/audits/` and Git history rather than accumulating indefinitely here.
@@ -10,13 +10,13 @@
 ## 1. Current Decision
 
 ```text
-Current Track: READ_ONLY_MVP_ACCELERATION
+Current Track: READ_ONLY_MVP_COMPLETE
 Desktop Shell Decision: TAURI_2
 MVP Support Strategy: CURRENT_MAINTAINER_PC_FIRST
 Static Containment: ACTIVE
 Real Palworld Writes: NOT AUTHORIZED
 Save/User-data Writes: PROHIBITED
-Next Candidate: MVP-1_TAURI_READ_ONLY_VERTICAL_SLICE
+Next Candidate: POST_MVP_OBSERVATION_AND_BUG_FIXES
 ```
 
 The project is leaving evidence-first native research as the primary activity and returning to product implementation. Further audit/evidence work must directly protect against destructive behavior or directly unblock the current MVP slice.
@@ -120,25 +120,20 @@ Not required for MVP:
 - install/enable/disable/uninstall;
 - backup/rollback transaction implementation.
 
-## 6. Immediate Next Implementation Direction
-
-### MVP-1 — Tauri Read-only Vertical Slice
-
-Target outcome:
+## 6. MVP Close
 
 ```text
-Tauri UI
-  -> explicit root locator
-  -> Rust command validation
-  -> existing native helper / Windows observation where useful
-  -> bounded synthetic or local test scan
-  -> versioned inventory DTO
-  -> UI display
+MVP-1: PASS / CLOSED
+MVP-2: PASS / CLOSED
+MVP-3: PASS / CLOSED
+MVP-4: PASS / CLOSED
+
+Maintainer Human Review: PASS
+Real installation: 36 inventory items / 113 observations
+PALGUARD_READ_ONLY_MVP_COMPLETE
 ```
 
-This is an implementation Stage, not a new audit program.
-
-After the vertical slice works, the next intended step is an explicitly authorized read-only scan of the maintainer's real Palworld Steam-client root, followed by minimum useful MOD inventory detectors.
+The read-only MVP is complete on the maintainer's current PC. Packaging, broader compatibility, and other post-MVP work are not started automatically.
 
 ## 7. Permanent Safety
 
