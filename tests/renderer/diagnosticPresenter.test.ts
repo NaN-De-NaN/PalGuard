@@ -115,3 +115,61 @@ test('presents relationship classes and evidence states without conflict claims'
   assert.equal(presentRelationshipStatus('missing'), '必要候補を未確認')
   assert.equal(presentRelationshipStatus('unresolved'), '判定保留')
 })
+
+test('presents derived load-order cycle diagnostics with explanatory copy', () => {
+  const result = fixture({
+    inventory: {
+      complete: true,
+      diagnostics: [],
+      detectors: [],
+      items: [
+        {
+          id: 'A',
+          technologyCandidate: 'unknown',
+          relativePath: 'A.pak',
+          kind: 'pak',
+          validationState: 'observed',
+          evidenceSummary: 'observed',
+          diagnostics: []
+        },
+        {
+          id: 'B',
+          technologyCandidate: 'unknown',
+          relativePath: 'B.pak',
+          kind: 'pak',
+          validationState: 'observed',
+          evidenceSummary: 'observed',
+          diagnostics: []
+        }
+      ],
+      relationships: [
+        {
+          id: 'a-requires-b',
+          relation: 'REQUIRES',
+          sourceRef: 'A',
+          targetRef: 'B',
+          status: 'observed',
+          evidenceSummary: 'observed',
+          diagnostics: []
+        },
+        {
+          id: 'b-requires-a',
+          relation: 'REQUIRES',
+          sourceRef: 'B',
+          targetRef: 'A',
+          status: 'observed',
+          evidenceSummary: 'observed',
+          diagnostics: []
+        }
+      ]
+    }
+  })
+
+  const diagnostics = collectDiagnostics(result)
+  assert.deepEqual(
+    diagnostics.map((diagnostic) => diagnostic.code),
+    ['ORDER_CONSTRAINT_CYCLE', 'AUTO_RECOMMENDATION_BLOCKED']
+  )
+  assert.match(diagnostics[0].description, /循環/)
+  assert.match(diagnostics[1].description, /自動で順序を決めていません/)
+})

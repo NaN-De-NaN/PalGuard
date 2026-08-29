@@ -86,6 +86,14 @@ test('maps the bounded scan result into both report formats', () => {
             diagnostics: readonly string[]
           }
         ]
+        loadOrderAnalysis: {
+          currentOrderStatus: string
+          hardConstraints: readonly unknown[]
+          unresolvedRelationshipIds: readonly string[]
+          orderCandidate: readonly string[]
+          multipleValidOrders: boolean
+          diagnostics: readonly string[]
+        }
       }
     }
   }
@@ -99,6 +107,11 @@ test('maps the bounded scan result into both report formats', () => {
     evidenceSummary: 'bounded relationship evidence observed at [absolute path redacted]',
     diagnostics: ['MISSING_PREREQUISITE_CANDIDATE']
   })
+  assert.equal(exported.scan.inventory.loadOrderAnalysis.currentOrderStatus, 'not-observed')
+  assert.deepEqual(exported.scan.inventory.loadOrderAnalysis.hardConstraints, [])
+  assert.deepEqual(exported.scan.inventory.loadOrderAnalysis.unresolvedRelationshipIds, [
+    'requires:palschema:pal\\binaries\\win64\\ue4ss:layout'
+  ])
   assert.match(markdown, /# PalGuard Diagnostic Report/)
   assert.match(markdown, /mystery\.pak/)
   assert.match(markdown, /content-paks/)
@@ -106,6 +119,9 @@ test('maps the bounded scan result into both report formats', () => {
   assert.match(markdown, /Detector Status/)
   assert.match(markdown, /Observations/)
   assert.match(markdown, /## Relationships/)
+  assert.match(markdown, /## Load Order Analysis/)
+  assert.match(markdown, /Current order status: `not-observed`/)
+  assert.match(markdown, /Unresolved relationship IDs/)
   assert.match(markdown, /Relation:/)
   assert.match(markdown, /Status:/)
   assert.match(markdown, /Source:/)
@@ -114,6 +130,39 @@ test('maps the bounded scan result into both report formats', () => {
   assert.match(markdown, /Diagnostics:/)
   assert.match(markdown, /MemberVariableLayout\.ini/)
   assert.match(markdown, /observed diagnostic evidence only/)
+})
+
+test('redacts absolute paths introduced by load-order analysis', () => {
+  const result = fixture()
+  const itemBefore = {
+    ...result.inventory.items[0],
+    id: 'C:\\private\\before'
+  }
+  const itemAfter = {
+    ...result.inventory.items[0],
+    id: 'C:\\private\\after'
+  }
+  const constrainedResult: ScanResult = {
+    ...result,
+    inventory: {
+      ...result.inventory,
+      items: [itemBefore, itemAfter],
+      relationships: [
+        {
+          ...result.inventory.relationships[0],
+          id: 'C:\\private\\relationship-id',
+          sourceRef: itemAfter.id,
+          targetRef: itemBefore.id,
+          evidenceSummary: 'observed at C:\\private\\evidence'
+        }
+      ]
+    }
+  }
+
+  const serialized = JSON.stringify(createDiagnosticReportModel(constrainedResult))
+  assert.doesNotMatch(serialized, /C:\\\\private/)
+  assert.match(serialized, /absolute path redacted/)
+  assert.match(serialized, /"currentOrderStatus":"not-observed"/)
 })
 
 test('keeps the report authority ceiling and redacts absolute paths', () => {

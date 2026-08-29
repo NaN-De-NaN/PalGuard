@@ -1,3 +1,5 @@
+import { analyzeLoadOrder } from './loadOrderAnalysis.ts'
+
 export interface InventoryItem {
   readonly id: string
   readonly technologyCandidate: string
@@ -132,6 +134,16 @@ const diagnosticCopy: Readonly<Record<string, Omit<PresentedDiagnostic, 'code'>>
     description: '関連する前提ファイルが観測範囲にありません。実行可否は判定していません。',
     tone: 'attention'
   },
+  ORDER_CONSTRAINT_CYCLE: {
+    title: '順序制約が循環しています',
+    description: '順序制約が循環しており、相互に先行を要求する関係があるため、確定できる順序候補はありません。',
+    tone: 'problem'
+  },
+  AUTO_RECOMMENDATION_BLOCKED: {
+    title: '自動の順序候補を停止しました',
+    description: '順序制約の循環を確認したため、自動で順序を決めていません。',
+    tone: 'problem'
+  },
   LIMIT_EXCEEDED: {
     title: '観測上限に達しました',
     description: '一部の結果のみを表示しています。スキャンは成功扱いに変換されません。',
@@ -186,7 +198,8 @@ export function collectDiagnostics(result: ScanResult): readonly PresentedDiagno
     ...result.inventory.diagnostics,
     ...result.inventory.detectors.flatMap((detector) => detector.diagnostics),
     ...result.inventory.items.flatMap((item) => item.diagnostics),
-    ...result.inventory.relationships.flatMap((relationship) => relationship.diagnostics)
+    ...result.inventory.relationships.flatMap((relationship) => relationship.diagnostics),
+    ...analyzeLoadOrder(result.inventory).diagnostics
   ]
   const unique = [...new Set(codes)]
   return unique.map(presentDiagnostic)

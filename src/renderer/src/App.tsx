@@ -20,6 +20,7 @@ import {
   renderDiagnosticReportJson,
   renderDiagnosticReportMarkdown
 } from './reportExporter'
+import { analyzeLoadOrder } from './loadOrderAnalysis.ts'
 
 type ScanViewState =
   | { readonly kind: 'idle' }
@@ -256,6 +257,10 @@ function App(): JSX.Element {
   }
 
   const result = state.kind === 'success' ? state.result : undefined
+  const loadOrderAnalysis = useMemo(
+    () => (result === undefined ? undefined : analyzeLoadOrder(result.inventory)),
+    [result]
+  )
 
   const exportReport = async (format: ReportFormat): Promise<void> => {
     if (result === undefined || reportExport.kind === 'saving') return
@@ -545,6 +550,105 @@ function App(): JSX.Element {
                 表示内容は観測された関係の根拠です。互換性、実行時状態、競合の勝者は確定していません。
               </p>
             </section>
+
+            {loadOrderAnalysis !== undefined && (
+              <section className="load-order-section" aria-labelledby="load-order-title">
+                <div className="section-heading">
+                  <div>
+                    <p className="section-kicker">Recommendation</p>
+                    <h2 id="load-order-title">ロード順診断</h2>
+                  </div>
+                  <span className="relationship-count">
+                    {loadOrderAnalysis.hardConstraints.length}件の制約
+                  </span>
+                </div>
+                <p className="load-order-status">
+                  現在の実ロード順: <strong>未観測</strong>
+                </p>
+                <div className="summary-grid load-order-summary">
+                  <div>
+                    <strong>{loadOrderAnalysis.hardConstraints.length}</strong>
+                    <span>確定できる順序制約</span>
+                  </div>
+                  <div>
+                    <strong>{loadOrderAnalysis.unresolvedRelationshipIds.length}</strong>
+                    <span>未解決の関係</span>
+                  </div>
+                </div>
+
+                {loadOrderAnalysis.diagnostics.length > 0 && (
+                  <ul className="diagnostic-list load-order-diagnostics">
+                    {loadOrderAnalysis.diagnostics.map((diagnostic) => (
+                      <DiagnosticCard key={diagnostic} code={diagnostic} />
+                    ))}
+                  </ul>
+                )}
+
+                {loadOrderAnalysis.hardConstraints.length > 0 &&
+                  loadOrderAnalysis.diagnostics.length === 0 && (
+                    <>
+                      <h3 className="load-order-subheading">確定できる順序制約</h3>
+                      <ul className="relationship-list load-order-constraint-list">
+                        {loadOrderAnalysis.hardConstraints.map((constraint) => (
+                          <li className="relationship-row" key={constraint.relationshipId}>
+                            <div className="relationship-row-heading">
+                              <strong>
+                                {constraint.beforeRef} → {constraint.afterRef}
+                              </strong>
+                              <span className="status-pill relationship-status-observed">
+                                before → after
+                              </span>
+                            </div>
+                            <p className="relationship-safety-note">
+                              {constraint.evidenceSummary} ({constraint.relationshipId})
+                            </p>
+                          </li>
+                        ))}
+                      </ul>
+                      <h3 className="load-order-subheading">制約から導ける順序候補</h3>
+                      <ol className="load-order-candidate">
+                        {loadOrderAnalysis.orderCandidate.map((itemId) => (
+                          <li key={itemId}>
+                            <code>{itemId}</code>
+                          </li>
+                        ))}
+                      </ol>
+                      {loadOrderAnalysis.multipleValidOrders && (
+                        <p className="load-order-warning">
+                          複数の有効な順序があります。表示順は候補の1つで、唯一の正解ではありません。
+                        </p>
+                      )}
+                    </>
+                  )}
+
+                {loadOrderAnalysis.hardConstraints.length === 0 &&
+                  loadOrderAnalysis.diagnostics.length === 0 && (
+                    <p className="section-clear">
+                      現在の証拠から順序方向を確定できる関係はありません。これは「問題なし」や「競合なし」を意味しません。
+                    </p>
+                  )}
+                {loadOrderAnalysis.diagnostics.includes('ORDER_CONSTRAINT_CYCLE') && (
+                  <p className="load-order-warning">
+                    順序制約が循環しているため、自動候補を提示できません。
+                  </p>
+                )}
+                {loadOrderAnalysis.unresolvedRelationshipIds.length > 0 && (
+                  <details className="load-order-unresolved">
+                    <summary>未解決の関係を表示</summary>
+                    <ul>
+                      {loadOrderAnalysis.unresolvedRelationshipIds.map((relationshipId) => (
+                        <li key={relationshipId}>
+                          <code>{relationshipId}</code>
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+                <p className="relationship-safety-note">
+                  この候補は確認できた順序制約に参加する項目だけを対象にしています。PalGuardは現在の実ロード順を観測していません。
+                </p>
+              </section>
+            )}
 
             <section className="inventory-section" aria-labelledby="inventory-title">
               <div className="section-heading inventory-heading">

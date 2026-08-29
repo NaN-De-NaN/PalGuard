@@ -5,6 +5,7 @@ import type {
   RelationshipEvidence,
   ScanResult
 } from './diagnosticPresenter'
+import { analyzeLoadOrder, type LoadOrderAnalysis } from './loadOrderAnalysis.ts'
 
 export const DIAGNOSTIC_REPORT_VERSION = 'palguard.diagnostic-report.v1'
 
@@ -27,6 +28,7 @@ export interface DiagnosticReportModel {
       readonly diagnostics: readonly string[]
       readonly detectors: readonly DetectorResult[]
       readonly relationships: readonly RelationshipEvidence[]
+      readonly loadOrderAnalysis: LoadOrderAnalysis
     }
   }
   readonly safetyNotice: string
@@ -89,10 +91,28 @@ function redactObservation(observation: Observation): Observation {
   }
 }
 
+function redactLoadOrderAnalysis(analysis: LoadOrderAnalysis): LoadOrderAnalysis {
+  return {
+    currentOrderStatus: analysis.currentOrderStatus,
+    hardConstraints: analysis.hardConstraints.map((constraint) => ({
+      id: redact(constraint.id),
+      beforeRef: redact(constraint.beforeRef),
+      afterRef: redact(constraint.afterRef),
+      relationshipId: redact(constraint.relationshipId),
+      evidenceSummary: redact(constraint.evidenceSummary)
+    })),
+    unresolvedRelationshipIds: analysis.unresolvedRelationshipIds.map(redact),
+    orderCandidate: analysis.orderCandidate.map(redact),
+    multipleValidOrders: analysis.multipleValidOrders,
+    diagnostics: analysis.diagnostics.map(redact)
+  }
+}
+
 export function createDiagnosticReportModel(
   result: ScanResult,
   generatedAtUtc = new Date().toISOString()
 ): DiagnosticReportModel {
+  const loadOrderAnalysis = analyzeLoadOrder(result.inventory)
   return {
     reportVersion: DIAGNOSTIC_REPORT_VERSION,
     generatedAtUtc,
@@ -108,7 +128,8 @@ export function createDiagnosticReportModel(
         items: result.inventory.items.map(redactItem),
         diagnostics: result.inventory.diagnostics.map(redact),
         detectors: result.inventory.detectors.map(redactDetector),
-        relationships: result.inventory.relationships.map(redactRelationship)
+        relationships: result.inventory.relationships.map(redactRelationship),
+        loadOrderAnalysis: redactLoadOrderAnalysis(loadOrderAnalysis)
       }
     },
     safetyNotice: SAFETY_NOTICE
@@ -153,6 +174,46 @@ function renderRelationship(relationship: RelationshipEvidence): string {
     `- Evidence: ${markdownInline(relationship.evidenceSummary)}`,
     '- Diagnostics:',
     markdownList(relationship.diagnostics),
+    ''
+  ].join('\n')
+}
+
+function renderLoadOrderAnalysis(analysis: LoadOrderAnalysis): string {
+  const constraints = analysis.hardConstraints.length
+    ? analysis.hardConstraints
+        .map(
+          (constraint) =>
+            `- ${markdownCode(constraint.beforeRef)} before ${markdownCode(constraint.afterRef)} (${markdownCode(constraint.relationshipId)}): ${markdownInline(constraint.evidenceSummary)}`
+        )
+        .join('\n')
+    : '- なし'
+  const candidate = analysis.orderCandidate.length
+    ? analysis.orderCandidate.map((itemId, index) => `${index + 1}. ${markdownCode(itemId)}`).join('\n')
+    : '- なし'
+
+  return [
+    '## Load Order Analysis',
+    '',
+    `- Current order status: ${markdownCode(analysis.currentOrderStatus)}`,
+    `- Hard constraints: ${analysis.hardConstraints.length}`,
+    `- Unresolved relationship IDs: ${analysis.unresolvedRelationshipIds.length}`,
+    `- Multiple valid orders: ${analysis.multipleValidOrders}`,
+    '',
+    '### Hard constraints',
+    '',
+    constraints,
+    '',
+    '### Unresolved relationship IDs',
+    '',
+    markdownList(analysis.unresolvedRelationshipIds),
+    '',
+    '### Order candidate',
+    '',
+    candidate,
+    '',
+    '### Diagnostics',
+    '',
+    markdownList(analysis.diagnostics),
     ''
   ].join('\n')
 }
@@ -215,6 +276,7 @@ export function renderDiagnosticReportMarkdown(
     scan.inventory.relationships.length
       ? scan.inventory.relationships.map(renderRelationship).join('\n')
       : '- なし\n',
+    renderLoadOrderAnalysis(model.scan.inventory.loadOrderAnalysis),
     '## Detector Status',
     '',
     detectors,
