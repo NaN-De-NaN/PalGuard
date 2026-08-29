@@ -80,9 +80,10 @@ fn detect_inventory(observations: &[Observation]) -> inventory::InventoryResult 
 }
 
 #[cfg(windows)]
-fn detect_inventory_with_failures(
+fn detect_inventory_with_workshop_scope(
     observations: &[Observation],
     failures: &[NativeAreaFailure],
+    workshop_scope: inventory::WorkshopScopeStatus,
 ) -> inventory::InventoryResult {
     let bounded = bounded_observations(observations);
     let mut detectors = vec![
@@ -91,7 +92,7 @@ fn detect_inventory_with_failures(
         inventory::detect_ue4ss(&bounded),
         inventory::detect_lua(&bounded),
         inventory::detect_palschema(&bounded),
-        inventory::detect_workshop(&bounded),
+        inventory::detect_workshop_with_scope(&bounded, workshop_scope),
     ];
     for failure in failures {
         let mut affected = match failure.detector.as_str() {
@@ -188,6 +189,61 @@ struct NativeRootResponse {
     confirmation_entries: NativeEntries,
     #[serde(rename = "evidenceLevel")]
     evidence_level: String,
+}
+
+#[cfg(windows)]
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NativeWorkshopResponse {
+    #[serde(rename = "protocolVersion")]
+    protocol_version: u32,
+    #[serde(rename = "requestId")]
+    request_id: String,
+    operation: String,
+    status: String,
+    complete: bool,
+    #[serde(rename = "rootLocator")]
+    root_locator: String,
+    scope: NativeWorkshopScope,
+}
+
+#[cfg(windows)]
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NativeWorkshopScope {
+    #[serde(rename = "relativePath")]
+    relative_path: String,
+    #[serde(rename = "appId")]
+    app_id: String,
+    status: String,
+    entries: Vec<NativeWorkshopEntry>,
+}
+
+#[cfg(windows)]
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NativeWorkshopEntry {
+    name: String,
+    #[serde(rename = "objectKind")]
+    object_kind: String,
+    #[serde(rename = "fileAttributes")]
+    file_attributes: u32,
+    #[serde(rename = "reparseTag")]
+    reparse_tag: u32,
+    #[serde(rename = "candidateFileId128")]
+    candidate_file_id128: String,
+    #[serde(rename = "parentHandleValid")]
+    parent_handle_valid: bool,
+    #[serde(rename = "reopenAttempted")]
+    reopen_attempted: bool,
+    #[serde(rename = "reopenSucceeded")]
+    reopen_succeeded: bool,
+    #[serde(rename = "candidateMatchesHandle")]
+    candidate_matches_handle: bool,
+    #[serde(rename = "childClosed")]
+    child_closed: bool,
+    #[serde(rename = "pathFallback")]
+    path_fallback: bool,
 }
 
 #[cfg(windows)]
@@ -353,12 +409,12 @@ fn native_error(code: &str) -> ScanError {
     };
     ScanError {
         code: stable_code,
-        message: format!("native helper rejected the selected root ({code})"),
+        message: format!("native helper rejected the bounded observation ({code})"),
     }
 }
 
 #[cfg(windows)]
-fn scan_real_root(candidate_root: &str) -> Result<ScanResult, ScanError> {
+fn resolve_native_helper() -> Result<PathBuf, ScanError> {
     let current_exe = std::env::current_exe().map_err(|error| ScanError {
         code: "HELPER_UNAVAILABLE",
         message: format!("cannot resolve PalGuard executable boundary: {error}"),
@@ -377,13 +433,15 @@ fn scan_real_root(candidate_root: &str) -> Result<ScanResult, ScanError> {
     } else {
         colocated_helper
     };
-    let request = NativeRequest {
-        protocol_version: 1,
-        request_id: "palguard-mvp3-scan",
-        operation: "observe-palworld-root",
-        candidate_root,
-    };
-    let input = serde_json::to_vec(&request).map_err(|error| ScanError {
+    Ok(helper)
+}
+
+#[cfg(windows)]
+fn run_native_helper(
+    helper: &Path,
+    request: &NativeRequest<'_>,
+) -> Result<serde_json::Value, ScanError> {
+    let input = serde_json::to_vec(request).map_err(|error| ScanError {
         code: "NATIVE_OBSERVATION_FAILED",
         message: format!("cannot encode bounded helper request: {error}"),
     })?;
@@ -481,9 +539,9 @@ fn scan_real_root(candidate_root: &str) -> Result<ScanResult, ScanError> {
                 code: "NATIVE_OBSERVATION_FAILED",
                 message: format!("native helper returned a malformed error envelope: {error}"),
             })?;
-        if response.protocol_version != 1
-            || response.request_id != "palguard-mvp3-scan"
-            || response.operation != "observe-palworld-root"
+        if response.protocol_version != request.protocol_version
+            || response.request_id != request.request_id
+            || response.operation != request.operation
             || response.status != "error"
             || response.complete
             || !is_known_native_error_code(&response.error.code)
@@ -495,8 +553,21 @@ fn scan_real_root(candidate_root: &str) -> Result<ScanResult, ScanError> {
         }
         return Err(native_error(&response.error.code));
     }
+    Ok(value)
+}
+
+#[cfg(windows)]
+fn scan_real_root(candidate_root: &str) -> Result<ScanResult, ScanError> {
+    let helper = resolve_native_helper()?;
+    let request = NativeRequest {
+        protocol_version: 1,
+        request_id: "palguard-mvp3-scan",
+        operation: "observe-palworld-root",
+        candidate_root,
+    };
+    let value = run_native_helper(&helper, &request)?;
     let response: NativeRootResponse =
-        serde_json::from_slice(&response_bytes).map_err(|error| ScanError {
+        serde_json::from_value(value).map_err(|error| ScanError {
             code: "NATIVE_OBSERVATION_FAILED",
             message: format!("native helper returned an unexpected bounded DTO: {error}"),
         })?;
@@ -554,9 +625,13 @@ fn scan_real_root(candidate_root: &str) -> Result<ScanResult, ScanError> {
             byte_size: entry.byte_size,
         });
     }
+    let workshop_scope = observe_workshop_scope(&helper, candidate_root, &mut observations);
     let observations_returned = observations.len();
-    let inventory =
-        detect_inventory_with_failures(&observations, &response.initial_entries.area_failures);
+    let inventory = detect_inventory_with_workshop_scope(
+        &observations,
+        &response.initial_entries.area_failures,
+        workshop_scope,
+    );
     let complete = inventory.complete;
     let diagnostics = inventory.diagnostics.clone();
     Ok(ScanResult {
@@ -571,6 +646,115 @@ fn scan_real_root(candidate_root: &str) -> Result<ScanResult, ScanError> {
         },
         inventory,
     })
+}
+
+#[cfg(windows)]
+fn valid_lower_hex(value: &str, length: usize) -> bool {
+    value.len() == length
+        && value.bytes().any(|byte| byte != b'0')
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+
+#[cfg(windows)]
+fn validate_native_workshop(
+    response: &NativeWorkshopResponse,
+    candidate_root: &str,
+) -> Result<(), ScanError> {
+    if response.protocol_version != 1
+        || response.request_id != "palguard-mvp3-workshop"
+        || response.operation != "observe-palworld-workshop"
+        || response.status != "ok"
+        || !response.complete
+        || response.root_locator != candidate_root
+        || response.scope.relative_path != "steamapps\\workshop\\content\\1623730"
+        || response.scope.app_id != "1623730"
+        || !matches!(response.scope.status.as_str(), "observed" | "unavailable")
+        || response.scope.status == "unavailable" && !response.scope.entries.is_empty()
+        || response.scope.entries.len() > DEFAULT_MAX_OBSERVATIONS
+    {
+        return Err(ScanError {
+            code: "NATIVE_OBSERVATION_FAILED",
+            message: "native Workshop evidence failed operation, locator, scope, or bound checks"
+                .into(),
+        });
+    }
+    for entry in &response.scope.entries {
+        if !valid_native_component(&entry.name)
+            || !matches!(entry.object_kind.as_str(), "file" | "directory")
+            || (entry.object_kind == "directory") != (entry.file_attributes & 0x10 != 0)
+            || entry.file_attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            || entry.reparse_tag != 0
+            || !valid_lower_hex(&entry.candidate_file_id128, 32)
+            || !entry.parent_handle_valid
+            || !entry.reopen_attempted
+            || !entry.reopen_succeeded
+            || !entry.candidate_matches_handle
+            || !entry.child_closed
+            || entry.path_fallback
+        {
+            return Err(ScanError {
+                code: "NATIVE_OBSERVATION_FAILED",
+                message: "native Workshop entry failed bounded handle evidence validation".into(),
+            });
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn observe_workshop_scope(
+    helper: &Path,
+    candidate_root: &str,
+    observations: &mut Vec<Observation>,
+) -> inventory::WorkshopScopeStatus {
+    let request = NativeRequest {
+        protocol_version: 1,
+        request_id: "palguard-mvp3-workshop",
+        operation: "observe-palworld-workshop",
+        candidate_root,
+    };
+    let response = run_native_helper(helper, &request)
+        .and_then(|value| {
+            serde_json::from_value::<NativeWorkshopResponse>(value).map_err(|error| ScanError {
+                code: "NATIVE_OBSERVATION_FAILED",
+                message: format!("native helper returned an unexpected Workshop DTO: {error}"),
+            })
+        })
+        .and_then(|response| {
+            validate_native_workshop(&response, candidate_root)?;
+            Ok(response)
+        });
+
+    let response = match response {
+        Ok(response) => response,
+        Err(error) => return inventory::WorkshopScopeStatus::Failed(error.code.to_owned()),
+    };
+    if response.scope.status == "unavailable" {
+        return inventory::WorkshopScopeStatus::Unavailable;
+    }
+
+    for entry in response.scope.entries.iter().filter(|entry| {
+        entry.object_kind == "directory"
+            && entry.name.len() <= 32
+            && entry.name.bytes().all(|byte| byte.is_ascii_digit())
+            && !entry.name.is_empty()
+    }) {
+        if observations.len() >= DEFAULT_MAX_OBSERVATIONS {
+            return inventory::WorkshopScopeStatus::Failed("LIMIT_EXCEEDED".to_owned());
+        }
+        let index = observations.len();
+        observations.push(Observation {
+            id: format!("obs-external-workshop-{index}"),
+            relative_path: format!("SteamWorkshop\\1623730\\{}", entry.name),
+            kind: "directory",
+            status: "observed",
+            area: "external-workshop",
+            byte_size: 0,
+        });
+    }
+    inventory::WorkshopScopeStatus::Observed
 }
 
 #[cfg(not(windows))]
@@ -1436,6 +1620,148 @@ mod tests {
     }
 
     #[cfg(windows)]
+    fn temporary_steam_fixture() -> PathBuf {
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock before epoch")
+            .as_nanos();
+        let library = std::env::temp_dir().join(format!("palguard-pm2b-{suffix}-SteamLibrary"));
+        let palworld = library.join("steamapps/common/Palworld");
+        fs::create_dir_all(palworld.join("Pal/Content/Paks/~WorkshopMods"))
+            .expect("create Workshop-shaped root");
+        fs::create_dir_all(palworld.join("Pal/Binaries/Win64")).expect("create binaries");
+        fs::create_dir_all(library.join("steamapps/workshop/content/1623730/1234567890"))
+            .expect("create external Workshop package-shaped directory");
+        File::create(palworld.join("Pal/Content/Paks/base.pak")).expect("create base PAK");
+        File::create(palworld.join("Pal/Binaries/Win64/placeholder.txt"))
+            .expect("create bounded binary-area marker");
+        library
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn product_scan_preserves_base_inventory_and_exposes_safe_workshop_candidate() {
+        let library = temporary_steam_fixture();
+        let candidate_root = library.join("steamapps").join("common").join("Palworld");
+        let result = scan_steam_client(ScanRequest {
+            candidate_root: candidate_root
+                .to_str()
+                .expect("ASCII synthetic fixture path")
+                .to_owned(),
+        })
+        .expect("PM-2B product scan");
+        assert!(result.complete);
+        assert!(result
+            .inventory
+            .items
+            .iter()
+            .any(|item| item.relative_path.ends_with("base.pak")));
+        let external = result
+            .inventory
+            .items
+            .iter()
+            .find(|item| item.relative_path == "SteamWorkshop\\1623730\\1234567890")
+            .expect("external Workshop candidate");
+        assert_eq!(external.technology_candidate, "workshop");
+        assert!(external
+            .evidence_summary
+            .contains("environment-level correlation"));
+        assert!(!external.relative_path.contains(":\\"));
+        assert!(!result
+            .inventory
+            .diagnostics
+            .contains(&"WORKSHOP_REAL_PATH_REQUIRES_NEW_READ_SCOPE".to_owned()));
+        assert!(!external
+            .evidence_summary
+            .contains("PublishedFileId confirmed"));
+        fs::remove_dir_all(library).expect("remove temporary fixture");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_workshop_response_validation_rejects_entry_evidence_drift() {
+        let valid = serde_json::json!({
+            "protocolVersion": 1,
+            "requestId": "palguard-mvp3-workshop",
+            "operation": "observe-palworld-workshop",
+            "status": "ok",
+            "complete": true,
+            "rootLocator": "C:\\SteamLibrary\\steamapps\\common\\Palworld",
+            "scope": {
+                "relativePath": "steamapps\\workshop\\content\\1623730",
+                "appId": "1623730",
+                "status": "observed",
+                "entries": [{
+                    "name": "1234567890",
+                    "objectKind": "directory",
+                    "fileAttributes": 16,
+                    "reparseTag": 0,
+                    "candidateFileId128": "1234567890abcdef1234567890abcdef",
+                    "parentHandleValid": true,
+                    "reopenAttempted": true,
+                    "reopenSucceeded": true,
+                    "candidateMatchesHandle": true,
+                    "childClosed": true,
+                    "pathFallback": false
+                }]
+            }
+        });
+        let mut response: NativeWorkshopResponse =
+            serde_json::from_value(valid.clone()).expect("valid Workshop response");
+        assert!(validate_native_workshop(
+            &response,
+            "C:\\SteamLibrary\\steamapps\\common\\Palworld"
+        )
+        .is_ok());
+
+        response.scope.entries[0].path_fallback = true;
+        assert!(validate_native_workshop(
+            &response,
+            "C:\\SteamLibrary\\steamapps\\common\\Palworld"
+        )
+        .is_err());
+
+        let mut extra = valid;
+        extra["scope"]["entries"][0]["unexpected"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<NativeWorkshopResponse>(extra).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn product_scan_keeps_base_result_when_external_workshop_scope_is_unavailable() {
+        let library = temporary_steam_fixture();
+        fs::remove_dir_all(library.join("steamapps/workshop")).expect("remove Workshop scope");
+        let candidate_root = library.join("steamapps").join("common").join("Palworld");
+        let result = scan_steam_client(ScanRequest {
+            candidate_root: candidate_root
+                .to_str()
+                .expect("ASCII synthetic fixture path")
+                .to_owned(),
+        })
+        .expect("PM-2B unavailable product scan");
+        assert!(result.complete);
+        assert!(result
+            .inventory
+            .items
+            .iter()
+            .any(|item| item.relative_path.ends_with("base.pak")));
+        assert!(!result
+            .inventory
+            .items
+            .iter()
+            .any(|item| { item.relative_path.starts_with("SteamWorkshop\\1623730\\") }));
+        assert!(result
+            .inventory
+            .diagnostics
+            .contains(&"WORKSHOP_EXTERNAL_SCOPE_UNAVAILABLE".to_owned()));
+        assert!(!result
+            .inventory
+            .diagnostics
+            .contains(&"WORKSHOP_REAL_PATH_REQUIRES_NEW_READ_SCOPE".to_owned()));
+        fs::remove_dir_all(library).expect("remove temporary fixture");
+    }
+
+    #[cfg(windows)]
     #[test]
     fn duplicate_helper_json_keys_are_rejected() {
         assert!(serde_json::from_slice::<NoDuplicateJsonKeys>(
@@ -1475,13 +1801,14 @@ mod tests {
             area: "content-paks",
             byte_size: 1,
         }];
-        let inventory = detect_inventory_with_failures(
+        let inventory = detect_inventory_with_workshop_scope(
             &observations,
             &[NativeAreaFailure {
                 detector: "ue4ss".into(),
                 relative_path: r"Pal\Binaries\Win64\ue4ss".into(),
                 code: "NATIVE_API_FAILURE".into(),
             }],
+            inventory::WorkshopScopeStatus::NotObserved,
         );
         assert!(!inventory.complete);
         assert!(inventory

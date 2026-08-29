@@ -16,6 +16,7 @@ const LEGACY_UE4SS_ROOT: &str = "pal\\binaries\\win64";
 const PALSCHEMA_ROOT: &str = "pal\\binaries\\win64\\ue4ss\\mods\\palschema";
 const MEMBER_VARIABLE_LAYOUT: &str = "pal\\binaries\\win64\\ue4ss\\membervariablelayout.ini";
 const IN_ROOT_WORKSHOP: &str = "pal\\content\\paks\\~workshopmods";
+const EXTERNAL_WORKSHOP_ROOT: &str = "steamworkshop\\1623730";
 
 const PALSCHEMA_CATEGORIES: &[&str] = &[
     "appearance",
@@ -78,6 +79,17 @@ pub struct InventoryResult {
     pub items: Vec<InventoryItem>,
     pub diagnostics: Vec<String>,
     pub detectors: Vec<DetectorResult>,
+}
+
+/// State supplied by the backend after its purpose-limited external Workshop
+/// observation.  `NotObserved` retains the pre-PM-2B detector behavior for
+/// fixture-only callers; the product path always supplies an explicit state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkshopScopeStatus {
+    NotObserved,
+    Observed,
+    Unavailable,
+    Failed(String),
 }
 
 fn normalized(path: &str) -> String {
@@ -560,35 +572,88 @@ pub fn detect_palschema(observations: &[BoundedObservation]) -> DetectorResult {
     result
 }
 
-/// Workshop observation requires a separate external Steam/Workshop root.  The
-/// detector intentionally reports that boundary instead of expanding scope.
-pub fn detect_workshop(observations: &[BoundedObservation]) -> DetectorResult {
-    let items = observations
-        .iter()
-        .filter(|observation| {
-            is_directory_observation(observation)
-                && normalized(&observation.relative_path) == IN_ROOT_WORKSHOP
-        })
+fn is_workshop_package_shaped_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 32 && name.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn workshop_in_root_item_summary(scope: &WorkshopScopeStatus) -> String {
+    match scope {
+        WorkshopScopeStatus::NotObserved => "Known in-root ~WorkshopMods layout observed; package ownership, Workshop source identity, and runtime loading remain unverified.".to_owned(),
+        WorkshopScopeStatus::Observed => "Known in-root ~WorkshopMods layout and the same-library external Palworld Workshop scope were observed. Environment-level correlation only; per-package correlation, ownership, subscription, and runtime state remain unverified.".to_owned(),
+        WorkshopScopeStatus::Unavailable => "Known in-root ~WorkshopMods layout observed; the same-library external Palworld Workshop scope was unavailable. Package ownership, subscription, and runtime state remain unverified.".to_owned(),
+        WorkshopScopeStatus::Failed(_) => "Known in-root ~WorkshopMods layout observed; the same-library external Palworld Workshop observation was incomplete. Package ownership, subscription, and runtime state remain unverified.".to_owned(),
+    }
+}
+
+/// Classify the existing in-root Workshop-shaped layout and safe, bounded
+/// candidates from the separately observed same-library external scope.
+pub fn detect_workshop_with_scope(
+    observations: &[BoundedObservation],
+    scope: WorkshopScopeStatus,
+) -> DetectorResult {
+    let in_root = observations.iter().filter(|observation| {
+        is_directory_observation(observation)
+            && normalized(&observation.relative_path) == IN_ROOT_WORKSHOP
+    });
+    let in_root_present = in_root.clone().next().is_some();
+    let mut items = in_root
         .map(|observation| {
-            item(
+            let summary = workshop_in_root_item_summary(&scope);
+            item("workshop", observation, "candidate", &summary, Vec::new())
+        })
+        .collect::<Vec<_>>();
+
+    if matches!(scope, WorkshopScopeStatus::Observed) {
+        for observation in observations.iter().filter(|observation| {
+            let path = normalized(&observation.relative_path);
+            is_directory_observation(observation)
+                && is_direct_child(&path, EXTERNAL_WORKSHOP_ROOT)
+                && is_workshop_package_shaped_name(basename(&path))
+        }) {
+            let summary = if in_root_present {
+                "External SteamWorkshop\\1623730 scope observed at this safe relative locator. This is a Workshop package-shaped directory candidate; environment-level correlation with the in-root ~WorkshopMods layout was observed. Per-package correlation, PublishedFileId confirmation, ownership, subscription, and runtime state remain unverified."
+            } else {
+                "External SteamWorkshop\\1623730 scope observed at this safe relative locator. This is a Workshop package-shaped directory candidate. The in-root ~WorkshopMods layout was not observed in the bounded selected-root evidence; per-package correlation, PublishedFileId confirmation, ownership, subscription, and runtime state remain unverified."
+            };
+            items.push(item(
                 "workshop",
                 observation,
                 "candidate",
-                "Known in-root ~WorkshopMods layout observed; package ownership, Workshop source identity, and runtime loading remain unverified.",
+                summary,
                 Vec::new(),
-            )
-        })
-        .collect::<Vec<_>>();
-    if items.is_empty() {
-        DetectorResult {
+            ));
+        }
+    }
+
+    match scope {
+        WorkshopScopeStatus::NotObserved if items.is_empty() => DetectorResult {
             detector: "workshop".to_owned(),
             status: DetectorStatus::Unsupported,
             items,
             diagnostics: vec!["WORKSHOP_REAL_PATH_REQUIRES_NEW_READ_SCOPE".to_owned()],
-        }
-    } else {
-        complete("workshop", items, Vec::new())
+        },
+        WorkshopScopeStatus::Unavailable => DetectorResult {
+            detector: "workshop".to_owned(),
+            status: DetectorStatus::Complete,
+            items,
+            diagnostics: vec!["WORKSHOP_EXTERNAL_SCOPE_UNAVAILABLE".to_owned()],
+        },
+        WorkshopScopeStatus::Failed(code) => DetectorResult {
+            detector: "workshop".to_owned(),
+            status: DetectorStatus::Incomplete,
+            items,
+            diagnostics: vec![format!(
+                "DETECTOR_AREA_INCOMPLETE:SteamWorkshop\\1623730:{code}"
+            )],
+        },
+        _ => complete("workshop", items, Vec::new()),
     }
+}
+
+/// Preserve the fixture-only behavior used before the product had a separate
+/// Workshop read scope.
+pub fn detect_workshop(observations: &[BoundedObservation]) -> DetectorResult {
+    detect_workshop_with_scope(observations, WorkshopScopeStatus::NotObserved)
 }
 
 fn unknown_mod_shape(
@@ -972,6 +1037,73 @@ mod tests {
         assert_eq!(in_root.status, DetectorStatus::Complete);
         assert_eq!(in_root.items.len(), 1);
         assert_eq!(in_root.items[0].technology_candidate, "workshop");
+    }
+
+    #[test]
+    fn observed_external_workshop_candidates_are_safe_and_environment_correlated() {
+        let result = detect_workshop_with_scope(
+            &[
+                observation("Pal\\Content\\Paks\\~WorkshopMods", "directory"),
+                observation("SteamWorkshop\\1623730\\1234567890", "directory"),
+                observation("SteamWorkshop\\1623730\\README.txt", "file"),
+            ],
+            WorkshopScopeStatus::Observed,
+        );
+        assert_eq!(result.status, DetectorStatus::Complete);
+        assert_eq!(result.items.len(), 2);
+        let external = result
+            .items
+            .iter()
+            .find(|item| item.relative_path.starts_with("SteamWorkshop\\"))
+            .expect("numeric external package-shaped candidate");
+        assert_eq!(external.technology_candidate, "workshop");
+        assert_eq!(external.relative_path, "SteamWorkshop\\1623730\\1234567890");
+        assert!(external
+            .evidence_summary
+            .contains("environment-level correlation"));
+        assert!(external
+            .evidence_summary
+            .contains("Per-package correlation"));
+        assert!(!external
+            .evidence_summary
+            .contains("PublishedFileId confirmed"));
+        assert!(!result
+            .diagnostics
+            .contains(&"WORKSHOP_REAL_PATH_REQUIRES_NEW_READ_SCOPE".to_owned()));
+    }
+
+    #[test]
+    fn unavailable_external_workshop_scope_preserves_base_state_without_old_diagnostic() {
+        let result = detect_workshop_with_scope(
+            &[observation("Pal\\Content\\Paks\\base.pak", "file")],
+            WorkshopScopeStatus::Unavailable,
+        );
+        assert_eq!(result.status, DetectorStatus::Complete);
+        assert!(result.items.is_empty());
+        assert!(result
+            .diagnostics
+            .contains(&"WORKSHOP_EXTERNAL_SCOPE_UNAVAILABLE".to_owned()));
+        assert!(!result
+            .diagnostics
+            .contains(&"WORKSHOP_REAL_PATH_REQUIRES_NEW_READ_SCOPE".to_owned()));
+    }
+
+    #[test]
+    fn failed_external_workshop_scope_marks_only_workshop_incomplete() {
+        let result = compose_inventory(
+            &[observation("Pal\\Content\\Paks\\base.pak", "file")],
+            vec![detect_workshop_with_scope(
+                &[],
+                WorkshopScopeStatus::Failed("REPARSE_REJECTED".to_owned()),
+            )],
+        );
+        assert!(!result.complete);
+        assert!(result
+            .items
+            .iter()
+            .any(|item| item.relative_path.ends_with("base.pak")));
+        assert!(result.diagnostics.iter().any(|diagnostic| diagnostic
+            == "DETECTOR_AREA_INCOMPLETE:SteamWorkshop\\1623730:REPARSE_REJECTED"));
     }
 
     #[test]

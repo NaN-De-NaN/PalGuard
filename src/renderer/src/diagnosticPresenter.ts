@@ -94,6 +94,11 @@ const diagnosticCopy: Readonly<Record<string, Omit<PresentedDiagnostic, 'code'>>
     description: 'Palworldフォルダー外のWorkshop実体は、現在の読み取り範囲では確認していません。',
     tone: 'info'
   },
+  WORKSHOP_EXTERNAL_SCOPE_UNAVAILABLE: {
+    title: '外部Workshop実体は現在観測されませんでした',
+    description: 'Palworld用Workshop実体フォルダーは現在観測されませんでした。既存の結果は保持しています。',
+    tone: 'info'
+  },
   UNKNOWN: {
     title: '未分類の候補があります',
     description: 'MODらしい観測ですが、現在の根拠だけでは対応技術を特定できません。',
