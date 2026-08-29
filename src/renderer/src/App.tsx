@@ -21,6 +21,10 @@ import {
   renderDiagnosticReportMarkdown
 } from './reportExporter'
 import { analyzeLoadOrder } from './loadOrderAnalysis.ts'
+import {
+  createManualPakDisablePlan,
+  type ManualPakDisablePlan
+} from './manualPakDisablePlan.ts'
 
 type ScanViewState =
   | { readonly kind: 'idle' }
@@ -66,7 +70,103 @@ function diagnosticToneClass(tone: DiagnosticTone): string {
   return `diagnostic diagnostic-${tone}`
 }
 
-function InventoryRow({ item }: { readonly item: InventoryItem }): JSX.Element {
+function ManualPakPlanPreview({ plan }: { readonly plan: ManualPakDisablePlan }): JSX.Element {
+  const operation = plan.operations[0]
+  return (
+    <aside className={`manual-pak-plan manual-pak-plan-${plan.previewStatus}`}>
+      <div className="manual-pak-plan-heading">
+        <div>
+          <p className="section-kicker">変更プラン — Preview Only</p>
+          <h3>変更内容のプレビュー</h3>
+        </div>
+        <span className="status-pill">
+          {plan.previewStatus === 'ready' ? '確認可能' : 'ブロック'}
+        </span>
+      </div>
+      <dl className="manual-pak-plan-details">
+        <div>
+          <dt>現在</dt>
+          <dd>{plan.currentState.sourceRef ?? '未確認'}</dd>
+        </div>
+        <div>
+          <dt>希望状態候補</dt>
+          <dd>{plan.desiredState.destinationRef ?? '未確認'}</dd>
+        </div>
+        <div>
+          <dt>予定操作</dt>
+          <dd>{operation?.kind ?? 'なし（ブロック）'}</dd>
+        </div>
+        <div>
+          <dt>影響対象</dt>
+          <dd>
+            {plan.affectedTargets.length === 0 ? (
+              '未確定'
+            ) : (
+              <ul>
+                {plan.affectedTargets.map((target) => (
+                  <li key={target}>{target}</li>
+                ))}
+              </ul>
+            )}
+          </dd>
+        </div>
+        <div>
+          <dt>Backup候補</dt>
+          <dd>{plan.backupCandidateRefs.join('、') || '未確定'}</dd>
+        </div>
+        <div>
+          <dt>期待されるfilesystem状態</dt>
+          <dd>
+            source: {plan.expectedPostState.source} · destination: {plan.expectedPostState.destination}
+          </dd>
+        </div>
+        <div>
+          <dt>Runtime state</dt>
+          <dd>未確認</dd>
+        </div>
+        <div>
+          <dt>Ownership</dt>
+          <dd>未確認</dd>
+        </div>
+        <div>
+          <dt>適用権限</dt>
+          <dd>false</dd>
+        </div>
+      </dl>
+      {plan.blockers.length > 0 && (
+        <div className="manual-pak-plan-blockers">
+          <strong>Preview blocker</strong>
+          <ul>
+            {plan.blockers.map((blocker) => (
+              <li key={blocker.code}>
+                {blocker.summary} <code>{blocker.code}</code>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <p className="manual-pak-plan-safety">
+        これは変更内容のプレビューです。PalGuardはこの操作を実行しません。
+        このファイルがPalGuard管理下にあることや、名前変更によってMODが実際に無効化されることはまだ確認していません。
+      </p>
+      <p className="manual-pak-plan-safety">
+        将来この変更を実行する場合は、再検証・ユーザー承認・バックアップ・適用後検証・失敗時rollbackを別Stageで実装する必要があります。
+      </p>
+    </aside>
+  )
+}
+
+function InventoryRow({
+  item,
+  canPreview,
+  previewPlan,
+  onPreview
+}: {
+  readonly item: InventoryItem
+  readonly canPreview: boolean
+  readonly previewPlan: ManualPakDisablePlan | undefined
+  readonly onPreview: () => void
+}): JSX.Element {
   const itemDiagnostics = item.diagnostics.map(presentDiagnostic)
   return (
     <li className="inventory-row">
@@ -80,6 +180,11 @@ function InventoryRow({ item }: { readonly item: InventoryItem }): JSX.Element {
         </span>
       </div>
       <code className="inventory-path">{item.relativePath}</code>
+      {canPreview && (
+        <button className="button button-secondary manual-pak-preview-button" type="button" onClick={onPreview}>
+          無効化プランを確認
+        </button>
+      )}
       {itemDiagnostics.length > 0 && (
         <div className="inventory-row-diagnostics">
           {itemDiagnostics.map((diagnostic) => (
@@ -122,6 +227,7 @@ function InventoryRow({ item }: { readonly item: InventoryItem }): JSX.Element {
           )}
         </dl>
       </details>
+      {previewPlan !== undefined && <ManualPakPlanPreview plan={previewPlan} />}
     </li>
   )
 }
@@ -223,6 +329,7 @@ function App(): JSX.Element {
   const [attentionOnly, setAttentionOnly] = useState(false)
   const [query, setQuery] = useState('')
   const [reportExport, setReportExport] = useState<ReportExportState>({ kind: 'idle' })
+  const [previewItemId, setPreviewItemId] = useState<string | null>(null)
 
   const chooseRoot = async (): Promise<void> => {
     try {
@@ -235,6 +342,7 @@ function App(): JSX.Element {
         setCandidateRoot(selected)
         setState({ kind: 'idle' })
         setReportExport({ kind: 'idle' })
+        setPreviewItemId(null)
       }
     } catch (error: unknown) {
       setState({ kind: 'failure', rawMessage: errorMessage(error) })
@@ -250,6 +358,7 @@ function App(): JSX.Element {
       setAttentionOnly(false)
       setQuery('')
       setReportExport({ kind: 'idle' })
+      setPreviewItemId(null)
       setState({ kind: 'success', result })
     } catch (error: unknown) {
       setState({ kind: 'failure', rawMessage: errorMessage(error) })
@@ -317,6 +426,15 @@ function App(): JSX.Element {
     return counts
   }, [result])
   const isPartial = result !== undefined && (!result.complete || !result.inventory.complete)
+  const manualPakPlans = useMemo((): ReadonlyMap<string, ManualPakDisablePlan> => {
+    if (result === undefined) return new Map()
+    return new Map(
+      result.inventory.items.map((item) => [
+        item.id,
+        createManualPakDisablePlan(result, item.id)
+      ])
+    )
+  }, [result])
 
   return (
     <main className="scan-app" aria-labelledby="scan-title">
@@ -699,9 +817,18 @@ function App(): JSX.Element {
                 </p>
               ) : (
                 <ul className="inventory-list">
-                  {filteredItems.map((item) => (
-                    <InventoryRow key={item.id} item={item} />
-                  ))}
+                  {filteredItems.map((item) => {
+                    const plan = manualPakPlans.get(item.id)
+                    return (
+                      <InventoryRow
+                        key={item.id}
+                        item={item}
+                        canPreview={plan?.currentState.sourceRef !== null && plan !== undefined}
+                        previewPlan={previewItemId === item.id ? plan : undefined}
+                        onPreview={() => setPreviewItemId(item.id)}
+                      />
+                    )
+                  })}
                 </ul>
               )}
             </section>
