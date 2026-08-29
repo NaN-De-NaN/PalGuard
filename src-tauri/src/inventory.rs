@@ -288,23 +288,91 @@ fn has_marker_in_root(observations: &[BoundedObservation], root: &str) -> bool {
     let root = normalized(root);
     observations.iter().any(|observation| {
         let path = normalized(&observation.relative_path);
-        let in_root = is_direct_child(&path, &root);
-        let marker_kind = if basename(&path) == "mods" {
-            is_directory_observation(observation)
-        } else {
-            is_file_observation(observation)
-        };
-        in_root
-            && marker_kind
-            && matches!(
-                basename(&path),
-                "dwmapi.dll"
-                    | "ue4ss.dll"
-                    | "ue4ss-settings.ini"
-                    | "membervariablelayout.ini"
-                    | "mods"
-            )
+        is_ue4ss_marker(observation, &path, &root)
     })
+}
+
+fn is_ue4ss_marker(observation: &BoundedObservation, path: &str, root: &str) -> bool {
+    let marker_kind = if basename(path) == "mods" {
+        is_directory_observation(observation)
+    } else {
+        is_file_observation(observation)
+    };
+    is_direct_child(path, root)
+        && marker_kind
+        && matches!(
+            basename(path),
+            "dwmapi.dll" | "ue4ss.dll" | "ue4ss-settings.ini" | "membervariablelayout.ini" | "mods"
+        )
+}
+
+fn ue4ss_marker_evidence(observations: &[BoundedObservation], root: &str) -> Vec<String> {
+    let root = normalized(root);
+    observations
+        .iter()
+        .filter_map(|observation| {
+            let path = normalized(&observation.relative_path);
+            if is_ue4ss_marker(observation, &path, &root) {
+                Some(observation.relative_path.replace('/', "\\"))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn nativemods_ue4ss_evidence(observations: &[BoundedObservation]) -> Vec<String> {
+    let root = "pal\\binaries\\win64\\mods\\nativemods\\ue4ss";
+    observations
+        .iter()
+        .filter(|observation| is_under(&normalized(&observation.relative_path), root))
+        .map(|observation| {
+            let path = observation.relative_path.replace('/', "\\");
+            if is_observed(observation) {
+                path
+            } else {
+                format!("{path} (status: {})", observation.status)
+            }
+        })
+        .collect()
+}
+
+fn append_duplicate_loader_explanation(
+    item: &mut InventoryItem,
+    ambiguous_layout: bool,
+    manual_candidate_roots: &[String],
+    legacy_marker_evidence: &[String],
+    current_marker_evidence: &[String],
+    nativemods_evidence: &[String],
+) {
+    let format_evidence = |evidence: &[String]| {
+        if evidence.is_empty() {
+            "none observed".to_owned()
+        } else {
+            evidence.join(", ")
+        }
+    };
+    let mut context = Vec::new();
+    if ambiguous_layout {
+        context.push(format!(
+            "Legacy-flat UE4SS-shaped candidate root: {LEGACY_UE4SS_ROOT}; marker evidence: {}. Current UE4SS-shaped candidate root: {CURRENT_UE4SS_ROOT}; marker evidence: {}.",
+            format_evidence(legacy_marker_evidence),
+            format_evidence(current_marker_evidence),
+        ));
+    }
+    if !nativemods_evidence.is_empty() {
+        context.push(format!(
+            "Manual UE4SS candidate root(s): {}; NativeMods/UE4SS path evidence matched by the duplicate predicate: {}.",
+            manual_candidate_roots.join(", "),
+            format_evidence(nativemods_evidence),
+        ));
+    }
+    if !context.is_empty() {
+        item.evidence_summary.push_str(&format!(
+            " Duplicate-loader context: {} Multiple loader-shaped candidate evidence matched the existing predicates, so DUPLICATE_LOADER_CANDIDATE was reported. Runtime loading remains unverified; conflict is not established; no winner is selected; no repair/removal is recommended.",
+            context.join(" ")
+        ));
+    }
 }
 
 fn ue4ss_item(observations: &[BoundedObservation], root: &str) -> Option<InventoryItem> {
@@ -342,7 +410,8 @@ pub fn detect_ue4ss(observations: &[BoundedObservation]) -> DetectorResult {
     }
 
     let mut diagnostics = Vec::new();
-    if items.len() > 1 {
+    let ambiguous_layout = items.len() > 1;
+    if ambiguous_layout {
         diagnostics.push("AMBIGUOUS".to_owned());
         diagnostics.push("DUPLICATE_LOADER_CANDIDATE".to_owned());
         for candidate in &mut items {
@@ -353,14 +422,28 @@ pub fn detect_ue4ss(observations: &[BoundedObservation]) -> DetectorResult {
         normalized(&candidate.relative_path) == normalized(LEGACY_UE4SS_ROOT)
             || normalized(&candidate.relative_path) == normalized(CURRENT_UE4SS_ROOT)
     });
-    let official = observations.iter().any(|observation| {
-        is_under(
-            &normalized(&observation.relative_path),
-            "pal\\binaries\\win64\\mods\\nativemods\\ue4ss",
-        )
-    });
+    let manual_candidate_roots = items
+        .iter()
+        .map(|candidate| candidate.relative_path.clone())
+        .collect::<Vec<_>>();
+    let nativemods_evidence = nativemods_ue4ss_evidence(observations);
+    let official = !nativemods_evidence.is_empty();
     if manual && official {
         diagnostics.push("DUPLICATE_LOADER_CANDIDATE".to_owned());
+    }
+    if ambiguous_layout || (manual && official) {
+        let legacy_marker_evidence = ue4ss_marker_evidence(observations, LEGACY_UE4SS_ROOT);
+        let current_marker_evidence = ue4ss_marker_evidence(observations, CURRENT_UE4SS_ROOT);
+        for candidate in &mut items {
+            append_duplicate_loader_explanation(
+                candidate,
+                ambiguous_layout,
+                &manual_candidate_roots,
+                &legacy_marker_evidence,
+                &current_marker_evidence,
+                &nativemods_evidence,
+            );
+        }
     }
     complete("ue4ss", items, diagnostics)
 }
@@ -679,6 +762,77 @@ mod tests {
             .items
             .iter()
             .all(|item| item.validation_state == "structurally-observed"));
+        let legacy = result
+            .items
+            .iter()
+            .find(|item| item.relative_path == r"pal\binaries\win64")
+            .expect("legacy UE4SS candidate");
+        let current = result
+            .items
+            .iter()
+            .find(|item| item.relative_path == r"pal\binaries\win64\ue4ss")
+            .expect("current UE4SS candidate");
+        for evidence in [&legacy.evidence_summary, &current.evidence_summary] {
+            for expected in [
+                "Legacy-flat UE4SS-shaped candidate root: pal\\binaries\\win64",
+                "marker evidence: Pal\\Binaries\\Win64\\UE4SS.dll",
+                "Current UE4SS-shaped candidate root: pal\\binaries\\win64\\ue4ss",
+                "marker evidence: Pal\\Binaries\\Win64\\ue4ss\\UE4SS-settings.ini",
+                "Multiple loader-shaped candidate evidence matched the existing predicates",
+                "Runtime loading remains unverified",
+                "conflict is not established",
+                "no winner is selected",
+                "no repair/removal is recommended",
+            ] {
+                assert!(
+                    evidence.contains(expected),
+                    "missing `{expected}` in: {evidence}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ue4ss_explains_manual_and_nativemods_duplicate_evidence() {
+        let result = detect_ue4ss(&[
+            observation("Pal\\Binaries\\Win64\\ue4ss", "directory"),
+            observation("Pal\\Binaries\\Win64\\ue4ss\\UE4SS-settings.ini", "file"),
+            observation(
+                "Pal\\Binaries\\Win64\\Mods\\NativeMods\\UE4SS\\UE4SS.dll",
+                "native-loader",
+            ),
+        ]);
+        assert_eq!(result.items.len(), 1);
+        assert!(result
+            .diagnostics
+            .contains(&"DUPLICATE_LOADER_CANDIDATE".to_owned()));
+        let evidence = &result.items[0].evidence_summary;
+        for expected in [
+            "Manual UE4SS candidate root(s): pal\\binaries\\win64\\ue4ss",
+            "NativeMods/UE4SS path evidence matched by the duplicate predicate: Pal\\Binaries\\Win64\\Mods\\NativeMods\\UE4SS\\UE4SS.dll",
+            "Multiple loader-shaped candidate evidence matched the existing predicates",
+            "Runtime loading remains unverified",
+            "conflict is not established",
+            "no winner is selected",
+            "no repair/removal is recommended",
+        ] {
+            assert!(evidence.contains(expected), "missing `{expected}` in: {evidence}");
+        }
+    }
+
+    #[test]
+    fn ue4ss_single_candidate_does_not_invent_duplicate_explanation() {
+        let result = detect_ue4ss(&[
+            observation("Pal\\Binaries\\Win64\\ue4ss", "directory"),
+            observation("Pal\\Binaries\\Win64\\ue4ss\\UE4SS-settings.ini", "file"),
+        ]);
+        assert_eq!(result.items.len(), 1);
+        assert!(!result
+            .diagnostics
+            .contains(&"DUPLICATE_LOADER_CANDIDATE".to_owned()));
+        assert!(!result.items[0]
+            .evidence_summary
+            .contains("DUPLICATE_LOADER_CANDIDATE"));
     }
 
     #[test]
