@@ -1,4 +1,5 @@
 mod inventory;
+mod transaction;
 
 #[cfg(windows)]
 use serde::de::{MapAccess, SeqAccess, Visitor};

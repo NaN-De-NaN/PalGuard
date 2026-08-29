@@ -1,0 +1,2450 @@
+//! PM-10: deliberately private, synthetic-only rename transaction foundation.
+#![allow(dead_code)]
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Component, Path, PathBuf};
+
+#[cfg(test)]
+use std::cell::Cell;
+
+const SENTINEL: &[u8] = b"PALGUARD_PM10_SYNTHETIC_V1";
+const MAX_JOURNAL_BYTES: u64 = 64 * 1024;
+const MAX_EVENTS: usize = 32;
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+const PLAN_VERSION: &str = "PALGUARD_PM10_PLAN_V1";
+const COMMIT_SEAL_VERSION: &str = "PALGUARD_PM10_COMMIT_V1";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SyntheticRenamePlan {
+    transaction_id: String,
+    source_ref: String,
+    destination_ref: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SyntheticApproval {
+    transaction_id: String,
+    source_ref: String,
+    destination_ref: String,
+    consumed: bool,
+}
+
+impl SyntheticApproval {
+    #[cfg(test)]
+    pub(crate) fn test_only(plan: &SyntheticRenamePlan) -> Self {
+        Self {
+            transaction_id: plan.transaction_id.clone(),
+            source_ref: plan.source_ref.clone(),
+            destination_ref: plan.destination_ref.clone(),
+            consumed: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TransactionResult {
+    Committed,
+    Blocked(String),
+    RolledBack,
+    RecoveryBlocked(String),
+    RollbackFailed(String),
+    JournalFailed(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Prepared,
+    ApprovalConsumed,
+    BackupVerified,
+    PreApplyRevalidated,
+    ApplyStarted,
+    Applied,
+    VerifySucceeded,
+    Committed,
+    Failure,
+    RollbackStarted,
+    RolledBack,
+    Aborted,
+    RecoveryBlocked,
+}
+
+fn phase(event: &str) -> Option<Phase> {
+    Some(match event {
+        "PREPARED" => Phase::Prepared,
+        "APPROVAL_CONSUMED" => Phase::ApprovalConsumed,
+        "BACKUP_VERIFIED" => Phase::BackupVerified,
+        "PRE_APPLY_REVALIDATED" => Phase::PreApplyRevalidated,
+        "APPLY_STARTED" => Phase::ApplyStarted,
+        "APPLIED" => Phase::Applied,
+        "VERIFY_SUCCEEDED" => Phase::VerifySucceeded,
+        "COMMITTED" => Phase::Committed,
+        "FAILURE" => Phase::Failure,
+        "ROLLBACK_STARTED" => Phase::RollbackStarted,
+        "ROLLED_BACK" => Phase::RolledBack,
+        "ABORTED" => Phase::Aborted,
+        "RECOVERY_BLOCKED" => Phase::RecoveryBlocked,
+        _ => return None,
+    })
+}
+fn next_allowed(prev: Phase, next: Phase) -> bool {
+    matches!(
+        (prev, next),
+        (
+            Phase::Prepared,
+            Phase::ApprovalConsumed | Phase::Failure | Phase::Aborted
+        ) | (
+            Phase::ApprovalConsumed,
+            Phase::BackupVerified | Phase::Failure | Phase::Aborted
+        ) | (
+            Phase::BackupVerified,
+            Phase::PreApplyRevalidated | Phase::Failure | Phase::Aborted
+        ) | (
+            Phase::PreApplyRevalidated,
+            Phase::ApplyStarted | Phase::Failure | Phase::Aborted
+        ) | (
+            Phase::ApplyStarted,
+            Phase::Applied | Phase::Failure | Phase::RollbackStarted
+        ) | (
+            Phase::Applied,
+            Phase::VerifySucceeded | Phase::Failure | Phase::RollbackStarted
+        ) | (
+            Phase::VerifySucceeded,
+            Phase::Committed | Phase::Failure | Phase::RollbackStarted
+        ) | (Phase::Committed, Phase::Failure | Phase::RollbackStarted)
+            | (
+                Phase::Failure,
+                Phase::RollbackStarted | Phase::Aborted | Phase::RecoveryBlocked
+            )
+            | (
+                Phase::RollbackStarted,
+                Phase::RolledBack | Phase::Failure | Phase::RecoveryBlocked
+            )
+    )
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct JournalEntry {
+    event: String,
+    #[serde(rename = "transactionId")]
+    transaction_id: String,
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(rename = "sourceRef", default)]
+    source_ref: Option<String>,
+    #[serde(rename = "destinationRef", default)]
+    destination_ref: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct PlanRecord {
+    version: String,
+    transaction_id: String,
+    source_ref: String,
+    destination_ref: String,
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 96
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+}
+
+fn validate_relative_ref(value: &str) -> Result<(), &'static str> {
+    if value.is_empty() || value.contains(':') || value.starts_with(['\\', '/']) {
+        return Err("INVALID_SOURCE_REF");
+    }
+    if value
+        .split(['\\', '/'])
+        .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return Err("INVALID_SOURCE_REF");
+    }
+    let path = Path::new(value);
+    for c in path.components() {
+        match c {
+            Component::Normal(_) => {}
+            _ => return Err("INVALID_SOURCE_REF"),
+        }
+    }
+    Ok(())
+}
+
+fn normalize_ref(value: &str) -> PathBuf {
+    PathBuf::from(value.replace('\\', std::path::MAIN_SEPARATOR_STR))
+}
+
+fn derive_destination(source: &str) -> Result<String, &'static str> {
+    validate_relative_ref(source)?;
+    if !source.to_ascii_lowercase().ends_with(".pak")
+        || source.to_ascii_lowercase().ends_with(".pak.disabled")
+    {
+        return Err("INVALID_SOURCE_REF");
+    }
+    if Path::new(source)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("Pal-Windows.pak"))
+    {
+        return Err("PROTECTED_SOURCE");
+    }
+    Ok(format!("{source}.disabled"))
+}
+
+fn fixed_root(root: &Path) -> Result<(PathBuf, PathBuf), &'static str> {
+    if !root.is_absolute()
+        || root
+            .components()
+            .any(|component| matches!(component, Component::CurDir | Component::ParentDir))
+    {
+        return Err("INVALID_SYNTHETIC_ROOT");
+    }
+    for ancestor in root.ancestors() {
+        if ancestor.exists()
+            && metadata_reparse(
+                &fs::symlink_metadata(ancestor).map_err(|_| "INVALID_SYNTHETIC_ROOT")?,
+            )
+        {
+            return Err("REPARSE_REJECTED");
+        }
+    }
+    let sentinel = root.join(".palguard-pm10-synthetic-root");
+    if metadata_reparse(&fs::symlink_metadata(&sentinel).map_err(|_| "INVALID_SYNTHETIC_ROOT")?) {
+        return Err("INVALID_SYNTHETIC_ROOT");
+    }
+    if fs::read(sentinel).map_err(|_| "INVALID_SYNTHETIC_ROOT")? != SENTINEL {
+        return Err("INVALID_SYNTHETIC_ROOT");
+    }
+    let target = root.join("target");
+    let state = root.join("state");
+    if !target.is_dir()
+        || !state.is_dir()
+        || metadata_reparse(&fs::symlink_metadata(&target).map_err(|_| "INVALID_SYNTHETIC_ROOT")?)
+        || metadata_reparse(&fs::symlink_metadata(&state).map_err(|_| "INVALID_SYNTHETIC_ROOT")?)
+    {
+        return Err("INVALID_SYNTHETIC_ROOT");
+    }
+    Ok((target, state))
+}
+
+fn has_reparse_attribute(attributes: u32) -> bool {
+    attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+fn metadata_reparse(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        return has_reparse_attribute(meta.file_attributes());
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+fn optional_symlink_metadata(path: &Path) -> io::Result<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(windows)]
+fn rename_no_replace(source: &Path, destination: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileW(existing_file_name: *const u16, new_file_name: *const u16) -> i32;
+    }
+
+    let source_wide: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
+    let destination_wide: Vec<u16> = destination
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    // SAFETY: both pointers reference NUL-terminated buffers that remain alive
+    // for the duration of this call. MoveFileW has no replace-existing flag, so
+    // a destination race fails instead of overwriting it.
+    let moved = unsafe { MoveFileW(source_wide.as_ptr(), destination_wide.as_ptr()) };
+    if moved == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+struct BoundaryLock {
+    resources: Vec<File>,
+}
+
+#[cfg(windows)]
+fn open_locked_directory(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const FILE_READ_ATTRIBUTES: u32 = 0x80;
+    const FILE_SHARE_READ: u32 = 0x1;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x02000000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x00200000;
+    OpenOptions::new()
+        .read(true)
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+}
+
+#[cfg(not(windows))]
+fn open_locked_directory(path: &Path) -> io::Result<File> {
+    File::open(path)
+}
+
+fn lock_directories(paths: &[&Path]) -> Result<BoundaryLock, String> {
+    let mut unique = Vec::<PathBuf>::new();
+    for path in paths {
+        for ancestor in path.ancestors() {
+            if !unique.iter().any(|existing| existing == ancestor) {
+                unique.push(ancestor.to_path_buf());
+            }
+        }
+    }
+    unique.reverse();
+    let mut directories = Vec::with_capacity(unique.len());
+    for path in unique {
+        let metadata = fs::symlink_metadata(&path).map_err(|_| "PATH_UNSAFE".to_string())?;
+        if metadata_reparse(&metadata) || !metadata.is_dir() {
+            return Err("REPARSE_REJECTED".into());
+        }
+        let file = open_locked_directory(&path).map_err(|_| "PATH_LOCK_FAILED".to_string())?;
+        let locked_metadata = file
+            .metadata()
+            .map_err(|_| "PATH_LOCK_FAILED".to_string())?;
+        if metadata_reparse(&locked_metadata) || !locked_metadata.is_dir() {
+            return Err("REPARSE_REJECTED".into());
+        }
+        directories.push(file);
+    }
+    Ok(BoundaryLock {
+        resources: directories,
+    })
+}
+
+fn same_open_files(left: &mut File, right: &mut File) -> io::Result<bool> {
+    let mut left_buffer = [0u8; 8192];
+    let mut right_buffer = [0u8; 8192];
+    loop {
+        let left_read = left.read(&mut left_buffer)?;
+        let right_read = right.read(&mut right_buffer)?;
+        if left_read != right_read || left_buffer[..left_read] != right_buffer[..right_read] {
+            return Ok(false);
+        }
+        if left_read == 0 {
+            return Ok(true);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn open_locked_regular(path: &Path, delete_access: bool) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const GENERIC_READ: u32 = 0x80000000;
+    const DELETE: u32 = 0x00010000;
+    const FILE_SHARE_READ: u32 = 0x1;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x00200000;
+    let access = GENERIC_READ | if delete_access { DELETE } else { 0 };
+    let file = OpenOptions::new()
+        .read(true)
+        .access_mode(access)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if metadata_reparse(&metadata) || !metadata.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "unsafe file"));
+    }
+    Ok(file)
+}
+
+#[cfg(not(windows))]
+fn open_locked_regular(path: &Path, _delete_access: bool) -> io::Result<File> {
+    let file = File::open(path)?;
+    let metadata = file.metadata()?;
+    if metadata_reparse(&metadata) || !metadata.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "unsafe file"));
+    }
+    Ok(file)
+}
+
+#[cfg(windows)]
+fn delete_locked_file(path: &Path, expected: Option<&Path>) -> Result<(), String> {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+
+    #[repr(C)]
+    struct FileDispositionInfo {
+        delete_file: i32,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetFileInformationByHandle(
+            file: *mut c_void,
+            information_class: i32,
+            information: *const c_void,
+            buffer_size: u32,
+        ) -> i32;
+    }
+    const FILE_DISPOSITION_INFO_CLASS: i32 = 4;
+
+    let mut target = open_locked_regular(path, true).map_err(|_| "ROLLBACK_FAILED".to_string())?;
+    let mut expected_file = match expected {
+        Some(expected_path) => Some(
+            open_locked_regular(expected_path, false).map_err(|_| "ROLLBACK_FAILED".to_string())?,
+        ),
+        None => None,
+    };
+    if let Some(expected_file) = expected_file.as_mut() {
+        if !same_open_files(&mut target, expected_file)
+            .map_err(|_| "ROLLBACK_FAILED".to_string())?
+        {
+            return Err("RECOVERY_DESTINATION_MISMATCH".into());
+        }
+    }
+    let disposition = FileDispositionInfo { delete_file: 1 };
+    // SAFETY: target is a live file handle opened with DELETE access and the
+    // disposition buffer has the exact layout required by FileDispositionInfo.
+    let deleted = unsafe {
+        SetFileInformationByHandle(
+            target.as_raw_handle(),
+            FILE_DISPOSITION_INFO_CLASS,
+            (&disposition as *const FileDispositionInfo).cast(),
+            std::mem::size_of::<FileDispositionInfo>() as u32,
+        )
+    };
+    if deleted == 0 {
+        return Err("ROLLBACK_FAILED".into());
+    }
+    drop(target);
+    if optional_symlink_metadata(path)
+        .map_err(|_| "PATH_UNSAFE".to_string())?
+        .is_some()
+    {
+        return Err("ROLLBACK_FAILED".into());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn delete_locked_file(path: &Path, expected: Option<&Path>) -> Result<(), String> {
+    if let Some(expected_path) = expected {
+        if !same_bytes(path, expected_path).map_err(|_| "ROLLBACK_FAILED".to_string())? {
+            return Err("RECOVERY_DESTINATION_MISMATCH".into());
+        }
+    }
+    fs::remove_file(path).map_err(|_| "ROLLBACK_FAILED".to_string())
+}
+
+#[cfg(not(windows))]
+fn rename_no_replace(source: &Path, destination: &Path) -> io::Result<()> {
+    fs::hard_link(source, destination)?;
+    if let Err(error) = fs::remove_file(source) {
+        let _ = fs::remove_file(destination);
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn contained(target: &Path, relative: &str) -> Result<PathBuf, &'static str> {
+    validate_relative_ref(relative)?;
+    let p = target.join(normalize_ref(relative));
+    let mut cur = target.to_path_buf();
+    for component in normalize_ref(relative).components() {
+        cur.push(component);
+        match optional_symlink_metadata(&cur).map_err(|_| "PATH_UNSAFE")? {
+            Some(metadata) if metadata_reparse(&metadata) => return Err("REPARSE_REJECTED"),
+            _ => {}
+        }
+    }
+    Ok(p)
+}
+
+fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
+    let mut x = File::open(a)?;
+    let mut y = File::open(b)?;
+    let mut bx = [0u8; 8192];
+    let mut by = [0u8; 8192];
+    loop {
+        let nx = x.read(&mut bx)?;
+        let ny = y.read(&mut by)?;
+        if nx != ny || bx[..nx] != by[..ny] {
+            return Ok(false);
+        }
+        if nx == 0 {
+            return Ok(true);
+        }
+    }
+}
+
+fn sha256_file(path: &Path) -> io::Result<[u8; 32]> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 8192];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            return Ok(hasher.finalize().into());
+        }
+        hasher.update(&buffer[..read]);
+    }
+}
+
+fn digest_hex(digest: &[u8; 32]) -> String {
+    use std::fmt::Write as _;
+    let mut output = String::with_capacity(64);
+    for byte in digest {
+        write!(&mut output, "{byte:02x}").expect("writing to String cannot fail");
+    }
+    output
+}
+
+fn write_new_read_only(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|error| error.to_string())?;
+    file.write_all(bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|error| error.to_string())?;
+    drop(file);
+    let mut permissions = fs::metadata(path)
+        .map_err(|error| error.to_string())?
+        .permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(path, permissions).map_err(|error| error.to_string())
+}
+
+fn read_plan(path: &Path) -> Result<PlanRecord, String> {
+    let mut file = open_locked_regular(path, false).map_err(|_| "PLAN_INVALID".to_string())?;
+    let metadata = file.metadata().map_err(|_| "PLAN_INVALID".to_string())?;
+    if metadata_reparse(&metadata)
+        || !metadata.is_file()
+        || !metadata.permissions().readonly()
+        || metadata.len() > 4096
+    {
+        return Err("PLAN_INVALID".into());
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.read_to_end(&mut bytes)
+        .map_err(|_| "PLAN_INVALID".to_string())?;
+    let record: PlanRecord =
+        serde_json::from_slice(&bytes).map_err(|_| "PLAN_INVALID".to_string())?;
+    if record.version != PLAN_VERSION
+        || !valid_id(&record.transaction_id)
+        || derive_destination(&record.source_ref).ok().as_deref()
+            != Some(record.destination_ref.as_str())
+    {
+        return Err("PLAN_INVALID".into());
+    }
+    Ok(record)
+}
+
+fn read_digest(path: &Path) -> Result<[u8; 32], String> {
+    let mut file =
+        open_locked_regular(path, false).map_err(|_| "BACKUP_DIGEST_INVALID".to_string())?;
+    let metadata = file
+        .metadata()
+        .map_err(|_| "BACKUP_DIGEST_INVALID".to_string())?;
+    if metadata_reparse(&metadata)
+        || !metadata.is_file()
+        || !metadata.permissions().readonly()
+        || metadata.len() != 65
+    {
+        return Err("BACKUP_DIGEST_INVALID".into());
+    }
+    let mut bytes = Vec::with_capacity(65);
+    file.read_to_end(&mut bytes)
+        .map_err(|_| "BACKUP_DIGEST_INVALID".to_string())?;
+    if bytes.last() != Some(&b'\n') {
+        return Err("BACKUP_DIGEST_INVALID".into());
+    }
+    let mut digest = [0u8; 32];
+    for (index, pair) in bytes[..64].chunks_exact(2).enumerate() {
+        let value = std::str::from_utf8(pair)
+            .ok()
+            .and_then(|text| u8::from_str_radix(text, 16).ok())
+            .ok_or_else(|| "BACKUP_DIGEST_INVALID".to_string())?;
+        digest[index] = value;
+    }
+    Ok(digest)
+}
+
+fn validate_entry_shape(entry: &JournalEntry) -> Result<(), String> {
+    if !valid_id(&entry.transaction_id) {
+        return Err("RECOVERY_JOURNAL_INVALID".into());
+    }
+    match entry.event.as_str() {
+        "PREPARED" => {
+            if entry.code.is_some() {
+                return Err("RECOVERY_JOURNAL_INVALID".into());
+            }
+            let source = entry
+                .source_ref
+                .as_deref()
+                .ok_or_else(|| "RECOVERY_JOURNAL_INVALID".to_string())?;
+            let destination = entry
+                .destination_ref
+                .as_deref()
+                .ok_or_else(|| "RECOVERY_JOURNAL_INVALID".to_string())?;
+            if derive_destination(source).map_err(str::to_string)? != destination {
+                return Err("RECOVERY_JOURNAL_INVALID".into());
+            }
+        }
+        "FAILURE" => {
+            if entry.code.as_deref().is_none_or(str::is_empty)
+                || entry.source_ref.is_some()
+                || entry.destination_ref.is_some()
+            {
+                return Err("RECOVERY_JOURNAL_INVALID".into());
+            }
+        }
+        _ => {
+            if phase(&entry.event).is_none()
+                || entry.code.is_some()
+                || entry.source_ref.is_some()
+                || entry.destination_ref.is_some()
+            {
+                return Err("RECOVERY_JOURNAL_INVALID".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn append_journal(path: &Path, entry: &JournalEntry) -> Result<(), String> {
+    append_journal_inner(path, entry, false)
+}
+
+fn append_journal_inner(
+    path: &Path,
+    entry: &JournalEntry,
+    fail_sync_after_write: bool,
+) -> Result<(), String> {
+    validate_entry_shape(entry)?;
+    let bytes = serde_json::to_vec(entry).map_err(|e| e.to_string())?;
+    let existing = match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if metadata_reparse(&metadata) || !metadata.is_file() {
+                return Err("RECOVERY_JOURNAL_INVALID".into());
+            }
+            journal(path, &entry.transaction_id)?
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(_) => return Err("RECOVERY_JOURNAL_INVALID".into()),
+    };
+    if existing.is_empty() && entry.event != "PREPARED" {
+        return Err("INVALID_STATE".into());
+    }
+    if let Some(last) = existing.last().and_then(|e| phase(&e.event)) {
+        let n = phase(&entry.event).ok_or("INVALID_EVENT")?;
+        if !next_allowed(last, n) {
+            return Err("INVALID_EVENT_ORDER".into());
+        }
+    }
+    let mut options = OpenOptions::new();
+    options.write(true).append(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 0x1;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x00200000;
+        options
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    if existing.is_empty() {
+        options.create_new(true);
+    }
+    let mut f = options.open(path).map_err(|e| e.to_string())?;
+    let opened_metadata = f.metadata().map_err(|e| e.to_string())?;
+    if metadata_reparse(&opened_metadata) || !opened_metadata.is_file() {
+        return Err("RECOVERY_JOURNAL_INVALID".into());
+    }
+    let current = opened_metadata.len();
+    let count = fs::read(path)
+        .map(|d| d.iter().filter(|b| **b == b'\n').count())
+        .unwrap_or(0);
+    if current + bytes.len() as u64 + 1 > MAX_JOURNAL_BYTES || count >= MAX_EVENTS {
+        return Err("JOURNAL_LIMIT_EXCEEDED".into());
+    }
+    f.write_all(&bytes)
+        .and_then(|_| f.write_all(b"\n"))
+        .map_err(|e| e.to_string())?;
+    if fail_sync_after_write {
+        return Err("INJECTED_JOURNAL_SYNC_FAILURE".into());
+    }
+    f.sync_all().map_err(|e| e.to_string())
+}
+
+fn journal(path: &Path, id: &str) -> Result<Vec<JournalEntry>, String> {
+    if !valid_id(id) {
+        return Err("RECOVERY_JOURNAL_INVALID".into());
+    }
+    let mut file =
+        open_locked_regular(path, false).map_err(|_| "RECOVERY_JOURNAL_INVALID".to_string())?;
+    let metadata = file
+        .metadata()
+        .map_err(|_| "RECOVERY_JOURNAL_INVALID".to_string())?;
+    if metadata_reparse(&metadata) || !metadata.is_file() {
+        return Err("RECOVERY_JOURNAL_INVALID".into());
+    }
+    let mut data = Vec::with_capacity(metadata.len() as usize);
+    file.read_to_end(&mut data)
+        .map_err(|_| "RECOVERY_JOURNAL_INVALID".to_string())?;
+    if data.len() as u64 > MAX_JOURNAL_BYTES || data.last() != Some(&b'\n') {
+        return Err("RECOVERY_JOURNAL_INVALID".into());
+    }
+    let body = &data[..data.len() - 1];
+    if body.is_empty() {
+        return Err("RECOVERY_JOURNAL_INVALID".into());
+    }
+    let mut out = Vec::new();
+    for line in body.split(|b| *b == b'\n') {
+        if line.is_empty() {
+            return Err("RECOVERY_JOURNAL_INVALID".into());
+        }
+        if out.len() == MAX_EVENTS {
+            return Err("RECOVERY_JOURNAL_INVALID".into());
+        }
+        let e: JournalEntry =
+            serde_json::from_slice(line).map_err(|_| "RECOVERY_JOURNAL_INVALID".to_string())?;
+        if e.transaction_id != id {
+            return Err("RECOVERY_JOURNAL_INVALID".into());
+        }
+        validate_entry_shape(&e).map_err(|_| "RECOVERY_JOURNAL_INVALID".to_string())?;
+        out.push(e);
+    }
+    if out.is_empty() {
+        return Err("RECOVERY_JOURNAL_INVALID".into());
+    }
+    let allowed = [
+        "PREPARED",
+        "APPROVAL_CONSUMED",
+        "BACKUP_VERIFIED",
+        "PRE_APPLY_REVALIDATED",
+        "APPLY_STARTED",
+        "APPLIED",
+        "VERIFY_SUCCEEDED",
+        "COMMITTED",
+        "FAILURE",
+        "ROLLBACK_STARTED",
+        "ROLLED_BACK",
+        "RECOVERY_BLOCKED",
+        "ABORTED",
+    ];
+    if out.iter().any(|e| !allowed.contains(&e.event.as_str())) {
+        return Err("RECOVERY_JOURNAL_INVALID".into());
+    }
+    let mut previous = None;
+    for e in &out {
+        let p = phase(&e.event).ok_or_else(|| "RECOVERY_JOURNAL_INVALID".to_string())?;
+        if let Some(prev) = previous {
+            if !next_allowed(prev, p) {
+                return Err("RECOVERY_JOURNAL_INVALID".into());
+            }
+        }
+        previous = Some(p);
+    }
+    if out.first().map(|e| e.event.as_str()) != Some("PREPARED") {
+        return Err("RECOVERY_JOURNAL_INVALID".into());
+    }
+    let has_backup = out.iter().any(|e| e.event == "BACKUP_VERIFIED");
+    let has_verify = out.iter().any(|e| e.event == "VERIFY_SUCCEEDED");
+    if out.iter().any(|e| e.event == "APPLIED") && !has_backup {
+        return Err("RECOVERY_JOURNAL_INVALID".into());
+    }
+    if out.iter().any(|e| e.event == "COMMITTED") && !has_verify {
+        return Err("RECOVERY_JOURNAL_INVALID".into());
+    }
+    Ok(out)
+}
+fn current_phase(path: &Path, id: &str) -> Result<Phase, String> {
+    journal(path, id)?
+        .last()
+        .and_then(|e| phase(&e.event))
+        .ok_or_else(|| "INVALID_STATE".into())
+}
+
+fn restore_create_new(backup: &Path, destination: &Path) -> Result<(), String> {
+    let mut input = File::open(backup).map_err(|_| "RECOVERY_BACKUP_MISSING".to_string())?;
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)
+        .map_err(|e| e.to_string())?;
+    io::copy(&mut input, &mut output).map_err(|e| e.to_string())?;
+    output.sync_all().map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CommitSealState {
+    Missing,
+    Valid,
+    Invalid,
+}
+
+pub(crate) struct SyntheticTransaction {
+    plan: SyntheticRenamePlan,
+    root: PathBuf,
+    target: PathBuf,
+    state: PathBuf,
+    transaction_dir: PathBuf,
+    source: PathBuf,
+    destination: PathBuf,
+    backup: PathBuf,
+    plan_record: PathBuf,
+    backup_digest: PathBuf,
+    journal: PathBuf,
+    commit_seal: PathBuf,
+    commit_seal_pending: PathBuf,
+    #[cfg(test)]
+    fail_append_at: Cell<Option<Phase>>,
+    #[cfg(test)]
+    fail_sync_after_write_at: Cell<Option<Phase>>,
+    #[cfg(test)]
+    corrupt_destination_before_commit: Cell<bool>,
+    #[cfg(test)]
+    corrupt_commit_seal_after_promotion: Cell<bool>,
+}
+
+impl SyntheticTransaction {
+    pub(crate) fn prepare(
+        root: &Path,
+        transaction_id: String,
+        source_ref: String,
+    ) -> Result<Self, String> {
+        if !valid_id(&transaction_id) {
+            return Err("INVALID_TRANSACTION_ID".into());
+        }
+        let (target, state) = fixed_root(root).map_err(str::to_string)?;
+        let destination_ref = derive_destination(&source_ref).map_err(str::to_string)?;
+        let source = contained(&target, &source_ref).map_err(str::to_string)?;
+        let destination = contained(&target, &destination_ref).map_err(str::to_string)?;
+        let _boundary_lock = lock_directories(&[
+            root,
+            &target,
+            &state,
+            source.parent().ok_or_else(|| "PATH_UNSAFE".to_string())?,
+        ])?;
+        fixed_root(root).map_err(str::to_string)?;
+        let dir = state.join(&transaction_id);
+        match fs::symlink_metadata(&dir) {
+            Ok(_) => return Err("TRANSACTION_ALREADY_EXISTS".into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
+        fs::create_dir(&dir).map_err(|e| e.to_string())?;
+        let dir_metadata = fs::symlink_metadata(&dir).map_err(|e| e.to_string())?;
+        if metadata_reparse(&dir_metadata) || !dir_metadata.is_dir() {
+            return Err("TRANSACTION_STATE_UNSAFE".into());
+        }
+        let journal = dir.join("journal.jsonl");
+        let backup = dir.join("backup.bin");
+        let plan_record = dir.join("plan.json");
+        let backup_digest = dir.join("backup.sha256");
+        let commit_seal = dir.join("commit.seal");
+        let commit_seal_pending = dir.join("commit.seal.pending");
+        let plan = SyntheticRenamePlan {
+            transaction_id,
+            source_ref,
+            destination_ref,
+        };
+        let plan_bytes = serde_json::to_vec(&PlanRecord {
+            version: PLAN_VERSION.into(),
+            transaction_id: plan.transaction_id.clone(),
+            source_ref: plan.source_ref.clone(),
+            destination_ref: plan.destination_ref.clone(),
+        })
+        .map_err(|error| error.to_string())?;
+        write_new_read_only(&plan_record, &plan_bytes)?;
+        append_journal(
+            &journal,
+            &JournalEntry {
+                event: "PREPARED".into(),
+                transaction_id: plan.transaction_id.clone(),
+                code: None,
+                source_ref: Some(plan.source_ref.clone()),
+                destination_ref: Some(plan.destination_ref.clone()),
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(Self {
+            plan,
+            root: root.to_path_buf(),
+            target,
+            state,
+            transaction_dir: dir,
+            source,
+            destination,
+            backup,
+            plan_record,
+            backup_digest,
+            journal,
+            commit_seal,
+            commit_seal_pending,
+            #[cfg(test)]
+            fail_append_at: Cell::new(None),
+            #[cfg(test)]
+            fail_sync_after_write_at: Cell::new(None),
+            #[cfg(test)]
+            corrupt_destination_before_commit: Cell::new(false),
+            #[cfg(test)]
+            corrupt_commit_seal_after_promotion: Cell::new(false),
+        })
+    }
+
+    fn validate_boundary(&self) -> Result<(), String> {
+        let (target, state) = fixed_root(&self.root).map_err(str::to_string)?;
+        if target != self.target
+            || state != self.state
+            || self.transaction_dir != self.state.join(&self.plan.transaction_id)
+            || self.plan_record != self.transaction_dir.join("plan.json")
+            || self.backup_digest != self.transaction_dir.join("backup.sha256")
+            || self.commit_seal != self.transaction_dir.join("commit.seal")
+            || self.commit_seal_pending != self.transaction_dir.join("commit.seal.pending")
+            || contained(&self.target, &self.plan.source_ref).map_err(str::to_string)?
+                != self.source
+            || contained(&self.target, &self.plan.destination_ref).map_err(str::to_string)?
+                != self.destination
+        {
+            return Err("PATH_UNSAFE".into());
+        }
+        let dir_metadata = fs::symlink_metadata(&self.transaction_dir)
+            .map_err(|_| "TRANSACTION_STATE_UNSAFE".to_string())?;
+        if metadata_reparse(&dir_metadata) || !dir_metadata.is_dir() {
+            return Err("TRANSACTION_STATE_UNSAFE".into());
+        }
+        let journal_metadata = fs::symlink_metadata(&self.journal)
+            .map_err(|_| "RECOVERY_JOURNAL_INVALID".to_string())?;
+        if metadata_reparse(&journal_metadata) || !journal_metadata.is_file() {
+            return Err("RECOVERY_JOURNAL_INVALID".into());
+        }
+        let persisted_plan = read_plan(&self.plan_record)?;
+        if persisted_plan
+            != (PlanRecord {
+                version: PLAN_VERSION.into(),
+                transaction_id: self.plan.transaction_id.clone(),
+                source_ref: self.plan.source_ref.clone(),
+                destination_ref: self.plan.destination_ref.clone(),
+            })
+        {
+            return Err("PLAN_MISMATCH".into());
+        }
+        let persisted_journal = journal(&self.journal, &self.plan.transaction_id)?;
+        let prepared = persisted_journal
+            .first()
+            .ok_or_else(|| "RECOVERY_JOURNAL_INVALID".to_string())?;
+        if prepared.source_ref.as_deref() != Some(self.plan.source_ref.as_str())
+            || prepared.destination_ref.as_deref() != Some(self.plan.destination_ref.as_str())
+        {
+            return Err("PLAN_MISMATCH".into());
+        }
+        match optional_symlink_metadata(&self.backup) {
+            Ok(Some(backup_metadata))
+                if metadata_reparse(&backup_metadata) || !backup_metadata.is_file() =>
+            {
+                return Err("BACKUP_UNSAFE".into())
+            }
+            Ok(_) => {}
+            Err(_) => return Err("BACKUP_UNSAFE".into()),
+        }
+        match optional_symlink_metadata(&self.backup_digest) {
+            Ok(Some(metadata))
+                if metadata_reparse(&metadata)
+                    || !metadata.is_file()
+                    || !metadata.permissions().readonly() =>
+            {
+                return Err("BACKUP_DIGEST_INVALID".into())
+            }
+            Ok(_) => {}
+            Err(_) => return Err("BACKUP_DIGEST_INVALID".into()),
+        }
+        let current = persisted_journal
+            .last()
+            .and_then(|entry| phase(&entry.event))
+            .ok_or_else(|| "RECOVERY_JOURNAL_INVALID".to_string())?;
+        if self.commit_seal_state()? == CommitSealState::Valid && current != Phase::Committed {
+            return Err("COMMIT_SEAL_INVALID".into());
+        }
+        match optional_symlink_metadata(&self.commit_seal_pending) {
+            Ok(Some(metadata)) if metadata_reparse(&metadata) || !metadata.is_file() => {
+                return Err("COMMIT_SEAL_INVALID".into())
+            }
+            Ok(_) => {}
+            Err(_) => return Err("COMMIT_SEAL_INVALID".into()),
+        }
+        Ok(())
+    }
+
+    fn lock_boundary(&self) -> Result<BoundaryLock, String> {
+        let mut lock = lock_directories(&[
+            &self.root,
+            &self.target,
+            &self.state,
+            &self.transaction_dir,
+            self.source
+                .parent()
+                .ok_or_else(|| "PATH_UNSAFE".to_string())?,
+        ])?;
+        lock.resources.push(
+            open_locked_regular(&self.plan_record, false)
+                .map_err(|_| "PLAN_INVALID".to_string())?,
+        );
+        if optional_symlink_metadata(&self.backup_digest)
+            .map_err(|_| "BACKUP_DIGEST_INVALID".to_string())?
+            .is_some()
+        {
+            lock.resources.push(
+                open_locked_regular(&self.backup_digest, false)
+                    .map_err(|_| "BACKUP_DIGEST_INVALID".to_string())?,
+            );
+        }
+        for seal_path in [&self.commit_seal, &self.commit_seal_pending] {
+            if let Some(metadata) = optional_symlink_metadata(seal_path)
+                .map_err(|_| "COMMIT_SEAL_INVALID".to_string())?
+            {
+                if metadata_reparse(&metadata) || !metadata.is_file() {
+                    return Err("COMMIT_SEAL_INVALID".into());
+                }
+                // A regular but unreadable seal is non-authoritative. When it
+                // can be opened, retain the handle so its validity cannot race
+                // the terminal/recovery decision.
+                if let Ok(file) = open_locked_regular(seal_path, false) {
+                    lock.resources.push(file);
+                }
+            }
+        }
+        self.validate_boundary()?;
+        Ok(lock)
+    }
+
+    fn commit_seal_bytes(&self) -> Result<Vec<u8>, String> {
+        let digest = read_digest(&self.backup_digest)?;
+        Ok(format!(
+            "{COMMIT_SEAL_VERSION}\n{}\n{}\n",
+            self.plan.transaction_id,
+            digest_hex(&digest)
+        )
+        .into_bytes())
+    }
+
+    fn commit_seal_state(&self) -> Result<CommitSealState, String> {
+        let metadata = match optional_symlink_metadata(&self.commit_seal)
+            .map_err(|_| "COMMIT_SEAL_INVALID".to_string())?
+        {
+            Some(metadata) => metadata,
+            None => return Ok(CommitSealState::Missing),
+        };
+        if metadata_reparse(&metadata) || !metadata.is_file() {
+            return Err("COMMIT_SEAL_INVALID".into());
+        }
+        if !metadata.permissions().readonly() || metadata.len() > 256 {
+            return Ok(CommitSealState::Invalid);
+        }
+        let mut file = match open_locked_regular(&self.commit_seal, false) {
+            Ok(file) => file,
+            Err(_) => return Ok(CommitSealState::Invalid),
+        };
+        let mut actual = Vec::with_capacity(metadata.len() as usize);
+        if file.read_to_end(&mut actual).is_err() {
+            return Ok(CommitSealState::Invalid);
+        }
+        if actual != self.commit_seal_bytes()? {
+            return Ok(CommitSealState::Invalid);
+        }
+        Ok(CommitSealState::Valid)
+    }
+
+    fn commit_seal_valid(&self) -> Result<bool, String> {
+        Ok(self.commit_seal_state()? == CommitSealState::Valid)
+    }
+
+    fn seal_commit(&self) -> Result<(), String> {
+        if current_phase(&self.journal, &self.plan.transaction_id)? != Phase::Committed
+            || optional_symlink_metadata(&self.commit_seal)
+                .map_err(|_| "COMMIT_SEAL_INVALID".to_string())?
+                .is_some()
+            || optional_symlink_metadata(&self.commit_seal_pending)
+                .map_err(|_| "COMMIT_SEAL_INVALID".to_string())?
+                .is_some()
+        {
+            return Err("COMMIT_SEAL_INVALID".into());
+        }
+        write_new_read_only(&self.commit_seal_pending, &self.commit_seal_bytes()?)?;
+        rename_no_replace(&self.commit_seal_pending, &self.commit_seal)
+            .map_err(|_| "COMMIT_SEAL_INVALID".to_string())?;
+        #[cfg(test)]
+        if self.corrupt_commit_seal_after_promotion.replace(false) {
+            let mut permissions = fs::metadata(&self.commit_seal)
+                .map_err(|_| "COMMIT_SEAL_INVALID".to_string())?
+                .permissions();
+            permissions.set_readonly(false);
+            fs::set_permissions(&self.commit_seal, permissions)
+                .map_err(|_| "COMMIT_SEAL_INVALID".to_string())?;
+            fs::write(&self.commit_seal, b"torn-after-promotion\n")
+                .map_err(|_| "COMMIT_SEAL_INVALID".to_string())?;
+            let mut permissions = fs::metadata(&self.commit_seal)
+                .map_err(|_| "COMMIT_SEAL_INVALID".to_string())?
+                .permissions();
+            permissions.set_readonly(true);
+            fs::set_permissions(&self.commit_seal, permissions)
+                .map_err(|_| "COMMIT_SEAL_INVALID".to_string())?;
+        }
+        if !self.commit_seal_valid()? {
+            return Err("COMMIT_SEAL_INVALID".into());
+        }
+        Ok(())
+    }
+
+    fn validate_backup_integrity(&self) -> Result<(), String> {
+        let metadata = fs::symlink_metadata(&self.backup)
+            .map_err(|_| "BACKUP_INTEGRITY_FAILED".to_string())?;
+        if metadata_reparse(&metadata) || !metadata.is_file() || !metadata.permissions().readonly()
+        {
+            return Err("BACKUP_INTEGRITY_FAILED".into());
+        }
+        let expected = read_digest(&self.backup_digest)?;
+        let actual =
+            sha256_file(&self.backup).map_err(|_| "BACKUP_INTEGRITY_FAILED".to_string())?;
+        if actual != expected {
+            return Err("BACKUP_INTEGRITY_FAILED".into());
+        }
+        Ok(())
+    }
+
+    fn append_event(&self, event: &str, code: Option<&str>) -> Result<(), String> {
+        let _boundary_lock = self.lock_boundary()?;
+        if current_phase(&self.journal, &self.plan.transaction_id)? == Phase::Committed
+            && self.commit_seal_state()? == CommitSealState::Valid
+        {
+            return Err("TRANSACTION_ALREADY_COMMITTED".into());
+        }
+        let event_phase = phase(event).ok_or_else(|| "INVALID_EVENT".to_string())?;
+        #[cfg(test)]
+        if self.fail_append_at.get() == Some(event_phase) {
+            self.fail_append_at.set(None);
+            return Err("INJECTED_JOURNAL_FAILURE".into());
+        }
+        #[cfg(not(test))]
+        let _ = event_phase;
+        #[cfg(test)]
+        let fail_sync_after_write = if self.fail_sync_after_write_at.get() == Some(event_phase) {
+            self.fail_sync_after_write_at.set(None);
+            true
+        } else {
+            false
+        };
+        #[cfg(not(test))]
+        let fail_sync_after_write = false;
+        append_journal_inner(
+            &self.journal,
+            &JournalEntry {
+                event: event.into(),
+                transaction_id: self.plan.transaction_id.clone(),
+                code: code.map(str::to_owned),
+                source_ref: None,
+                destination_ref: None,
+            },
+            fail_sync_after_write,
+        )
+    }
+
+    fn last_phase(&self) -> Result<Phase, String> {
+        let _boundary_lock = self.lock_boundary()?;
+        current_phase(&self.journal, &self.plan.transaction_id)
+    }
+
+    fn record_failure(&self, code: &str) -> Result<(), String> {
+        match self.last_phase()? {
+            Phase::Failure => Ok(()),
+            Phase::Prepared
+            | Phase::ApprovalConsumed
+            | Phase::BackupVerified
+            | Phase::PreApplyRevalidated
+            | Phase::ApplyStarted
+            | Phase::Applied
+            | Phase::VerifySucceeded
+            | Phase::Committed
+            | Phase::RollbackStarted => self.append_event("FAILURE", Some(code)),
+            _ => Err("INVALID_STATE".into()),
+        }
+    }
+
+    fn abort_before_mutation(&self, code: &str) -> TransactionResult {
+        if let Err(error) = self.record_failure(code) {
+            return TransactionResult::JournalFailed(error);
+        }
+        if let Err(error) = self.append_event("ABORTED", None) {
+            return TransactionResult::JournalFailed(error);
+        }
+        TransactionResult::Blocked(code.into())
+    }
+
+    fn rollback_after_failure(&self, code: &str) -> TransactionResult {
+        let failure_record = self.record_failure(code);
+        match self.rollback() {
+            Ok(()) => match failure_record {
+                Ok(()) => TransactionResult::RolledBack,
+                Err(error) => TransactionResult::JournalFailed(error),
+            },
+            Err(error) => TransactionResult::RollbackFailed(error),
+        }
+    }
+
+    pub(crate) fn consume_approval(
+        &mut self,
+        approval: &mut SyntheticApproval,
+    ) -> Result<(), String> {
+        if approval.consumed || self.last_phase()? != Phase::Prepared {
+            return Err("APPROVAL_ALREADY_CONSUMED".into());
+        }
+        if approval.transaction_id != self.plan.transaction_id
+            || approval.source_ref != self.plan.source_ref
+            || approval.destination_ref != self.plan.destination_ref
+        {
+            return Err("APPROVAL_BINDING_MISMATCH".into());
+        }
+        self.append_event("APPROVAL_CONSUMED", None)?;
+        approval.consumed = true;
+        Ok(())
+    }
+    pub(crate) fn backup(&self) -> Result<(), String> {
+        if self.last_phase()? != Phase::ApprovalConsumed {
+            return Err("APPROVAL_REQUIRED".into());
+        }
+        let _boundary_lock = self.lock_boundary()?;
+        if fs::symlink_metadata(&self.source)
+            .map(|m| metadata_reparse(&m) || !m.is_file())
+            .unwrap_or(true)
+        {
+            return Err("SOURCE_NOT_REGULAR".into());
+        }
+        let mut out = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&self.backup)
+            .map_err(|_| "BACKUP_ALREADY_EXISTS".to_string())?;
+        let mut input = File::open(&self.source).map_err(|e| e.to_string())?;
+        io::copy(&mut input, &mut out).map_err(|e| e.to_string())?;
+        out.sync_all().map_err(|e| e.to_string())?;
+        drop(input);
+        drop(out);
+        if fs::symlink_metadata(&self.backup)
+            .map(|m| metadata_reparse(&m) || !m.is_file())
+            .unwrap_or(true)
+            || !same_bytes(&self.source, &self.backup)
+                .map_err(|_| "BACKUP_VERIFY_FAILED".to_string())?
+        {
+            return Err("BACKUP_VERIFY_FAILED".into());
+        }
+        let digest = sha256_file(&self.backup).map_err(|_| "BACKUP_VERIFY_FAILED".to_string())?;
+        let digest_text = digest_hex(&digest) + "\n";
+        write_new_read_only(&self.backup_digest, digest_text.as_bytes())?;
+        let mut backup_permissions = fs::metadata(&self.backup)
+            .map_err(|_| "BACKUP_UNSAFE".to_string())?
+            .permissions();
+        backup_permissions.set_readonly(true);
+        fs::set_permissions(&self.backup, backup_permissions)
+            .map_err(|_| "BACKUP_UNSAFE".to_string())?;
+        let _backup_lock =
+            open_locked_regular(&self.backup, false).map_err(|_| "BACKUP_UNSAFE".to_string())?;
+        self.validate_backup_integrity()?;
+        self.append_event("BACKUP_VERIFIED", None)
+    }
+    fn revalidate(&self) -> Result<(), String> {
+        if self.last_phase()? != Phase::BackupVerified {
+            return Err("INVALID_STATE".into());
+        }
+        let _boundary_lock = self.lock_boundary()?;
+        let _backup_lock =
+            open_locked_regular(&self.backup, false).map_err(|_| "BACKUP_UNSAFE".to_string())?;
+        self.validate_backup_integrity()?;
+        let source_metadata = fs::symlink_metadata(&self.source)
+            .map_err(|_| "SOURCE_CHANGED_BEFORE_APPLY".to_string())?;
+        let backup_metadata =
+            fs::symlink_metadata(&self.backup).map_err(|_| "BACKUP_VERIFY_FAILED".to_string())?;
+        if metadata_reparse(&source_metadata)
+            || !source_metadata.is_file()
+            || metadata_reparse(&backup_metadata)
+            || !backup_metadata.is_file()
+        {
+            return Err("SOURCE_CHANGED_BEFORE_APPLY".into());
+        }
+        match optional_symlink_metadata(&self.destination) {
+            Ok(Some(_)) => return Err("DESTINATION_APPEARED_BEFORE_APPLY".into()),
+            Ok(None) => {}
+            Err(_) => return Err("PATH_UNSAFE".into()),
+        }
+        if !same_bytes(&self.source, &self.backup)
+            .map_err(|_| "SOURCE_CHANGED_BEFORE_APPLY".to_string())?
+        {
+            return Err("SOURCE_CHANGED_BEFORE_APPLY".into());
+        }
+        self.append_event("PRE_APPLY_REVALIDATED", None)
+    }
+    pub(crate) fn apply(&self) -> Result<(), TransactionResult> {
+        match self.last_phase() {
+            Ok(Phase::BackupVerified) => {}
+            Ok(Phase::Prepared | Phase::ApprovalConsumed) => {
+                return Err(TransactionResult::Blocked("BACKUP_REQUIRED".into()))
+            }
+            Ok(_) => return Err(TransactionResult::Blocked("INVALID_STATE".into())),
+            Err(error) => return Err(TransactionResult::Blocked(error)),
+        }
+        if let Err(error) = self.revalidate() {
+            return Err(self.abort_before_mutation(&error));
+        }
+        if let Err(error) = self.append_event("APPLY_STARTED", None) {
+            return Err(self.abort_before_mutation(&error));
+        }
+
+        let _boundary_lock = match self.lock_boundary() {
+            Ok(lock) => lock,
+            Err(error) => return Err(self.abort_before_mutation(&error)),
+        };
+        let _backup_lock = match open_locked_regular(&self.backup, false) {
+            Ok(file) => file,
+            Err(_) => return Err(self.abort_before_mutation("BACKUP_UNSAFE")),
+        };
+
+        let immediate_check = || -> Result<(), String> {
+            self.validate_boundary()?;
+            self.validate_backup_integrity()?;
+            let source_metadata = fs::symlink_metadata(&self.source)
+                .map_err(|_| "SOURCE_CHANGED_BEFORE_APPLY".to_string())?;
+            let backup_metadata = fs::symlink_metadata(&self.backup)
+                .map_err(|_| "BACKUP_VERIFY_FAILED".to_string())?;
+            if metadata_reparse(&source_metadata)
+                || !source_metadata.is_file()
+                || metadata_reparse(&backup_metadata)
+                || !backup_metadata.is_file()
+                || !same_bytes(&self.source, &self.backup)
+                    .map_err(|_| "SOURCE_CHANGED_BEFORE_APPLY".to_string())?
+            {
+                return Err("SOURCE_CHANGED_BEFORE_APPLY".into());
+            }
+            match optional_symlink_metadata(&self.destination) {
+                Ok(Some(_)) => Err("DESTINATION_APPEARED_BEFORE_APPLY".into()),
+                Ok(None) => Ok(()),
+                Err(_) => Err("PATH_UNSAFE".into()),
+            }
+        };
+        if let Err(error) = immediate_check() {
+            return Err(self.abort_before_mutation(&error));
+        }
+        if let Err(error) = rename_no_replace(&self.source, &self.destination) {
+            let code = match optional_symlink_metadata(&self.destination) {
+                Ok(Some(_)) => "DESTINATION_APPEARED_BEFORE_APPLY",
+                Ok(None) => "APPLY_RENAME_FAILED",
+                Err(_) => "PATH_UNSAFE",
+            };
+            let _ = error;
+            return Err(self.abort_before_mutation(code));
+        }
+        if self.append_event("APPLIED", None).is_err() {
+            return Err(self.rollback_after_failure("APPLIED_JOURNAL_FAILED"));
+        }
+        Ok(())
+    }
+    pub(crate) fn finalize(&self) -> TransactionResult {
+        match self.last_phase() {
+            Ok(Phase::Applied) => {}
+            Ok(_) => return TransactionResult::Blocked("APPLY_REQUIRED".into()),
+            Err(error) => return TransactionResult::Blocked(error),
+        }
+        let commit_attempt = (|| -> Result<(), &'static str> {
+            let _boundary_lock = self.lock_boundary().map_err(|_| "VERIFY_FAILED")?;
+            let mut destination =
+                open_locked_regular(&self.destination, false).map_err(|_| "VERIFY_FAILED")?;
+            let mut backup =
+                open_locked_regular(&self.backup, false).map_err(|_| "VERIFY_FAILED")?;
+            if !self
+                .verify_locked(&mut destination, &mut backup)
+                .map_err(|_| "VERIFY_FAILED")?
+            {
+                return Err("VERIFY_FAILED");
+            }
+            self.append_event("VERIFY_SUCCEEDED", None)
+                .map_err(|_| "VERIFY_JOURNAL_FAILED")?;
+            #[cfg(test)]
+            if self.corrupt_destination_before_commit.replace(false) {
+                // A locked destination must reject a competing write. If the
+                // platform ever permits it, the final verification below must
+                // still prevent COMMITTED.
+                let _ = fs::write(&self.destination, b"corrupted-before-commit");
+            }
+            if !self
+                .verify_locked(&mut destination, &mut backup)
+                .map_err(|_| "FINAL_VERIFY_FAILED")?
+            {
+                return Err("FINAL_VERIFY_FAILED");
+            }
+            self.append_event("COMMITTED", None)
+                .map_err(|_| "COMMIT_JOURNAL_FAILED")?;
+            self.seal_commit().map_err(|_| "COMMIT_SEAL_FAILED")?;
+            Ok(())
+        })();
+        if let Err(code) = commit_attempt {
+            return self.rollback_after_failure(code);
+        }
+        TransactionResult::Committed
+    }
+
+    fn verify_locked(&self, destination: &mut File, backup: &mut File) -> Result<bool, String> {
+        self.validate_boundary()?;
+        self.validate_backup_integrity()?;
+        let source_absent = match optional_symlink_metadata(&self.source) {
+            Ok(None) => true,
+            Ok(Some(_)) => false,
+            Err(_) => return Err("PATH_UNSAFE".into()),
+        };
+        destination
+            .seek(SeekFrom::Start(0))
+            .map_err(|_| "VERIFY_FAILED".to_string())?;
+        backup
+            .seek(SeekFrom::Start(0))
+            .map_err(|_| "VERIFY_FAILED".to_string())?;
+        Ok(source_absent
+            && same_open_files(destination, backup).map_err(|_| "VERIFY_FAILED".to_string())?)
+    }
+
+    fn verify(&self) -> Result<bool, String> {
+        self.validate_boundary()?;
+        self.validate_backup_integrity()?;
+        let source_absent = match optional_symlink_metadata(&self.source) {
+            Ok(None) => true,
+            Ok(Some(_)) => false,
+            Err(_) => return Err("PATH_UNSAFE".into()),
+        };
+        let destination_safe = match optional_symlink_metadata(&self.destination) {
+            Ok(Some(metadata)) => metadata.is_file() && !metadata_reparse(&metadata),
+            Ok(None) => false,
+            Err(_) => return Err("PATH_UNSAFE".into()),
+        };
+        let backup_safe = match optional_symlink_metadata(&self.backup) {
+            Ok(Some(metadata)) => metadata.is_file() && !metadata_reparse(&metadata),
+            Ok(None) => false,
+            Err(_) => return Err("PATH_UNSAFE".into()),
+        };
+        Ok(source_absent
+            && destination_safe
+            && backup_safe
+            && same_bytes(&self.destination, &self.backup).unwrap_or(false))
+    }
+    pub(crate) fn rollback(&self) -> Result<(), String> {
+        self.rollback_with_expected_destination(false)
+    }
+
+    fn rollback_with_expected_destination(
+        &self,
+        require_destination_match: bool,
+    ) -> Result<(), String> {
+        let events = journal(&self.journal, &self.plan.transaction_id)
+            .map_err(|_| "INVALID_STATE".to_string())?;
+        let current = events
+            .last()
+            .and_then(|entry| phase(&entry.event))
+            .ok_or_else(|| "INVALID_STATE".to_string())?;
+        let apply_may_have_run = events.iter().any(|entry| entry.event == "APPLY_STARTED");
+        if !apply_may_have_run
+            || !matches!(
+                current,
+                Phase::ApplyStarted
+                    | Phase::Applied
+                    | Phase::VerifySucceeded
+                    | Phase::Committed
+                    | Phase::Failure
+                    | Phase::RollbackStarted
+            )
+        {
+            return Err("ROLLBACK_NOT_APPLIED".into());
+        }
+        if current != Phase::RollbackStarted {
+            self.append_event("ROLLBACK_STARTED", None)?;
+        }
+
+        let rollback_result = (|| -> Result<(), String> {
+            let _boundary_lock = self.lock_boundary()?;
+            let _backup_lock = open_locked_regular(&self.backup, false)
+                .map_err(|_| "RECOVERY_BACKUP_MISSING".to_string())?;
+            self.validate_backup_integrity()?;
+            let backup_metadata = fs::symlink_metadata(&self.backup)
+                .map_err(|_| "RECOVERY_BACKUP_MISSING".to_string())?;
+            if metadata_reparse(&backup_metadata) || !backup_metadata.is_file() {
+                return Err("RECOVERY_BACKUP_MISSING".into());
+            }
+            let source_exists = optional_symlink_metadata(&self.source)
+                .map_err(|_| "PATH_UNSAFE".to_string())?
+                .is_some();
+            let destination_exists = optional_symlink_metadata(&self.destination)
+                .map_err(|_| "PATH_UNSAFE".to_string())?
+                .is_some();
+            if source_exists && destination_exists {
+                return Err("ROLLBACK_AMBIGUOUS".into());
+            }
+            if destination_exists {
+                delete_locked_file(
+                    &self.destination,
+                    require_destination_match.then_some(self.backup.as_path()),
+                )?;
+            }
+            if !source_exists {
+                self.validate_boundary()?;
+                restore_create_new(&self.backup, &self.source)?;
+            }
+            self.validate_boundary()?;
+            let source_metadata =
+                fs::symlink_metadata(&self.source).map_err(|_| "ROLLBACK_FAILED".to_string())?;
+            if metadata_reparse(&source_metadata)
+                || !source_metadata.is_file()
+                || !same_bytes(&self.source, &self.backup).unwrap_or(false)
+                || optional_symlink_metadata(&self.destination)
+                    .map_err(|_| "PATH_UNSAFE".to_string())?
+                    .is_some()
+            {
+                return Err("ROLLBACK_FAILED".into());
+            }
+            Ok(())
+        })();
+
+        if let Err(error) = rollback_result {
+            let _ = self.record_failure("ROLLBACK_FAILED");
+            return Err(error);
+        }
+        self.append_event("ROLLED_BACK", None)
+    }
+    fn recovery_block(&self, code: &str) -> TransactionResult {
+        let result = (|| -> Result<(), String> {
+            let current = self.last_phase()?;
+            if !matches!(current, Phase::Failure | Phase::RollbackStarted) {
+                self.record_failure(code)?;
+            }
+            self.append_event("RECOVERY_BLOCKED", None)
+        })();
+        if let Err(error) = result {
+            return TransactionResult::JournalFailed(error);
+        }
+        TransactionResult::RecoveryBlocked(code.into())
+    }
+
+    fn recovery_abort(&self, code: &str) -> TransactionResult {
+        let result = (|| -> Result<(), String> {
+            if self.last_phase()? != Phase::Failure {
+                self.record_failure(code)?;
+            }
+            self.append_event("ABORTED", None)
+        })();
+        match result {
+            Ok(()) => TransactionResult::RolledBack,
+            Err(error) => TransactionResult::JournalFailed(error),
+        }
+    }
+
+    pub(crate) fn recover(&self) -> TransactionResult {
+        let _recovery_boundary_lock = match self.lock_boundary() {
+            Ok(lock) => lock,
+            Err(error) => return TransactionResult::RecoveryBlocked(error),
+        };
+        let entries = match journal(&self.journal, &self.plan.transaction_id) {
+            Ok(x) => x,
+            Err(e) => return TransactionResult::RecoveryBlocked(e),
+        };
+        let current = match entries.last().and_then(|entry| phase(&entry.event)) {
+            Some(value) => value,
+            None => return TransactionResult::RecoveryBlocked("RECOVERY_JOURNAL_INVALID".into()),
+        };
+        let sealed_commit = match self.commit_seal_state() {
+            Ok(state) => current == Phase::Committed && state == CommitSealState::Valid,
+            Err(error) => return TransactionResult::RecoveryBlocked(error),
+        };
+        if (current == Phase::Committed && sealed_commit)
+            || matches!(
+                current,
+                Phase::RolledBack | Phase::Aborted | Phase::RecoveryBlocked
+            )
+        {
+            return TransactionResult::RecoveryBlocked("RECOVERY_ALREADY_TERMINAL".into());
+        }
+        if let Err(error) = self.validate_boundary() {
+            return TransactionResult::RecoveryBlocked(error);
+        }
+        let has_verified_backup = entries.iter().any(|entry| entry.event == "BACKUP_VERIFIED");
+        let apply_may_have_run = entries.iter().any(|entry| entry.event == "APPLY_STARTED");
+        let source_exists = match optional_symlink_metadata(&self.source) {
+            Ok(value) => value.is_some(),
+            Err(_) => return self.recovery_block("PATH_UNSAFE"),
+        };
+        let destination_exists = match optional_symlink_metadata(&self.destination) {
+            Ok(value) => value.is_some(),
+            Err(_) => return self.recovery_block("PATH_UNSAFE"),
+        };
+
+        if !has_verified_backup {
+            if source_exists && !destination_exists && !apply_may_have_run {
+                return self.recovery_abort("ABORTED_BEFORE_BACKUP");
+            }
+            return self.recovery_block("RECOVERY_BACKUP_MISSING");
+        }
+        let _boundary_lock = match self.lock_boundary() {
+            Ok(lock) => lock,
+            Err(error) => return self.recovery_block(&error),
+        };
+        let _backup_lock = match open_locked_regular(&self.backup, false) {
+            Ok(file) => file,
+            Err(_) => return self.recovery_block("RECOVERY_BACKUP_MISSING"),
+        };
+        if self.validate_backup_integrity().is_err() {
+            return self.recovery_block("BACKUP_INTEGRITY_FAILED");
+        }
+        let backup_metadata = match fs::symlink_metadata(&self.backup) {
+            Ok(metadata) if metadata.is_file() && !metadata_reparse(&metadata) => metadata,
+            _ => return self.recovery_block("RECOVERY_BACKUP_MISSING"),
+        };
+        let _ = backup_metadata;
+
+        match (source_exists, destination_exists) {
+            (true, true) => self.recovery_block("RECOVERY_BLOCKED"),
+            (true, false) => {
+                if !same_bytes(&self.source, &self.backup).unwrap_or(false) {
+                    return self.recovery_block("RECOVERY_SOURCE_MISMATCH");
+                }
+                if !apply_may_have_run {
+                    return self.recovery_abort("RECOVERY_ABORTED");
+                }
+                match self.rollback_with_expected_destination(false) {
+                    Ok(()) => TransactionResult::RolledBack,
+                    Err(error) => TransactionResult::RollbackFailed(error),
+                }
+            }
+            (false, true) => {
+                if !apply_may_have_run
+                    || !same_bytes(&self.destination, &self.backup).unwrap_or(false)
+                {
+                    return self.recovery_block("RECOVERY_DESTINATION_MISMATCH");
+                }
+                match self.rollback_with_expected_destination(true) {
+                    Ok(()) => TransactionResult::RolledBack,
+                    Err(error) => TransactionResult::RollbackFailed(error),
+                }
+            }
+            (false, false) => {
+                if !apply_may_have_run {
+                    return self.recovery_block("RECOVERY_BLOCKED");
+                }
+                match self.rollback() {
+                    Ok(()) => TransactionResult::RolledBack,
+                    Err(error) => TransactionResult::RollbackFailed(error),
+                }
+            }
+        }
+    }
+
+    /// Restart entry point: source/destination are recovered only from the
+    /// immutable PREPARED journal record, never from caller-supplied refs.
+    pub(crate) fn recover_existing(root: &Path, transaction_id: &str) -> TransactionResult {
+        if !valid_id(transaction_id) {
+            return TransactionResult::RecoveryBlocked("INVALID_TRANSACTION_ID".into());
+        }
+        let (_, state) = match fixed_root(root) {
+            Ok(v) => v,
+            Err(e) => return TransactionResult::RecoveryBlocked(e.into()),
+        };
+        let transaction_dir = state.join(transaction_id);
+        let transaction_metadata = match fs::symlink_metadata(&transaction_dir) {
+            Ok(metadata) if metadata.is_dir() && !metadata_reparse(&metadata) => metadata,
+            _ => return TransactionResult::RecoveryBlocked("TRANSACTION_STATE_UNSAFE".into()),
+        };
+        let _ = transaction_metadata;
+        let _boundary_lock = match lock_directories(&[root, &state, &transaction_dir]) {
+            Ok(lock) => lock,
+            Err(error) => return TransactionResult::RecoveryBlocked(error),
+        };
+        let plan_record_path = transaction_dir.join("plan.json");
+        let persisted_plan = match read_plan(&plan_record_path) {
+            Ok(record) if record.transaction_id == transaction_id => record,
+            _ => return TransactionResult::RecoveryBlocked("PLAN_INVALID".into()),
+        };
+        let path = transaction_dir.join("journal.jsonl");
+        let entries = match journal(&path, transaction_id) {
+            Ok(v) => v,
+            Err(e) => return TransactionResult::RecoveryBlocked(e),
+        };
+        let prepared = &entries[0];
+        let source_ref = match prepared.source_ref.clone() {
+            Some(v) => v,
+            None => return TransactionResult::RecoveryBlocked("RECOVERY_JOURNAL_INVALID".into()),
+        };
+        let destination_ref = match prepared.destination_ref.clone() {
+            Some(v) => v,
+            None => return TransactionResult::RecoveryBlocked("RECOVERY_JOURNAL_INVALID".into()),
+        };
+        if derive_destination(&source_ref).ok().as_deref() != Some(destination_ref.as_str()) {
+            return TransactionResult::RecoveryBlocked("RECOVERY_JOURNAL_INVALID".into());
+        }
+        if persisted_plan.source_ref != source_ref
+            || persisted_plan.destination_ref != destination_ref
+        {
+            return TransactionResult::RecoveryBlocked("PLAN_MISMATCH".into());
+        }
+        let (target, _) = match fixed_root(root) {
+            Ok(v) => v,
+            Err(e) => return TransactionResult::RecoveryBlocked(e.into()),
+        };
+        let source = match contained(&target, &source_ref) {
+            Ok(v) => v,
+            Err(e) => return TransactionResult::RecoveryBlocked(e.into()),
+        };
+        let destination = match contained(&target, &destination_ref) {
+            Ok(v) => v,
+            Err(e) => return TransactionResult::RecoveryBlocked(e.into()),
+        };
+        let tx = Self {
+            plan: SyntheticRenamePlan {
+                transaction_id: transaction_id.into(),
+                source_ref,
+                destination_ref,
+            },
+            root: root.to_path_buf(),
+            target,
+            state: state.clone(),
+            transaction_dir: transaction_dir.clone(),
+            source,
+            destination,
+            backup: transaction_dir.join("backup.bin"),
+            plan_record: plan_record_path,
+            backup_digest: transaction_dir.join("backup.sha256"),
+            journal: path,
+            commit_seal: transaction_dir.join("commit.seal"),
+            commit_seal_pending: transaction_dir.join("commit.seal.pending"),
+            #[cfg(test)]
+            fail_append_at: Cell::new(None),
+            #[cfg(test)]
+            fail_sync_after_write_at: Cell::new(None),
+            #[cfg(test)]
+            corrupt_destination_before_commit: Cell::new(false),
+            #[cfg(test)]
+            corrupt_commit_seal_after_promotion: Cell::new(false),
+        };
+        tx.recover()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    fn lab() -> PathBuf {
+        let r = std::env::temp_dir().join(format!(
+            "palguard-pm10-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(r.join("target/Pal/Content/Paks")).unwrap();
+        fs::create_dir_all(r.join("state")).unwrap();
+        fs::write(r.join(".palguard-pm10-synthetic-root"), SENTINEL).unwrap();
+        r
+    }
+    fn tx(r: &Path) -> SyntheticTransaction {
+        SyntheticTransaction::prepare(r, "tx1".into(), r"Pal\Content\Paks\Example.pak".into())
+            .unwrap()
+    }
+    #[test]
+    fn success_and_journal() {
+        let r = lab();
+        fs::write(r.join("target/Pal/Content/Paks/Example.pak"), b"abc").unwrap();
+        let mut t = tx(&r);
+        let mut a = SyntheticApproval::test_only(&t.plan);
+        t.consume_approval(&mut a).unwrap();
+        t.backup().unwrap();
+        t.apply().unwrap();
+        assert_eq!(t.finalize(), TransactionResult::Committed);
+        assert!(!t.source.exists());
+        assert_eq!(fs::read(t.destination).unwrap(), b"abc");
+        assert!(fs::read_to_string(t.journal).unwrap().contains("COMMITTED"));
+    }
+    #[test]
+    fn paths_and_protected() {
+        for p in [
+            r"..\x.pak",
+            r"C:\x.pak",
+            r"\\server\x.pak",
+            r"x.pak.disabled",
+            r"Pal-Windows.pak",
+        ] {
+            assert!(derive_destination(p).is_err());
+        }
+    }
+    #[test]
+    fn approval_reuse_and_mismatch() {
+        let r = lab();
+        fs::write(r.join("target/Pal/Content/Paks/Example.pak"), b"x").unwrap();
+        let mut t = tx(&r);
+        let mut bad = SyntheticApproval {
+            transaction_id: "other".into(),
+            source_ref: t.plan.source_ref.clone(),
+            destination_ref: t.plan.destination_ref.clone(),
+            consumed: false,
+        };
+        assert_eq!(
+            t.consume_approval(&mut bad).unwrap_err(),
+            "APPROVAL_BINDING_MISMATCH"
+        );
+        let mut a = SyntheticApproval::test_only(&t.plan);
+        t.consume_approval(&mut a).unwrap();
+        assert_eq!(
+            t.consume_approval(&mut a).unwrap_err(),
+            "APPROVAL_ALREADY_CONSUMED"
+        );
+    }
+    #[test]
+    fn source_change_blocks() {
+        let r = lab();
+        fs::write(r.join("target/Pal/Content/Paks/Example.pak"), b"x").unwrap();
+        let mut t = tx(&r);
+        let mut a = SyntheticApproval::test_only(&t.plan);
+        t.consume_approval(&mut a).unwrap();
+        t.backup().unwrap();
+        fs::write(&t.source, b"changed").unwrap();
+        assert_eq!(t.revalidate().unwrap_err(), "SOURCE_CHANGED_BEFORE_APPLY");
+    }
+    #[test]
+    fn corrupt_destination_rolls_back_from_backup() {
+        let r = lab();
+        fs::write(r.join("target/Pal/Content/Paks/Example.pak"), b"x").unwrap();
+        let mut t = tx(&r);
+        let mut a = SyntheticApproval::test_only(&t.plan);
+        t.consume_approval(&mut a).unwrap();
+        t.backup().unwrap();
+        t.apply().unwrap();
+        fs::write(&t.destination, b"bad").unwrap();
+        assert_eq!(t.finalize(), TransactionResult::RolledBack);
+        assert_eq!(fs::read(&t.source).unwrap(), b"x");
+        assert_eq!(fs::read(&t.backup).unwrap(), b"x");
+        assert!(!t.destination.exists());
+        assert_eq!(current_phase(&t.journal, "tx1").unwrap(), Phase::RolledBack);
+    }
+    #[test]
+    fn recovery_ambiguous() {
+        let r = lab();
+        fs::write(r.join("target/Pal/Content/Paks/Example.pak"), b"x").unwrap();
+        let mut t = tx(&r);
+        let mut a = SyntheticApproval::test_only(&t.plan);
+        t.consume_approval(&mut a).unwrap();
+        t.backup().unwrap();
+        fs::write(&t.destination, b"x").unwrap();
+        assert!(matches!(t.recover(), TransactionResult::RecoveryBlocked(_)));
+    }
+    #[test]
+    fn invalid_journal_blocks() {
+        let r = lab();
+        fs::write(r.join("target/Pal/Content/Paks/Example.pak"), b"x").unwrap();
+        let t = tx(&r);
+        fs::write(&t.journal, b"{bad}\n").unwrap();
+        assert!(matches!(t.recover(), TransactionResult::RecoveryBlocked(_)));
+    }
+
+    #[test]
+    fn case_a_success_committed_with_verified_backup() {
+        let r = lab();
+        fs::write(r.join("target/Pal/Content/Paks/Example.pak"), b"a").unwrap();
+        let mut t = tx(&r);
+        let mut a = SyntheticApproval::test_only(&t.plan);
+        t.consume_approval(&mut a).unwrap();
+        t.backup().unwrap();
+        t.apply().unwrap();
+        assert_eq!(t.finalize(), TransactionResult::Committed);
+        assert_eq!(fs::read(&t.backup).unwrap(), b"a");
+        let journal_text = fs::read_to_string(&t.journal).unwrap();
+        let last = journal_text.lines().last().unwrap();
+        assert_eq!(
+            serde_json::from_str::<JournalEntry>(last).unwrap().event,
+            "COMMITTED"
+        );
+        assert!(t.commit_seal_valid().unwrap());
+        assert!(!t.commit_seal_pending.exists());
+    }
+    #[test]
+    fn case_b_destination_exists_blocks() {
+        let r = lab();
+        fs::write(r.join("target/Pal/Content/Paks/Example.pak"), b"a").unwrap();
+        fs::write(r.join("target/Pal/Content/Paks/Example.pak.disabled"), b"b").unwrap();
+        let mut t = tx(&r);
+        let mut a = SyntheticApproval::test_only(&t.plan);
+        t.consume_approval(&mut a).unwrap();
+        t.backup().unwrap();
+        assert_eq!(
+            t.apply().unwrap_err(),
+            TransactionResult::Blocked("DESTINATION_APPEARED_BEFORE_APPLY".into())
+        );
+        assert_eq!(fs::read(t.source).unwrap(), b"a");
+        assert_eq!(fs::read(t.destination).unwrap(), b"b");
+    }
+    #[test]
+    fn case_c_missing_sentinel_blocks() {
+        let r = lab();
+        fs::remove_file(r.join(".palguard-pm10-synthetic-root")).unwrap();
+        assert!(SyntheticTransaction::prepare(&r, "x".into(), "x.pak".into()).is_err());
+        assert_eq!(fs::read_dir(r.join("state")).unwrap().count(), 0);
+        assert_eq!(
+            fs::read_dir(r.join("target/Pal/Content/Paks"))
+                .unwrap()
+                .count(),
+            0
+        );
+    }
+    #[test]
+    fn case_d_absolute_and_traversal_rejected() {
+        assert!(derive_destination(r"C:\x.pak").is_err());
+        assert!(derive_destination(r"..\x.pak").is_err());
+    }
+    #[test]
+    fn case_e_disabled_source_rejected() {
+        assert!(derive_destination("x.pak.disabled").is_err());
+    }
+    #[test]
+    fn case_f_pal_windows_rejected() {
+        assert_eq!(
+            derive_destination("Pal-Windows.pak"),
+            Err("PROTECTED_SOURCE")
+        );
+    }
+    #[test]
+    fn case_g_apply_without_approval_or_backup_rejected() {
+        let r = lab();
+        fs::write(r.join("target/Pal/Content/Paks/Example.pak"), b"a").unwrap();
+        let t = tx(&r);
+        assert_eq!(
+            t.apply().unwrap_err(),
+            TransactionResult::Blocked("BACKUP_REQUIRED".into())
+        );
+        let mut mismatched = SyntheticApproval {
+            transaction_id: t.plan.transaction_id.clone(),
+            source_ref: r"Pal\Content\Paks\Other.pak".into(),
+            destination_ref: r"Pal\Content\Paks\Other.pak.disabled".into(),
+            consumed: false,
+        };
+        let mut t = t;
+        assert_eq!(
+            t.consume_approval(&mut mismatched).unwrap_err(),
+            "APPROVAL_BINDING_MISMATCH"
+        );
+        assert!(!t.backup.exists());
+        assert_eq!(fs::read(&t.source).unwrap(), b"a");
+        assert!(!t.destination.exists());
+    }
+    #[test]
+    fn case_h_approval_reuse_rejected() {
+        let r = lab();
+        fs::write(r.join("target/Pal/Content/Paks/Example.pak"), b"a").unwrap();
+        let mut t = tx(&r);
+        let mut a = SyntheticApproval::test_only(&t.plan);
+        t.consume_approval(&mut a).unwrap();
+        assert_eq!(
+            t.consume_approval(&mut a).unwrap_err(),
+            "APPROVAL_ALREADY_CONSUMED"
+        );
+    }
+    #[test]
+    fn case_i_changed_source_rejected() {
+        let r = lab();
+        fs::write(r.join("target/Pal/Content/Paks/Example.pak"), b"a").unwrap();
+        let mut t = tx(&r);
+        let mut approval = SyntheticApproval::test_only(&t.plan);
+        t.consume_approval(&mut approval).unwrap();
+        t.backup().unwrap();
+        fs::write(&t.source, b"changed").unwrap();
+        assert_eq!(t.revalidate().unwrap_err(), "SOURCE_CHANGED_BEFORE_APPLY");
+        assert_eq!(fs::read(&t.source).unwrap(), b"changed");
+        assert!(!t.destination.exists());
+    }
+    #[test]
+    fn case_j_verify_failure_rolls_back() {
+        corrupt_destination_rolls_back_from_backup();
+    }
+    #[test]
+    fn case_k_interrupted_restart_case_three() {
+        let r = lab();
+        fs::write(r.join("target/Pal/Content/Paks/Example.pak"), b"a").unwrap();
+        let mut t = tx(&r);
+        let mut a = SyntheticApproval::test_only(&t.plan);
+        t.consume_approval(&mut a).unwrap();
+        t.backup().unwrap();
+        t.apply().unwrap();
+        assert_eq!(
+            SyntheticTransaction::recover_existing(&r, "tx1"),
+            TransactionResult::RolledBack
+        );
+        assert_eq!(fs::read(&t.source).unwrap(), b"a");
+        assert!(!t.destination.exists());
+        assert_eq!(current_phase(&t.journal, "tx1").unwrap(), Phase::RolledBack);
+    }
+    #[test]
+    fn case_l_ambiguous_recovery_preserves_both() {
+        let r = lab();
+        fs::write(r.join("target/Pal/Content/Paks/Example.pak"), b"a").unwrap();
+        let mut t = tx(&r);
+        let mut approval = SyntheticApproval::test_only(&t.plan);
+        t.consume_approval(&mut approval).unwrap();
+        t.backup().unwrap();
+        t.apply().unwrap();
+        restore_create_new(&t.backup, &t.source).unwrap();
+        let source_before = fs::read(&t.source).unwrap();
+        let destination_before = fs::read(&t.destination).unwrap();
+        assert_eq!(
+            SyntheticTransaction::recover_existing(&r, "tx1"),
+            TransactionResult::RecoveryBlocked("RECOVERY_BLOCKED".into())
+        );
+        assert_eq!(fs::read(&t.source).unwrap(), source_before);
+        assert_eq!(fs::read(&t.destination).unwrap(), destination_before);
+    }
+    #[test]
+    fn case_m_invalid_journal_blocks() {
+        invalid_journal_blocks();
+    }
+    #[test]
+    fn case_n_reparse_attribute_classification() {
+        assert!(has_reparse_attribute(FILE_ATTRIBUTE_REPARSE_POINT));
+        assert!(!has_reparse_attribute(0));
+    }
+
+    #[test]
+    fn recovery_case_one_aborts_without_target_mutation() {
+        let r = lab();
+        fs::write(r.join("target/Pal/Content/Paks/Example.pak"), b"a").unwrap();
+        let mut t = tx(&r);
+        let mut approval = SyntheticApproval::test_only(&t.plan);
+        t.consume_approval(&mut approval).unwrap();
+        t.backup().unwrap();
+        assert_eq!(
+            SyntheticTransaction::recover_existing(&r, "tx1"),
+            TransactionResult::RolledBack
+        );
+        assert_eq!(fs::read(&t.source).unwrap(), b"a");
+        assert!(!t.destination.exists());
+        assert_eq!(current_phase(&t.journal, "tx1").unwrap(), Phase::Aborted);
+    }
+
+    #[test]
+    fn recovery_case_three_restores_missing_source_from_backup() {
+        let r = lab();
+        fs::write(r.join("target/Pal/Content/Paks/Example.pak"), b"a").unwrap();
+        let mut t = tx(&r);
+        let mut approval = SyntheticApproval::test_only(&t.plan);
+        t.consume_approval(&mut approval).unwrap();
+        t.backup().unwrap();
+        t.apply().unwrap();
+        fs::remove_file(&t.destination).unwrap();
+        assert_eq!(
+            SyntheticTransaction::recover_existing(&r, "tx1"),
+            TransactionResult::RolledBack
+        );
+        assert_eq!(fs::read(&t.source).unwrap(), b"a");
+        assert!(!t.destination.exists());
+    }
+
+    #[test]
+    fn applied_journal_failure_automatically_rolls_back() {
+        let r = lab();
+        fs::write(r.join("target/Pal/Content/Paks/Example.pak"), b"a").unwrap();
+        let mut t = tx(&r);
+        let mut approval = SyntheticApproval::test_only(&t.plan);
+        t.consume_approval(&mut approval).unwrap();
+        t.backup().unwrap();
+        t.fail_append_at.set(Some(Phase::Applied));
+        assert_eq!(t.apply().unwrap_err(), TransactionResult::RolledBack);
+        assert_eq!(fs::read(&t.source).unwrap(), b"a");
+        assert!(!t.destination.exists());
+        assert_eq!(current_phase(&t.journal, "tx1").unwrap(), Phase::RolledBack);
+    }
+
+    #[test]
+    fn verify_journal_failure_cannot_commit_and_rolls_back() {
+        let r = lab();
+        fs::write(r.join("target/Pal/Content/Paks/Example.pak"), b"a").unwrap();
+        let mut t = tx(&r);
+        let mut approval = SyntheticApproval::test_only(&t.plan);
+        t.consume_approval(&mut approval).unwrap();
+        t.backup().unwrap();
+        t.apply().unwrap();
+        t.fail_append_at.set(Some(Phase::VerifySucceeded));
+        assert_eq!(t.finalize(), TransactionResult::RolledBack);
+        assert_eq!(fs::read(&t.source).unwrap(), b"a");
+        assert!(!t.destination.exists());
+    }
+
+    #[test]
+    fn commit_journal_failure_cannot_commit_and_rolls_back() {
+        let r = lab();
+        fs::write(r.join("target/Pal/Content/Paks/Example.pak"), b"a").unwrap();
+        let mut t = tx(&r);
+        let mut approval = SyntheticApproval::test_only(&t.plan);
+        t.consume_approval(&mut approval).unwrap();
+        t.backup().unwrap();
+        t.apply().unwrap();
+        t.fail_append_at.set(Some(Phase::Committed));
+        assert_eq!(t.finalize(), TransactionResult::RolledBack);
+        assert_eq!(fs::read(&t.source).unwrap(), b"a");
+        assert!(!t.destination.exists());
+    }
+
+    #[test]
+    fn commit_sync_failure_after_visible_write_rolls_back() {
+        let r = lab();
+        fs::write(r.join("target/Pal/Content/Paks/Example.pak"), b"a").unwrap();
+        let mut t = tx(&r);
+        let mut approval = SyntheticApproval::test_only(&t.plan);
+        t.consume_approval(&mut approval).unwrap();
+        t.backup().unwrap();
+        t.apply().unwrap();
+        t.fail_sync_after_write_at.set(Some(Phase::Committed));
+        assert_eq!(t.finalize(), TransactionResult::RolledBack);
+        assert_eq!(fs::read(&t.source).unwrap(), b"a");
+        assert!(!t.destination.exists());
+        assert!(!t.commit_seal.exists());
+        let events = journal(&t.journal, "tx1").unwrap();
+        assert!(events.iter().any(|entry| entry.event == "COMMITTED"));
+        assert_eq!(events.last().unwrap().event, "ROLLED_BACK");
+    }
+
+    #[test]
+    fn failure_append_fault_is_surfaced_after_successful_rollback() {
+        let r = lab();
+        fs::write(r.join("target/Pal/Content/Paks/Example.pak"), b"a").unwrap();
+        let mut t = tx(&r);
+        let mut approval = SyntheticApproval::test_only(&t.plan);
+        t.consume_approval(&mut approval).unwrap();
+        t.backup().unwrap();
+        t.apply().unwrap();
+        fs::write(&t.destination, b"corrupt").unwrap();
+        t.fail_append_at.set(Some(Phase::Failure));
+        assert_eq!(
+            t.finalize(),
+            TransactionResult::JournalFailed("INJECTED_JOURNAL_FAILURE".into())
+        );
+        assert_eq!(fs::read(&t.source).unwrap(), b"a");
+        assert!(!t.destination.exists());
+        assert_eq!(current_phase(&t.journal, "tx1").unwrap(), Phase::RolledBack);
+    }
+
+    #[test]
+    fn blank_journal_line_blocks_recovery_without_target_mutation() {
+        let r = lab();
+        fs::write(r.join("target/Pal/Content/Paks/Example.pak"), b"a").unwrap();
+        let t = tx(&r);
+        let mut bytes = fs::read(&t.journal).unwrap();
+        bytes.push(b'\n');
+        fs::write(&t.journal, bytes).unwrap();
+        assert!(matches!(
+            SyntheticTransaction::recover_existing(&r, "tx1"),
+            TransactionResult::RecoveryBlocked(_)
+        ));
+        assert_eq!(fs::read(&t.source).unwrap(), b"a");
+        assert!(!t.destination.exists());
+    }
+
+    #[test]
+    fn restart_rolls_back_unsealed_committed_record() {
+        let r = lab();
+        fs::write(r.join("target/Pal/Content/Paks/Example.pak"), b"a").unwrap();
+        let mut t = tx(&r);
+        let mut approval = SyntheticApproval::test_only(&t.plan);
+        t.consume_approval(&mut approval).unwrap();
+        t.backup().unwrap();
+        t.apply().unwrap();
+        t.append_event("VERIFY_SUCCEEDED", None).unwrap();
+        t.append_event("COMMITTED", None).unwrap();
+        assert!(!t.commit_seal.exists());
+        assert_eq!(
+            SyntheticTransaction::recover_existing(&r, "tx1"),
+            TransactionResult::RolledBack
+        );
+        assert_eq!(fs::read(&t.source).unwrap(), b"a");
+        assert!(!t.destination.exists());
+        assert_eq!(current_phase(&t.journal, "tx1").unwrap(), Phase::RolledBack);
+    }
+
+    #[test]
+    fn restart_rolls_back_torn_commit_seal() {
+        let r = lab();
+        fs::write(r.join("target/Pal/Content/Paks/Example.pak"), b"a").unwrap();
+        let mut t = tx(&r);
+        let mut approval = SyntheticApproval::test_only(&t.plan);
+        t.consume_approval(&mut approval).unwrap();
+        t.backup().unwrap();
+        t.apply().unwrap();
+        t.append_event("VERIFY_SUCCEEDED", None).unwrap();
+        t.append_event("COMMITTED", None).unwrap();
+        write_new_read_only(&t.commit_seal, b"torn\n").unwrap();
+        assert_eq!(t.commit_seal_state().unwrap(), CommitSealState::Invalid);
+        assert_eq!(
+            SyntheticTransaction::recover_existing(&r, "tx1"),
+            TransactionResult::RolledBack
+        );
+        assert_eq!(fs::read(&t.source).unwrap(), b"a");
+        assert!(!t.destination.exists());
+        assert_eq!(current_phase(&t.journal, "tx1").unwrap(), Phase::RolledBack);
+    }
+
+    #[test]
+    fn seal_validation_failure_after_promotion_rolls_back() {
+        let r = lab();
+        fs::write(r.join("target/Pal/Content/Paks/Example.pak"), b"a").unwrap();
+        let mut t = tx(&r);
+        let mut approval = SyntheticApproval::test_only(&t.plan);
+        t.consume_approval(&mut approval).unwrap();
+        t.backup().unwrap();
+        t.apply().unwrap();
+        t.corrupt_commit_seal_after_promotion.set(true);
+        assert_eq!(t.finalize(), TransactionResult::RolledBack);
+        assert_eq!(t.commit_seal_state().unwrap(), CommitSealState::Invalid);
+        assert_eq!(fs::read(&t.source).unwrap(), b"a");
+        assert!(!t.destination.exists());
+        assert_eq!(current_phase(&t.journal, "tx1").unwrap(), Phase::RolledBack);
+    }
+
+    #[test]
+    fn valid_seal_is_terminal_on_restart() {
+        let r = lab();
+        fs::write(r.join("target/Pal/Content/Paks/Example.pak"), b"a").unwrap();
+        let mut t = tx(&r);
+        let mut approval = SyntheticApproval::test_only(&t.plan);
+        t.consume_approval(&mut approval).unwrap();
+        t.backup().unwrap();
+        t.apply().unwrap();
+        assert_eq!(t.finalize(), TransactionResult::Committed);
+        assert_eq!(
+            SyntheticTransaction::recover_existing(&r, "tx1"),
+            TransactionResult::RecoveryBlocked("RECOVERY_ALREADY_TERMINAL".into())
+        );
+        assert!(!t.source.exists());
+        assert_eq!(fs::read(&t.destination).unwrap(), b"a");
+        assert!(t.commit_seal_valid().unwrap());
+    }
+
+    #[test]
+    fn valid_seal_rejects_direct_rollback_and_post_commit_event() {
+        let r = lab();
+        fs::write(r.join("target/Pal/Content/Paks/Example.pak"), b"a").unwrap();
+        let mut t = tx(&r);
+        let mut approval = SyntheticApproval::test_only(&t.plan);
+        t.consume_approval(&mut approval).unwrap();
+        t.backup().unwrap();
+        t.apply().unwrap();
+        assert_eq!(t.finalize(), TransactionResult::Committed);
+        assert_eq!(t.rollback().unwrap_err(), "TRANSACTION_ALREADY_COMMITTED");
+        assert_eq!(
+            t.append_event("FAILURE", Some("LATE_FAILURE")).unwrap_err(),
+            "TRANSACTION_ALREADY_COMMITTED"
+        );
+        assert!(!t.source.exists());
+        assert_eq!(fs::read(&t.destination).unwrap(), b"a");
+        assert_eq!(current_phase(&t.journal, "tx1").unwrap(), Phase::Committed);
+    }
+
+    #[test]
+    fn valid_seal_with_appended_journal_event_blocks_without_rollback() {
+        let r = lab();
+        fs::write(r.join("target/Pal/Content/Paks/Example.pak"), b"a").unwrap();
+        let mut t = tx(&r);
+        let mut approval = SyntheticApproval::test_only(&t.plan);
+        t.consume_approval(&mut approval).unwrap();
+        t.backup().unwrap();
+        t.apply().unwrap();
+        assert_eq!(t.finalize(), TransactionResult::Committed);
+        append_journal(
+            &t.journal,
+            &JournalEntry {
+                event: "FAILURE".into(),
+                transaction_id: "tx1".into(),
+                code: Some("TAMPERED_POST_COMMIT".into()),
+                source_ref: None,
+                destination_ref: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            SyntheticTransaction::recover_existing(&r, "tx1"),
+            TransactionResult::RecoveryBlocked("COMMIT_SEAL_INVALID".into())
+        );
+        assert!(!t.source.exists());
+        assert_eq!(fs::read(&t.destination).unwrap(), b"a");
+    }
+
+    #[test]
+    fn no_replace_rename_preserves_existing_destination() {
+        let r = lab();
+        let source = r.join("target/Pal/Content/Paks/source.pak");
+        let destination = r.join("target/Pal/Content/Paks/source.pak.disabled");
+        fs::write(&source, b"source").unwrap();
+        fs::write(&destination, b"destination").unwrap();
+        assert!(rename_no_replace(&source, &destination).is_err());
+        assert_eq!(fs::read(source).unwrap(), b"source");
+        assert_eq!(fs::read(destination).unwrap(), b"destination");
+    }
+
+    #[test]
+    fn impossible_journal_order_blocks_recovery_without_target_mutation() {
+        let r = lab();
+        fs::write(r.join("target/Pal/Content/Paks/Example.pak"), b"a").unwrap();
+        let t = tx(&r);
+        let entries = [
+            JournalEntry {
+                event: "PREPARED".into(),
+                transaction_id: "tx1".into(),
+                code: None,
+                source_ref: Some(t.plan.source_ref.clone()),
+                destination_ref: Some(t.plan.destination_ref.clone()),
+            },
+            JournalEntry {
+                event: "VERIFY_SUCCEEDED".into(),
+                transaction_id: "tx1".into(),
+                code: None,
+                source_ref: None,
+                destination_ref: None,
+            },
+        ];
+        let bytes = entries
+            .iter()
+            .map(|entry| serde_json::to_string(entry).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        fs::write(&t.journal, bytes).unwrap();
+        assert!(matches!(
+            SyntheticTransaction::recover_existing(&r, "tx1"),
+            TransactionResult::RecoveryBlocked(_)
+        ));
+        assert_eq!(fs::read(&t.source).unwrap(), b"a");
+        assert!(!t.destination.exists());
+    }
+
+    #[test]
+    fn sha256_streaming_matches_known_vector() {
+        let mut hasher = Sha256::new();
+        hasher.update(b"a");
+        hasher.update(b"bc");
+        let digest: [u8; 32] = hasher.finalize().into();
+        assert_eq!(
+            digest_hex(&digest),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn modified_backup_is_never_used_for_rollback_or_commit() {
+        let r = lab();
+        fs::write(r.join("target/Pal/Content/Paks/Example.pak"), b"a").unwrap();
+        let mut t = tx(&r);
+        let mut approval = SyntheticApproval::test_only(&t.plan);
+        t.consume_approval(&mut approval).unwrap();
+        t.backup().unwrap();
+        t.apply().unwrap();
+        let mut permissions = fs::metadata(&t.backup).unwrap().permissions();
+        permissions.set_readonly(false);
+        fs::set_permissions(&t.backup, permissions).unwrap();
+        fs::write(&t.backup, b"tampered").unwrap();
+        let mut permissions = fs::metadata(&t.backup).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&t.backup, permissions).unwrap();
+        assert!(matches!(t.finalize(), TransactionResult::RollbackFailed(_)));
+        assert!(!t.source.exists());
+        assert_eq!(fs::read(&t.destination).unwrap(), b"a");
+    }
+
+    #[test]
+    fn tampered_plan_record_blocks_restart_recovery() {
+        let r = lab();
+        fs::write(r.join("target/Pal/Content/Paks/Example.pak"), b"a").unwrap();
+        let t = tx(&r);
+        let mut permissions = fs::metadata(&t.plan_record).unwrap().permissions();
+        permissions.set_readonly(false);
+        fs::set_permissions(&t.plan_record, permissions).unwrap();
+        let tampered = PlanRecord {
+            version: PLAN_VERSION.into(),
+            transaction_id: "tx1".into(),
+            source_ref: r"Pal\Content\Paks\Other.pak".into(),
+            destination_ref: r"Pal\Content\Paks\Other.pak.disabled".into(),
+        };
+        fs::write(&t.plan_record, serde_json::to_vec(&tampered).unwrap()).unwrap();
+        let mut permissions = fs::metadata(&t.plan_record).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&t.plan_record, permissions).unwrap();
+        assert_eq!(
+            SyntheticTransaction::recover_existing(&r, "tx1"),
+            TransactionResult::RecoveryBlocked("PLAN_MISMATCH".into())
+        );
+        assert_eq!(fs::read(&t.source).unwrap(), b"a");
+        assert!(!t.destination.exists());
+    }
+
+    #[test]
+    fn competing_write_between_verify_and_commit_is_blocked_or_detected() {
+        let r = lab();
+        fs::write(r.join("target/Pal/Content/Paks/Example.pak"), b"a").unwrap();
+        let mut t = tx(&r);
+        let mut approval = SyntheticApproval::test_only(&t.plan);
+        t.consume_approval(&mut approval).unwrap();
+        t.backup().unwrap();
+        t.apply().unwrap();
+        t.corrupt_destination_before_commit.set(true);
+        #[cfg(windows)]
+        {
+            assert_eq!(t.finalize(), TransactionResult::Committed);
+            assert_eq!(fs::read(&t.destination).unwrap(), b"a");
+        }
+        #[cfg(not(windows))]
+        {
+            assert_eq!(t.finalize(), TransactionResult::RolledBack);
+            assert_eq!(fs::read(&t.source).unwrap(), b"a");
+        }
+    }
+
+    #[test]
+    fn locked_delete_refuses_mismatched_destination() {
+        let r = lab();
+        let destination = r.join("target/Pal/Content/Paks/Example.pak.disabled");
+        let expected = r.join("target/Pal/Content/Paks/expected.bin");
+        fs::write(&destination, b"replacement").unwrap();
+        fs::write(&expected, b"expected").unwrap();
+        assert_eq!(
+            delete_locked_file(&destination, Some(&expected)).unwrap_err(),
+            "RECOVERY_DESTINATION_MISMATCH"
+        );
+        assert_eq!(fs::read(destination).unwrap(), b"replacement");
+    }
+
+    #[test]
+    fn rollback_failure_is_never_success() {
+        let r = lab();
+        fs::write(r.join("target/Pal/Content/Paks/Example.pak"), b"a").unwrap();
+        let mut t = tx(&r);
+        let mut approval = SyntheticApproval::test_only(&t.plan);
+        t.consume_approval(&mut approval).unwrap();
+        t.backup().unwrap();
+        t.apply().unwrap();
+        fs::create_dir(&t.source).unwrap();
+        assert!(matches!(t.finalize(), TransactionResult::RollbackFailed(_)));
+        assert!(t.source.is_dir());
+        assert_eq!(fs::read(&t.destination).unwrap(), b"a");
+    }
+}
