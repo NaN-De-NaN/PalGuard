@@ -246,6 +246,44 @@ fn has_file_path(observations: &[BoundedObservation], expected: &str) -> bool {
     })
 }
 
+fn has_observed_path(observations: &[BoundedObservation], expected: &str) -> bool {
+    let expected = normalized(expected);
+    observations.iter().any(|observation| {
+        is_observed(observation) && normalized(&observation.relative_path) == expected
+    })
+}
+
+fn palschema_observed_categories(
+    observations: &[BoundedObservation],
+    mods_root: &str,
+) -> Vec<&'static str> {
+    let mods_root = normalized(mods_root);
+    PALSCHEMA_CATEGORIES
+        .iter()
+        .copied()
+        .filter(|category| {
+            let category_root = format!("{mods_root}\\{category}");
+            observations.iter().any(|observation| {
+                is_directory_observation(observation)
+                    && is_under(&normalized(&observation.relative_path), &category_root)
+            })
+        })
+        .collect()
+}
+
+fn palschema_member_layout_state(
+    observations: &[BoundedObservation],
+    prerequisite: bool,
+) -> &'static str {
+    if prerequisite {
+        "observed as a file"
+    } else if has_observed_path(observations, MEMBER_VARIABLE_LAYOUT) {
+        "observed, but not as a file"
+    } else {
+        "not observed"
+    }
+}
+
 fn has_marker_in_root(observations: &[BoundedObservation], root: &str) -> bool {
     let root = normalized(root);
     observations.iter().any(|observation| {
@@ -386,18 +424,15 @@ pub fn detect_palschema(observations: &[BoundedObservation]) -> DetectorResult {
     let has_mods = observations.iter().any(|observation| {
         is_directory_observation(observation) && normalized(&observation.relative_path) == mods_root
     });
-    let has_category = observations.iter().any(|observation| {
-        if !is_directory_observation(observation) {
-            return false;
-        }
-        let path = normalized(&observation.relative_path);
-        let Some(suffix) = path.strip_prefix(&format!("{mods_root}\\")) else {
-            return false;
-        };
-        let category = suffix.split('\\').next().unwrap_or_default();
-        PALSCHEMA_CATEGORIES.contains(&category)
-    });
+    let observed_categories = palschema_observed_categories(observations, &mods_root);
+    let has_category = !observed_categories.is_empty();
     let prerequisite = has_file_path(observations, MEMBER_VARIABLE_LAYOUT);
+    let category_state = if observed_categories.is_empty() {
+        "not observed".to_owned()
+    } else {
+        format!("observed ({})", observed_categories.join(", "))
+    };
+    let member_layout_state = palschema_member_layout_state(observations, prerequisite);
     let mut diagnostics = Vec::new();
     if !prerequisite {
         diagnostics.push("MISSING_PREREQUISITE_CANDIDATE".to_owned());
@@ -410,18 +445,29 @@ pub fn detect_palschema(observations: &[BoundedObservation]) -> DetectorResult {
     } else {
         "malformed"
     };
-    let evidence = if prerequisite {
-        "PalSchema directory and recognized mods/category layout observed with MemberVariableLayout.ini present; runtime loading remains unverified."
+    let layout_result = if has_mods && has_category {
+        "MALFORMED_LAYOUT was not emitted because the required mods directory and recognized category evidence were observed"
+    } else if !has_mods && !has_category {
+        "MALFORMED_LAYOUT because the mods directory and recognized category evidence were not observed"
+    } else if !has_mods {
+        "MALFORMED_LAYOUT because the mods directory was not observed"
     } else {
-        "PalSchema directory/layout observed, but MemberVariableLayout.ini is absent; prerequisite-missing candidate only, not a claim that runtime loading will fail."
+        "MALFORMED_LAYOUT because recognized category evidence was not observed"
     };
+    let evidence = format!(
+        "Evidence: PalSchema root: observed as a directory; PalSchema/mods: {}; recognized category: {}; MemberVariableLayout.ini: {}. Result: {}. Not observed means only that the bounded scan did not observe the evidence; it does not prove the path is absent. Runtime loading, compatibility, and repair status are not determined.",
+        if has_mods { "observed as a directory" } else { "not observed" },
+        category_state,
+        member_layout_state,
+        layout_result,
+    );
     let mut result = complete(
         "palSchema",
         vec![item(
             "palschema",
             schema_observation,
             state,
-            evidence,
+            &evidence,
             diagnostics.clone(),
         )],
         diagnostics,
@@ -668,6 +714,21 @@ mod tests {
             .diagnostics
             .contains(&"MISSING_PREREQUISITE_CANDIDATE".to_owned()));
         assert!(result.diagnostics.contains(&"MALFORMED_LAYOUT".to_owned()));
+        let evidence = &result.items[0].evidence_summary;
+        for expected in [
+            "PalSchema root: observed as a directory",
+            "PalSchema/mods: observed as a directory",
+            "recognized category: not observed",
+            "MemberVariableLayout.ini: not observed",
+            "MALFORMED_LAYOUT because recognized category evidence was not observed",
+            "Not observed means only that the bounded scan did not observe the evidence",
+            "Runtime loading, compatibility, and repair status are not determined",
+        ] {
+            assert!(
+                evidence.contains(expected),
+                "missing `{expected}` in: {evidence}"
+            );
+        }
 
         let complete = detect_palschema(&[
             observation("Pal\\Binaries\\Win64\\ue4ss\\Mods\\PalSchema", "directory"),
@@ -686,6 +747,37 @@ mod tests {
         ]);
         assert_eq!(complete.items[0].validation_state, "structurally-observed");
         assert!(complete.diagnostics.is_empty());
+        assert!(complete.items[0]
+            .evidence_summary
+            .contains("PalSchema/mods: observed as a directory"));
+        assert!(complete.items[0]
+            .evidence_summary
+            .contains("recognized category: observed (items)"));
+        assert!(complete.items[0]
+            .evidence_summary
+            .contains("MemberVariableLayout.ini: observed as a file"));
+        assert!(complete.items[0]
+            .evidence_summary
+            .contains("MALFORMED_LAYOUT was not emitted"));
+
+        let category_without_mods = detect_palschema(&[
+            observation(r"Pal\Binaries\Win64\ue4ss\Mods\PalSchema", "directory"),
+            observation(
+                r"Pal\Binaries\Win64\ue4ss\Mods\PalSchema\mods\items",
+                "directory",
+            ),
+            observation(r"Pal\Binaries\Win64\ue4ss\MemberVariableLayout.ini", "file"),
+        ]);
+        assert_eq!(category_without_mods.items[0].validation_state, "malformed");
+        assert!(category_without_mods.items[0]
+            .evidence_summary
+            .contains("PalSchema/mods: not observed"));
+        assert!(category_without_mods.items[0]
+            .evidence_summary
+            .contains("recognized category: observed (items)"));
+        assert!(category_without_mods.items[0]
+            .evidence_summary
+            .contains("MALFORMED_LAYOUT because the mods directory was not observed"));
     }
 
     #[test]
@@ -724,6 +816,18 @@ mod tests {
         assert!(result
             .diagnostics
             .contains(&"MISSING_PREREQUISITE_CANDIDATE".to_owned()));
+        assert!(result.items[0]
+            .evidence_summary
+            .contains("PalSchema/mods: not observed"));
+        assert!(result.items[0]
+            .evidence_summary
+            .contains("recognized category: not observed"));
+        assert!(result.items[0]
+            .evidence_summary
+            .contains("MemberVariableLayout.ini: observed, but not as a file"));
+        assert!(result.items[0]
+            .evidence_summary
+            .contains("MALFORMED_LAYOUT because the mods directory and recognized category evidence were not observed"));
 
         let nested_marker = detect_ue4ss(&[
             observation("Pal\\Binaries\\Win64\\ue4ss", "directory"),
