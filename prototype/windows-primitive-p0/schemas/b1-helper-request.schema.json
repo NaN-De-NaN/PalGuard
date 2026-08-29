@@ -8,12 +8,12 @@
   "properties": {
     "protocolVersion": { "const": 1 },
     "requestId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9._:-]+$" },
-    "operation": { "enum": ["observe-directory", "observe-host-tuple", "observe-windows-root", "observe-palworld-root"] },
+    "operation": { "enum": ["observe-directory", "observe-host-tuple", "observe-windows-root", "observe-palworld-root", "observe-palworld-workshop"] },
     "candidateRoot": { "type": "string", "minLength": 4, "maxLength": 32768, "pattern": "^[A-Za-z]:\\\\[^\\\"\\u0000-\\u001f]*$" }
   },
   "allOf": [
     {
-      "if": { "properties": { "operation": { "const": "observe-palworld-root" } }, "required": ["operation"] },
+      "if": { "properties": { "operation": { "enum": ["observe-palworld-root", "observe-palworld-workshop"] } }, "required": ["operation"] },
       "then": { "required": ["candidateRoot"] },
       "else": { "not": { "required": ["candidateRoot"] } }
     }

@@ -57,7 +57,8 @@ class FixedRequestParser final {
     SkipWhitespace();
     return position_ == input_.size() && protocolSeen && requestIdSeen && operationSeen &&
            IsValidRequestId(request.requestId) &&
-           ((request.operation == kObservePalworldRootOperation && candidateSeen && !request.candidateRoot.empty()) ||
+           (((request.operation == kObservePalworldRootOperation ||
+              request.operation == kObservePalworldWorkshopOperation) && candidateSeen && !request.candidateRoot.empty()) ||
             ((request.operation == kObserveDirectoryOperation ||
               request.operation == kObserveHostTupleOperation ||
               request.operation == kObserveWindowsRootOperation) && !candidateSeen));
@@ -166,7 +167,8 @@ bool ParseRequest(const std::string_view input, Request& request, ErrorCode& err
     } else if (!request.operation.empty() && request.operation != kObserveDirectoryOperation &&
                request.operation != kObserveHostTupleOperation &&
                request.operation != kObserveWindowsRootOperation &&
-               request.operation != kObservePalworldRootOperation) {
+               request.operation != kObservePalworldRootOperation &&
+               request.operation != kObservePalworldWorkshopOperation) {
       error = ErrorCode::UnsupportedOperation;
     }
     return false;
@@ -205,7 +207,9 @@ std::string MakeErrorResponse(const Request& request, const ErrorCode code) noex
                                              ? kObserveWindowsRootOperation
                                              : request.operation == kObservePalworldRootOperation
                                                  ? kObservePalworldRootOperation
-                                             : kObserveDirectoryOperation;
+                                                 : request.operation == kObservePalworldWorkshopOperation
+                                                 ? kObservePalworldWorkshopOperation
+                                                     : kObserveDirectoryOperation;
   std::string response = R"({"protocolVersion":1,"requestId":")";
   response += requestId;
   response += R"(","operation":")";

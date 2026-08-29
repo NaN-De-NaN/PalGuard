@@ -55,6 +55,7 @@ inline constexpr std::string_view kObserveDirectoryOperation = "observe-director
 inline constexpr std::string_view kObserveHostTupleOperation = "observe-host-tuple";
 inline constexpr std::string_view kObserveWindowsRootOperation = "observe-windows-root";
 inline constexpr std::string_view kObservePalworldRootOperation = "observe-palworld-root";
+inline constexpr std::string_view kObservePalworldWorkshopOperation = "observe-palworld-workshop";
 
 [[nodiscard]] std::string_view ErrorCodeName(ErrorCode code) noexcept;
 [[nodiscard]] bool ParseRequest(std::string_view input, Request& request, ErrorCode& error) noexcept;

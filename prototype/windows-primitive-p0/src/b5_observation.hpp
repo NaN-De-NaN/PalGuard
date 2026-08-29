@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 namespace palguard::b5 {
@@ -45,5 +46,11 @@ struct TrustedHostTuple final {
 // untrusted locator; this function never resolves it through a generic path API.
 [[nodiscard]] bool ObservePalworldRoot(const TrustedHostTuple& host, const std::string& rootPath,
                                        std::string& payload, ErrorCode& error) noexcept;
+
+// Derives and observes only the Palworld Workshop scope from the selected
+// Palworld root. The caller supplies no external Workshop locator.
+[[nodiscard]] bool ObservePalworldWorkshop(const TrustedHostTuple& host,
+                                            const std::string& selectedRootPath,
+                                            std::string& payload, ErrorCode& error) noexcept;
 
 }  // namespace palguard::b5

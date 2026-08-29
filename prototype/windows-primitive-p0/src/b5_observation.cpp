@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <limits>
 #include <string_view>
 #include <vector>
 
@@ -43,6 +44,19 @@ struct Pass final {
   bool finalNameAvailable=false, finalNameMatches=false; std::vector<std::string> finalNameComponents;
 };
 struct Fixture final { std::wstring rootPath, driveRoot; std::vector<std::wstring> rootComponents; std::vector<std::string> rootComponentsUtf8; };
+struct WorkshopChain final { std::vector<Object> objects; WinHandle finalHandle{}; };
+
+[[nodiscard]] std::string HexId(const std::array<std::uint8_t,16>& value) noexcept;
+[[nodiscard]] bool OpenObject(const WinHandle& parent,const std::wstring_view component,
+                              const std::string_view expectedKind, const FileIdentity& volume,
+                              Object& object,WinHandle& child,ErrorCode& error,
+                              const bool missingIsAllowed) noexcept;
+[[nodiscard]] bool OpenEnumerableDirectory(const WinHandle& parent,const std::wstring_view component,
+                                           const FileIdentity& volume,Object& object,WinHandle& child,
+                                           ErrorCode& error) noexcept;
+[[nodiscard]] bool BootstrapVolume(const std::wstring& driveRoot,WinHandle& handle,
+                                   Object& object,ErrorCode& error) noexcept;
+[[nodiscard]] bool EnsureNonInheritable(const WinHandle& handle, ErrorCode& error) noexcept;
 
 [[nodiscard]] bool IsNotFound(const NTSTATUS status) noexcept {
   return status==kStatusObjectNameNotFound || status==kStatusObjectPathNotFound || status==kStatusNoSuchFile;
@@ -97,6 +111,141 @@ struct Fixture final { std::wstring rootPath, driveRoot; std::vector<std::wstrin
   const std::size_t separator=path.find_last_of(L"\\/");
   if (separator==std::wstring::npos || path.substr(separator+1U)!=name) return false;
   path.resize(separator); return true;
+}
+[[nodiscard]] bool EqualsIgnoreCase(const std::wstring_view left,
+                                    const std::wstring_view right) noexcept {
+  if (left.size() != right.size()) return false;
+  for (std::size_t index = 0U; index < left.size(); ++index) {
+    const wchar_t leftChar = left[index] >= L'A' && left[index] <= L'Z'
+                                 ? static_cast<wchar_t>(left[index] + (L'a' - L'A'))
+                                 : left[index];
+    const wchar_t rightChar = right[index] >= L'A' && right[index] <= L'Z'
+                                  ? static_cast<wchar_t>(right[index] + (L'a' - L'A'))
+                                  : right[index];
+    if (leftChar != rightChar) return false;
+  }
+  return true;
+}
+[[nodiscard]] std::wstring JoinDosPath(const std::wstring_view driveRoot,
+                                       const std::vector<std::wstring>& components) noexcept {
+  std::wstring result(driveRoot);
+  for (const std::wstring& component : components) {
+    if (result.empty() || result.back() != L'\\') result.push_back(L'\\');
+    result += component;
+  }
+  return result;
+}
+[[nodiscard]] bool DeriveWorkshopComponents(const Fixture& selected,
+                                            std::vector<std::wstring>& target) noexcept {
+  target.clear();
+  if (selected.rootComponents.size() < 4U) return false;
+  const std::size_t steamAppsIndex = selected.rootComponents.size() - 3U;
+  if (!EqualsIgnoreCase(selected.rootComponents[steamAppsIndex], L"steamapps") ||
+      !EqualsIgnoreCase(selected.rootComponents[steamAppsIndex + 1U], L"common") ||
+      !EqualsIgnoreCase(selected.rootComponents[steamAppsIndex + 2U], L"Palworld")) {
+    return false;
+  }
+  target.assign(selected.rootComponents.begin(), selected.rootComponents.begin() + steamAppsIndex + 1U);
+  target.emplace_back(L"workshop");
+  target.emplace_back(L"content");
+  target.emplace_back(L"1623730");
+  return true;
+}
+[[nodiscard]] bool OpenDirectoryChain(const Fixture& fixture,
+                                      const std::vector<std::wstring>& components,
+                                      const FileIdentity& volumeIdentity,
+                                      const std::size_t missingFrom,
+                                      WorkshopChain& chain, ErrorCode& error) noexcept {
+  chain = {};
+  if (components.empty()) {
+    error = ErrorCode::FixtureContextInvalid;
+    return false;
+  }
+  WinHandle parent;
+  Object volumeObject{};
+  if (!BootstrapVolume(fixture.driveRoot, parent, volumeObject, error)) return false;
+  chain.objects.push_back(volumeObject);
+  for (std::size_t index = 0U; index < components.size(); ++index) {
+    Object object{};
+    WinHandle child;
+    const bool opened = index + 1U == components.size()
+                            ? OpenEnumerableDirectory(parent, components[index], volumeIdentity,
+                                                      object, child, error)
+                            : OpenObject(parent, components[index], "directory", volumeIdentity,
+                                         object, child, error, index >= missingFrom);
+    if (!opened) {
+      return false;
+    }
+    chain.objects.push_back(object);
+    if (index + 1U == components.size()) {
+      chain.finalHandle = std::move(child);
+    } else {
+      parent = std::move(child);
+    }
+  }
+  return chain.finalHandle.valid();
+}
+[[nodiscard]] bool ValidateWorkshopVolume(const std::wstring& driveRoot,
+                                          ErrorCode& error) noexcept {
+  const HANDLE raw = CreateFileW(driveRoot.c_str(), FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                 OPEN_EXISTING,
+                                 FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  if (raw == INVALID_HANDLE_VALUE) {
+    error = ErrorCode::NativeApiFailure;
+    return false;
+  }
+  WinHandle volume(raw);
+  if (!EnsureNonInheritable(volume, error)) return false;
+  wchar_t filesystem[32]{};
+  DWORD serial = 0U;
+  DWORD maximumComponentLength = 0U;
+  DWORD flags = 0U;
+  if (!GetVolumeInformationByHandleW(volume.get(), nullptr, 0U, &serial,
+                                     &maximumComponentLength, &flags, filesystem,
+                                     static_cast<DWORD>(std::size(filesystem)))) {
+    error = ErrorCode::NativeApiFailure;
+    return false;
+  }
+  if (CompareStringOrdinal(filesystem, -1, L"NTFS", -1, TRUE) != CSTR_EQUAL) {
+    error = ErrorCode::UnsupportedFilesystem;
+    return false;
+  }
+  if (GetDriveTypeW(driveRoot.c_str()) != DRIVE_FIXED) {
+    error = ErrorCode::UnsupportedVolumeType;
+    return false;
+  }
+  return true;
+}
+[[nodiscard]] std::string WorkshopEntryJson(const palguard::p0::B1EntryObservation& entry) noexcept {
+  return std::string(R"({"name":")") + Escape(entry.component) + R"(","objectKind":")" +
+         Escape(entry.reopenedObjectKind) + R"(","fileAttributes":)" +
+         std::to_string(entry.reopenedAttributes) + R"(,"reparseTag":)" +
+         std::to_string(entry.reopenedReparseTag) + R"(,"candidateFileId128":")" +
+         HexId(entry.candidateFileId128) +
+         R"(","parentHandleValid":true,"reopenAttempted":true,"reopenSucceeded":true,"candidateMatchesHandle":true,"childClosed":true,"pathFallback":false})";
+}
+[[nodiscard]] bool MakeWorkshopPayload(const Fixture& selected, const bool observed,
+                                       const std::vector<palguard::p0::B1EntryObservation>& entries,
+                                       std::string& payload) noexcept {
+  const std::string root = Escape(Narrow(selected.rootPath));
+  if (root.empty()) return false;
+  payload = R"({"protocolVersion":1,"operation":"observe-palworld-workshop","status":"ok","complete":true,"rootLocator":")";
+  payload += root;
+  payload += R"(","scope":{"relativePath":"steamapps\\workshop\\content\\1623730","appId":"1623730","status":")";
+  payload += observed ? "observed" : "unavailable";
+  payload += R"(","entries":[])";
+  if (observed) {
+    payload.resize(payload.size() - 2U);
+    payload.push_back('[');
+    for (std::size_t index = 0U; index < entries.size(); ++index) {
+      if (index != 0U) payload.push_back(',');
+      payload += WorkshopEntryJson(entries[index]);
+    }
+    payload += "]";
+  }
+  payload += R"(}})";
+  return payload.size() <= 1024U * 1024U;
 }
 [[nodiscard]] bool DeriveFixture(Fixture& fixture) noexcept {
   std::array<wchar_t,32768> module{}; const DWORD length=GetModuleFileNameW(nullptr,module.data(),static_cast<DWORD>(module.size()));
@@ -607,6 +756,106 @@ bool ObserveWindowsRoot(const TrustedHostTuple& host, std::string& payload, Erro
   Fixture fixture;
   if (!DeriveFixture(fixture)) { payload.clear(); error = ErrorCode::FixtureContextInvalid; return false; }
   return ObserveWindowsRootAt(host, fixture, "observe-windows-root", true, payload, error);
+}
+
+bool ObservePalworldWorkshop(const TrustedHostTuple& host, const std::string& selectedRootPath,
+                             std::string& payload, ErrorCode& error) noexcept {
+  payload.clear();
+  error = ErrorCode::NativeApiFailure;
+  try {
+    if (host.majorVersion != 10U || host.minorVersion != 0U || host.buildNumber != 26200U ||
+        host.productType == nullptr || host.nativeMachine == nullptr ||
+        std::string_view(host.productType) != "workstation" ||
+        std::string_view(host.nativeMachine) != "amd64") {
+      error = ErrorCode::HostTupleUnsupported;
+      return false;
+    }
+
+    Fixture selected;
+    if (!DeriveRoot(selectedRootPath, selected)) {
+      error = ErrorCode::FixtureContextInvalid;
+      return false;
+    }
+    std::vector<std::wstring> workshopComponents;
+    if (!DeriveWorkshopComponents(selected, workshopComponents)) {
+      error = ErrorCode::FixtureContextInvalid;
+      return false;
+    }
+    if (!ValidateWorkshopVolume(selected.driveRoot, error)) return false;
+
+    WorkshopChain selectedChain;
+    if (!OpenDirectoryChain(selected, selected.rootComponents, FileIdentity{},
+                            std::numeric_limits<std::size_t>::max(), selectedChain, error)) {
+      return false;
+    }
+    Pass selectedPass;
+    selectedPass.root = selectedChain.objects.back();
+    if (!FinalPathCorrelation(selectedChain.finalHandle, selected.rootPath, selectedPass, error)) {
+      return false;
+    }
+
+    const std::size_t steamAppsIndex = selected.rootComponents.size() - 3U;
+    const std::size_t workshopIndex = workshopComponents.size() - 3U;
+    WorkshopChain workshopChain;
+    if (!OpenDirectoryChain(selected, workshopComponents, selectedChain.objects[0].identity,
+                            workshopIndex, workshopChain, error)) {
+      if (error == ErrorCode::RequiredObjectMissing) {
+        const bool selectedClosed = selectedChain.finalHandle.Close();
+        if (!selectedClosed) error = ErrorCode::NativeApiFailure;
+        if (selectedClosed && !MakeWorkshopPayload(selected, false, {}, payload)) {
+          error = ErrorCode::NativeApiFailure;
+          return false;
+        }
+        return selectedClosed;
+      }
+      return false;
+    }
+
+    if (!IdentitiesEqual(selectedChain.objects[0].identity, workshopChain.objects[0].identity)) {
+      error = ErrorCode::VolumeMismatch;
+      return false;
+    }
+    if (selectedChain.objects.size() <= 1U + steamAppsIndex ||
+        workshopChain.objects.size() <= 1U + steamAppsIndex ||
+        !IdentitiesEqual(selectedChain.objects[steamAppsIndex].identity,
+                         workshopChain.objects[steamAppsIndex].identity) ||
+        !IdentitiesEqual(selectedChain.objects[steamAppsIndex + 1U].identity,
+                         workshopChain.objects[steamAppsIndex + 1U].identity)) {
+      error = ErrorCode::IdentityMismatch;
+      return false;
+    }
+
+    Pass workshopPass;
+    workshopPass.root = workshopChain.objects.back();
+    const std::wstring derivedPath = JoinDosPath(selected.driveRoot, workshopComponents);
+    if (!FinalPathCorrelation(workshopChain.finalHandle, derivedPath, workshopPass, error)) {
+      return false;
+    }
+    const palguard::p0::B1DirectoryObservation listing =
+        palguard::p0::ObserveP2DirectoryBounded(workshopChain.finalHandle,
+                                                 palguard::p0::kP2MaximumEntriesPerCase);
+    const bool workshopClosed = workshopChain.finalHandle.Close();
+    const bool selectedClosed = selectedChain.finalHandle.Close();
+    if (!workshopClosed || !selectedClosed) {
+      error = ErrorCode::NativeApiFailure;
+      return false;
+    }
+    if (!listing.success || !listing.complete) {
+      error = listing.error.family == palguard::p0::ErrorFamily::ObservationLimitExceeded
+                  ? ErrorCode::EnumerationLimitExceeded
+                  : ErrorCode::NativeApiFailure;
+      return false;
+    }
+    if (!MakeWorkshopPayload(selected, true, listing.entries, payload)) {
+      error = ErrorCode::NativeApiFailure;
+      return false;
+    }
+    return true;
+  } catch (...) {
+    payload.clear();
+    error = ErrorCode::NativeApiFailure;
+    return false;
+  }
 }
 
 bool ObservePalworldRoot(const TrustedHostTuple& host, const std::string& rootPath,

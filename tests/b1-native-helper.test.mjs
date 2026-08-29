@@ -21,6 +21,19 @@ const errorCodes = new Set([
   'ROOT_OBSERVATION_FAILED',
   'ENUMERATION_FAILED',
   'ENUMERATION_LIMIT_EXCEEDED',
+  'NATIVE_API_FAILURE',
+  'HOST_TUPLE_UNSUPPORTED',
+  'REQUIRED_OBJECT_MISSING',
+  'WRONG_OBJECT_KIND',
+  'REPARSE_REJECTED',
+  'UNSUPPORTED_FILESYSTEM',
+  'UNSUPPORTED_VOLUME_TYPE',
+  'CASE_SENSITIVE_STATE_REJECTED',
+  'CASE_SENSITIVE_STATE_UNKNOWN',
+  'IDENTITY_MISMATCH',
+  'VOLUME_MISMATCH',
+  'FINAL_NAME_CORRELATION_FAILED',
+  'FIXTURE_CONTEXT_INVALID',
   'NATIVE_OBSERVATION_FAILED',
   'RESPONSE_LIMIT_EXCEEDED',
   'INTERNAL_PROTOCOL_ERROR'
@@ -140,16 +153,27 @@ test('B1 schemas are Draft 2020-12 and strict at both boundaries', () => {
   assert.equal(requestSchema.$schema, 'https://json-schema.org/draft/2020-12/schema')
   assert.equal(responseSchema.$schema, 'https://json-schema.org/draft/2020-12/schema')
   assert.equal(requestSchema.additionalProperties, false)
+  assert.deepEqual(requestSchema.properties.operation.enum, [
+    'observe-directory',
+    'observe-host-tuple',
+    'observe-windows-root',
+    'observe-palworld-root',
+    'observe-palworld-workshop'
+  ])
   assert.deepEqual(requestSchema.allOf[0].then.required, ['candidateRoot'])
   assert.deepEqual(requestSchema.allOf[0].else.not.required, ['candidateRoot'])
-  assert.equal(responseSchema.oneOf.length, 7)
+  assert.equal(responseSchema.oneOf.length, 9)
   for (const variant of responseSchema.oneOf) assert.equal(variant.additionalProperties, false)
   const b5Success = responseSchema.oneOf.find((variant) => (variant.properties?.operation?.const === 'observe-windows-root' || variant.properties?.operation?.enum?.includes('observe-windows-root')) && variant.properties?.status?.const === 'ok')
   const b5Error = responseSchema.oneOf.find((variant) => variant.properties?.operation?.const === 'observe-windows-root' && variant.properties?.status?.const === 'error')
   const realRootError = responseSchema.oneOf.find((variant) => variant.properties?.operation?.const === 'observe-palworld-root' && variant.properties?.status?.const === 'error')
+  const workshopSuccess = responseSchema.oneOf.find((variant) => variant.properties?.operation?.const === 'observe-palworld-workshop' && variant.properties?.status?.const === 'ok')
+  const workshopError = responseSchema.oneOf.find((variant) => variant.properties?.operation?.const === 'observe-palworld-workshop' && variant.properties?.status?.const === 'error')
   assert.ok(b5Success)
   assert.ok(b5Error)
   assert.ok(realRootError)
+  assert.ok(workshopSuccess)
+  assert.ok(workshopError)
   assert.deepEqual(b5Success.allOf[0].then.required, ['initialEntries', 'confirmationEntries'])
   assert.deepEqual(b5Success.properties.initialEntries.required, [
     'contentPaks',
@@ -300,6 +324,100 @@ test('B1 helper observes a synthetic direct-child root and proves bounded reopen
     assert.equal(result.status, 0)
     const response = validateSuccess(result.stdout, 'b1-test-001')
     assert.deepEqual(response.entries.map((entry) => entry.name).sort(), ['alpha.txt', 'nested'])
+  } finally {
+    rmSync(fixtureParent, { recursive: true, force: true })
+  }
+})
+
+test('PM-2A derives the same-library Workshop scope and observes direct children only', { skip: !existsSync(helperPath) }, (testContext) => {
+  const selectedRoot = join(fixtureParent, 'SteamLibrary', 'steamapps', 'common', 'Palworld')
+  const workshopRoot = join(fixtureParent, 'SteamLibrary', 'steamapps', 'workshop', 'content', '1623730')
+  mkdirSync(selectedRoot, { recursive: true })
+  mkdirSync(join(workshopRoot, '1234567890', 'nested'), { recursive: true })
+  mkdirSync(join(workshopRoot, '2345678901'), { recursive: true })
+  writeFileSync(join(workshopRoot, 'README.txt'), 'synthetic')
+  try {
+    const result = runHelper(JSON.stringify({
+      protocolVersion: 1,
+      requestId: 'pm2a-derived-001',
+      operation: 'observe-palworld-workshop',
+      candidateRoot: selectedRoot
+    }), 'synthetic-root')
+    if (skipWhenProcessLaunchIsBlocked(testContext, result)) return
+    assert.equal(result.status, 0)
+    const response = JSON.parse(result.stdout.toString('utf8'))
+    assert.equal(response.status, 'ok')
+    assert.equal(response.operation, 'observe-palworld-workshop')
+    assert.equal(response.complete, true)
+    assert.equal(response.rootLocator, selectedRoot)
+    assert.deepEqual(response.scope, {
+      relativePath: 'steamapps\\workshop\\content\\1623730',
+      appId: '1623730',
+      status: 'observed',
+      entries: response.scope.entries
+    })
+    assert.deepEqual(
+      response.scope.entries.map((entry) => [entry.name, entry.objectKind]).sort(),
+      [['1234567890', 'directory'], ['2345678901', 'directory'], ['README.txt', 'file']]
+    )
+    assert.equal(response.scope.entries.some((entry) => entry.name === 'nested'), false)
+    for (const entry of response.scope.entries) {
+      assert.equal(entry.parentHandleValid, true)
+      assert.equal(entry.reopenAttempted, true)
+      assert.equal(entry.reopenSucceeded, true)
+      assert.equal(entry.candidateMatchesHandle, true)
+      assert.equal(entry.childClosed, true)
+      assert.equal(entry.pathFallback, false)
+    }
+  } finally {
+    rmSync(fixtureParent, { recursive: true, force: true })
+  }
+})
+
+test('PM-2A keeps invalid root relationships and missing Workshop roots explicit', { skip: !existsSync(helperPath) }, (testContext) => {
+  const selectedRoot = join(fixtureParent, 'SteamLibrary', 'steamapps', 'common', 'Palworld')
+  mkdirSync(selectedRoot, { recursive: true })
+  try {
+    const invalid = runHelper(JSON.stringify({
+      protocolVersion: 1,
+      requestId: 'pm2a-wrong-root-001',
+      operation: 'observe-palworld-workshop',
+      candidateRoot: join(fixtureParent, 'Random', 'Palworld')
+    }), 'synthetic-root')
+    if (skipWhenProcessLaunchIsBlocked(testContext, invalid)) return
+    validateError(invalid.stdout, 'pm2a-wrong-root-001', 'FIXTURE_CONTEXT_INVALID', 'observe-palworld-workshop')
+
+    const missing = runHelper(JSON.stringify({
+      protocolVersion: 1,
+      requestId: 'pm2a-missing-001',
+      operation: 'observe-palworld-workshop',
+      candidateRoot: selectedRoot
+    }), 'synthetic-root')
+    const missingResponse = JSON.parse(missing.stdout.toString('utf8'))
+    assert.equal(missingResponse.status, 'ok')
+    assert.equal(missingResponse.complete, true)
+    assert.equal(missingResponse.scope.status, 'unavailable')
+    assert.deepEqual(missingResponse.scope.entries, [])
+  } finally {
+    rmSync(fixtureParent, { recursive: true, force: true })
+  }
+})
+
+test('PM-2A Workshop observation fails closed at the shared 128-entry bound', { skip: !existsSync(helperPath) }, (testContext) => {
+  const selectedRoot = join(fixtureParent, 'SteamLibrary', 'steamapps', 'common', 'Palworld')
+  const workshopRoot = join(fixtureParent, 'SteamLibrary', 'steamapps', 'workshop', 'content', '1623730')
+  mkdirSync(selectedRoot, { recursive: true })
+  mkdirSync(workshopRoot, { recursive: true })
+  for (let index = 0; index < 129; index += 1) mkdirSync(join(workshopRoot, String(1000000000 + index)))
+  try {
+    const result = runHelper(JSON.stringify({
+      protocolVersion: 1,
+      requestId: 'pm2a-limit-001',
+      operation: 'observe-palworld-workshop',
+      candidateRoot: selectedRoot
+    }), 'synthetic-root')
+    if (skipWhenProcessLaunchIsBlocked(testContext, result)) return
+    validateError(result.stdout, 'pm2a-limit-001', 'ENUMERATION_LIMIT_EXCEEDED', 'observe-palworld-workshop')
   } finally {
     rmSync(fixtureParent, { recursive: true, force: true })
   }

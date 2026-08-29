@@ -87,9 +87,54 @@
         "relativePath": { "type": "string", "minLength": 16, "maxLength": 1024, "pattern": "^Pal\\\\(Content\\\\Paks|Binaries\\\\Win64)(\\\\[^\\\\/\\\"\\u0000-\\u001f]+){0,5}$" },
         "code": { "enum": ["REQUIRED_OBJECT_MISSING", "WRONG_OBJECT_KIND", "REPARSE_REJECTED", "CASE_SENSITIVE_STATE_REJECTED", "CASE_SENSITIVE_STATE_UNKNOWN", "IDENTITY_MISMATCH", "VOLUME_MISMATCH", "ENUMERATION_LIMIT_EXCEEDED", "NATIVE_API_FAILURE"] }
       }
+    },
+    "workshopEntry": {
+      "type": "object", "additionalProperties": false,
+      "required": ["name", "objectKind", "fileAttributes", "reparseTag", "candidateFileId128", "parentHandleValid", "reopenAttempted", "reopenSucceeded", "candidateMatchesHandle", "childClosed", "pathFallback"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 255, "pattern": "^[^\\\\/\\\"\\u0000-\\u001f]+$" },
+        "objectKind": { "enum": ["file", "directory"] },
+        "fileAttributes": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "reparseTag": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "candidateFileId128": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+        "parentHandleValid": { "const": true }, "reopenAttempted": { "const": true },
+        "reopenSucceeded": { "const": true }, "candidateMatchesHandle": { "const": true },
+        "childClosed": { "const": true }, "pathFallback": { "const": false }
+      }
     }
   },
   "oneOf": [
+    {
+      "type": "object", "additionalProperties": false,
+      "required": ["protocolVersion", "requestId", "operation", "status", "complete", "rootLocator", "scope"],
+      "properties": {
+        "protocolVersion": { "const": 1 },
+        "requestId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9._:-]+$" },
+        "operation": { "const": "observe-palworld-workshop" }, "status": { "const": "ok" }, "complete": { "const": true },
+        "rootLocator": { "type": "string", "minLength": 1, "maxLength": 32768 },
+        "scope": {
+          "type": "object", "additionalProperties": false,
+          "required": ["relativePath", "appId", "status", "entries"],
+          "properties": {
+            "relativePath": { "const": "steamapps\\workshop\\content\\1623730" },
+            "appId": { "const": "1623730" },
+            "status": { "enum": ["observed", "unavailable"] },
+            "entries": { "type": "array", "maxItems": 128, "items": { "$ref": "#/$defs/workshopEntry" } }
+          }
+        }
+      }
+    },
+    {
+      "type": "object", "additionalProperties": false,
+      "required": ["protocolVersion", "requestId", "operation", "status", "complete", "error"],
+      "properties": {
+        "protocolVersion": { "const": 1 },
+        "requestId": { "type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9._:-]*$" },
+        "operation": { "const": "observe-palworld-workshop" }, "status": { "const": "error" }, "complete": { "const": false },
+        "error": { "type": "object", "additionalProperties": false, "required": ["code"],
+          "properties": { "code": { "enum": ["INVALID_REQUEST", "REQUEST_TOO_LARGE", "UNSUPPORTED_PROTOCOL", "UNSUPPORTED_OPERATION", "NATIVE_OBSERVATION_FAILED", "NATIVE_API_FAILURE", "RESPONSE_LIMIT_EXCEEDED", "INTERNAL_PROTOCOL_ERROR", "NATIVE_VERSION_API_FAILED", "NATIVE_ARCHITECTURE_API_FAILED", "HOST_TUPLE_UNSUPPORTED", "REQUIRED_OBJECT_MISSING", "WRONG_OBJECT_KIND", "REPARSE_REJECTED", "UNSUPPORTED_FILESYSTEM", "UNSUPPORTED_VOLUME_TYPE", "CASE_SENSITIVE_STATE_REJECTED", "CASE_SENSITIVE_STATE_UNKNOWN", "IDENTITY_MISMATCH", "VOLUME_MISMATCH", "FINAL_NAME_CORRELATION_FAILED", "ENUMERATION_LIMIT_EXCEEDED", "FIXTURE_CONTEXT_INVALID"] } } }
+      }
+    },
     {
       "type": "object", "additionalProperties": false,
       "required": ["protocolVersion", "requestId", "operation", "status", "complete", "host", "rootLocator", "environment", "pathEvidence", "root", "ancestors", "requiredChains", "contradictionProbes", "initialSnapshot", "confirmationSnapshot", "evidenceLevel"],
