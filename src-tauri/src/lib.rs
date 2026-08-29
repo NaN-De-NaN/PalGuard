@@ -6,21 +6,29 @@ use serde::{Deserialize, Serialize};
 #[cfg(windows)]
 use std::collections::HashSet;
 use std::fs;
+use std::fs::OpenOptions;
 #[cfg(windows)]
-use std::io::{Read, Write};
+use std::io::Read;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(windows)]
 use std::thread;
 #[cfg(windows)]
 use std::time::{Duration, Instant};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::Manager;
 
 pub const MVP1_FIXTURE_LOCATOR: &str = "repo://fixtures/mvp1-steam-client";
 const SCAN_RESULT_VERSION: &str = "mvp3.scan-result.v1";
 const DEFAULT_MAX_OBSERVATIONS: usize = 128;
 const MAX_DIRECTORY_ENTRIES_PER_AREA: usize = 64;
 const MAX_HELPER_OUTPUT_BYTES: usize = 1024 * 1024;
+const MAX_REPORT_CONTENT_BYTES: usize = 2 * 1024 * 1024;
+const REPORT_DIRECTORY: &str = "reports";
+static REPORT_FILENAME_COUNTER: AtomicU64 = AtomicU64::new(0);
 #[cfg(windows)]
 const HELPER_TIMEOUT: Duration = Duration::from_secs(15);
 #[cfg(windows)]
@@ -30,6 +38,19 @@ const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ScanRequest {
     pub candidate_root: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ExportDiagnosticReportRequest {
+    pub format: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportDiagnosticReportResponse {
+    pub filename: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1361,6 +1382,99 @@ fn scan_steam_client_command(request: ScanRequest) -> Result<ScanResult, String>
     scan_steam_client(request)
 }
 
+#[tauri::command(rename = "export_diagnostic_report")]
+fn export_diagnostic_report_command(
+    app: tauri::AppHandle,
+    request: ExportDiagnosticReportRequest,
+) -> Result<ExportDiagnosticReportResponse, String> {
+    validate_export_request(&request)?;
+    let reports_directory = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| ScanError {
+            code: "REPORT_EXPORT_FAILED",
+            message: format!("cannot resolve PalGuard app data directory: {error}"),
+        })?
+        .join(REPORT_DIRECTORY);
+    let filename = write_report_file(&reports_directory, &request)?;
+    Ok(ExportDiagnosticReportResponse { filename })
+}
+
+fn validate_export_request(request: &ExportDiagnosticReportRequest) -> Result<(), ScanError> {
+    if !matches!(request.format.as_str(), "markdown" | "json") {
+        return Err(ScanError {
+            code: "INVALID_REPORT_REQUEST",
+            message: "format must be markdown or json".into(),
+        });
+    }
+    if request.content.trim().is_empty() {
+        return Err(ScanError {
+            code: "INVALID_REPORT_REQUEST",
+            message: "content must be non-empty".into(),
+        });
+    }
+    if request.content.len() > MAX_REPORT_CONTENT_BYTES {
+        return Err(ScanError {
+            code: "INVALID_REPORT_REQUEST",
+            message: format!("content exceeds the {MAX_REPORT_CONTENT_BYTES}-byte limit"),
+        });
+    }
+    Ok(())
+}
+
+fn write_report_file(
+    reports_directory: &Path,
+    request: &ExportDiagnosticReportRequest,
+) -> Result<String, ScanError> {
+    validate_export_request(request)?;
+    fs::create_dir_all(reports_directory).map_err(|error| ScanError {
+        code: "REPORT_EXPORT_FAILED",
+        message: format!("cannot create report directory: {error}"),
+    })?;
+    reject_reparse_directory(reports_directory, "report directory").map_err(|error| ScanError {
+        code: "REPORT_EXPORT_FAILED",
+        message: error.message,
+    })?;
+
+    let extension = if request.format == "markdown" {
+        "md"
+    } else {
+        "json"
+    };
+    for attempt in 0..8_u8 {
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let counter = REPORT_FILENAME_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let filename = format!("palguard-diagnostic-{timestamp}-{counter}-{attempt}.{extension}");
+        let path = reports_directory.join(&filename);
+        let mut file = match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(ScanError {
+                    code: "REPORT_EXPORT_FAILED",
+                    message: format!("cannot create report file: {error}"),
+                })
+            }
+        };
+        file.write_all(request.content.as_bytes())
+            .and_then(|_| file.flush())
+            .and_then(|_| file.sync_all())
+            .map_err(|error| ScanError {
+                code: "REPORT_EXPORT_FAILED",
+                message: format!("cannot finish report file: {error}"),
+            })?;
+        return Ok(filename);
+    }
+
+    Err(ScanError {
+        code: "REPORT_EXPORT_FAILED",
+        message: "could not allocate a unique report filename".into(),
+    })
+}
+
 fn validate_request(request: &ScanRequest) -> Result<(), ScanError> {
     if request.candidate_root.is_empty()
         || request.candidate_root.len() > 32_768
@@ -1563,7 +1677,10 @@ fn observe_directory(
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![scan_steam_client_command])
+        .invoke_handler(tauri::generate_handler![
+            scan_steam_client_command,
+            export_diagnostic_report_command
+        ])
         .run(tauri::generate_context!())
         .expect("error while running PalGuard Tauri application");
 }
@@ -1894,5 +2011,81 @@ mod tests {
             .expect_err("directory entry limit must fail");
         assert_eq!(error.code, "LIMIT_EXCEEDED");
         fs::remove_dir_all(root).expect("remove temporary fixture");
+    }
+
+    fn temporary_report_directory() -> PathBuf {
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock before epoch")
+            .as_nanos();
+        std::env::temp_dir().join(format!("palguard-pm3-report-{suffix}"))
+    }
+
+    #[test]
+    fn report_request_boundary_rejects_unknown_format_empty_and_oversized_content() {
+        let unknown_format = ExportDiagnosticReportRequest {
+            format: "html".into(),
+            content: "report".into(),
+        };
+        assert_eq!(
+            validate_export_request(&unknown_format)
+                .expect_err("unknown format must fail")
+                .code,
+            "INVALID_REPORT_REQUEST"
+        );
+
+        let empty = ExportDiagnosticReportRequest {
+            format: "json".into(),
+            content: " \n".into(),
+        };
+        assert!(validate_export_request(&empty).is_err());
+
+        let oversized = ExportDiagnosticReportRequest {
+            format: "markdown".into(),
+            content: "x".repeat(MAX_REPORT_CONTENT_BYTES + 1),
+        };
+        assert!(validate_export_request(&oversized).is_err());
+
+        assert!(serde_json::from_str::<ExportDiagnosticReportRequest>(
+            r#"{"format":"json","content":"report","outputPath":"C:\\unsafe"}"#
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn report_writer_creates_bounded_new_files_with_expected_extensions_and_bytes() {
+        let reports_directory = temporary_report_directory();
+        let markdown_request = ExportDiagnosticReportRequest {
+            format: "markdown".into(),
+            content: "# report\nunknown".into(),
+        };
+        let json_request = ExportDiagnosticReportRequest {
+            format: "json".into(),
+            content: "{\"reportVersion\":\"palguard.diagnostic-report.v1\"}\n".into(),
+        };
+
+        let markdown_filename =
+            write_report_file(&reports_directory, &markdown_request).expect("markdown export");
+        let json_filename =
+            write_report_file(&reports_directory, &json_request).expect("json export");
+        assert!(markdown_filename.ends_with(".md"));
+        assert!(json_filename.ends_with(".json"));
+        assert_ne!(markdown_filename, json_filename);
+        assert_eq!(
+            fs::read(reports_directory.join(&markdown_filename)).expect("markdown bytes"),
+            markdown_request.content.as_bytes()
+        );
+        assert_eq!(
+            fs::read(reports_directory.join(&json_filename)).expect("json bytes"),
+            json_request.content.as_bytes()
+        );
+        assert_eq!(
+            fs::read_dir(&reports_directory)
+                .expect("report directory")
+                .count(),
+            2
+        );
+
+        fs::remove_dir_all(reports_directory).expect("remove temporary report directory");
     }
 }

@@ -172,7 +172,7 @@ test('preload is side-effect-free and exposes no renderer bridge', () => {
   assert.doesNotMatch(preloadTypes, /(?:ElectronAPI|interface Window|\belectron\b|\bapi\b)/)
 })
 
-test('Tauri renderer exposes only the bounded read-only MVP-3 scan operation', () => {
+test('Tauri renderer exposes bounded scan and report export operations only', () => {
   const app = readRepositoryFile('src/renderer/src/App.tsx')
   const environment = readRepositoryFile('src/renderer/src/env.d.ts')
 
@@ -180,6 +180,7 @@ test('Tauri renderer exposes only the bounded read-only MVP-3 scan operation', (
   assert.match(app, /from '@tauri-apps\/plugin-dialog'/)
   assert.match(app, /open\(\{[\s\S]*directory: true,[\s\S]*multiple: false/)
   assert.match(app, /invoke<ScanResult>\('scan_steam_client'/)
+  assert.match(app, /invoke<\{ readonly filename: string \}>\('export_diagnostic_report'/)
   assert.match(app, /request:\s*\{\s*candidateRoot\s*\}/)
   assert.match(app, /Palworld is stopped/)
   assert.match(app, /Steam is not updating or installing Palworld/)
@@ -209,8 +210,12 @@ test('Tauri backend keeps MVP-3 filesystem authority fixed, bounded, and read-on
   assert.match(runtime, /canonical_candidate\.starts_with\(&canonical_root\)/)
   assert.match(runtime, /confirmed_directory != directory/)
   assert.match(runtime, /fs::read_dir\(&directory\)/)
-  assert.match(runtime, /generate_handler!\[scan_steam_client_command\]/)
-  assert.doesNotMatch(runtime, /(?:fs::write|File::create|OpenOptions|create_dir|remove_file|remove_dir|fs::rename)/)
+  assert.match(runtime, /generate_handler!\[[\s\S]*scan_steam_client_command,[\s\S]*export_diagnostic_report_command/)
+  assert.match(runtime, /app_data_dir\(\)/)
+  assert.match(runtime, /REPORT_DIRECTORY: &str = "reports"/)
+  assert.match(runtime, /MAX_REPORT_CONTENT_BYTES/)
+  assert.match(runtime, /create_new\(true\)/)
+  assert.doesNotMatch(runtime, /(?:fs::write|File::create|remove_file|remove_dir|fs::rename)/)
   assert.doesNotMatch(runtime, /(?:Pal\\\\Saved|SaveGames)/)
   assert.doesNotMatch(inventory, /(?:Pal\\\\Saved|SaveGames|fs::|std::process|Command::new)/)
   assert.match(cargo, /tauri-plugin-dialog/)

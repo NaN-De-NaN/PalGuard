@@ -13,6 +13,10 @@ import {
   type InventoryItem,
   type ScanResult
 } from './diagnosticPresenter'
+import {
+  renderDiagnosticReportJson,
+  renderDiagnosticReportMarkdown
+} from './reportExporter'
 
 type ScanViewState =
   | { readonly kind: 'idle' }
@@ -20,12 +24,24 @@ type ScanViewState =
   | { readonly kind: 'success'; readonly result: ScanResult }
   | { readonly kind: 'failure'; readonly rawMessage: string }
 
+type ReportFormat = 'markdown' | 'json'
+
+type ReportExportState =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'saving'; readonly format: ReportFormat }
+  | { readonly kind: 'success'; readonly filename: string }
+  | { readonly kind: 'failure' }
+
 type DiagnosticTone = 'info' | 'attention' | 'problem'
 
 function errorMessage(error: unknown): string {
   if (typeof error === 'string') return error
   if (error instanceof Error) return error.message
   return 'The backend rejected the scan without a readable error.'
+}
+
+function reportFormatLabel(format: ReportFormat): string {
+  return format === 'markdown' ? 'Markdown' : 'JSON'
 }
 
 function detectorLabel(detector: string): string {
@@ -153,6 +169,7 @@ function App(): JSX.Element {
   const [technologyFilter, setTechnologyFilter] = useState('all')
   const [attentionOnly, setAttentionOnly] = useState(false)
   const [query, setQuery] = useState('')
+  const [reportExport, setReportExport] = useState<ReportExportState>({ kind: 'idle' })
 
   const chooseRoot = async (): Promise<void> => {
     try {
@@ -164,6 +181,7 @@ function App(): JSX.Element {
       if (typeof selected === 'string') {
         setCandidateRoot(selected)
         setState({ kind: 'idle' })
+        setReportExport({ kind: 'idle' })
       }
     } catch (error: unknown) {
       setState({ kind: 'failure', rawMessage: errorMessage(error) })
@@ -178,6 +196,7 @@ function App(): JSX.Element {
       setTechnologyFilter('all')
       setAttentionOnly(false)
       setQuery('')
+      setReportExport({ kind: 'idle' })
       setState({ kind: 'success', result })
     } catch (error: unknown) {
       setState({ kind: 'failure', rawMessage: errorMessage(error) })
@@ -185,6 +204,22 @@ function App(): JSX.Element {
   }
 
   const result = state.kind === 'success' ? state.result : undefined
+
+  const exportReport = async (format: ReportFormat): Promise<void> => {
+    if (result === undefined || reportExport.kind === 'saving') return
+    setReportExport({ kind: 'saving', format })
+    const content =
+      format === 'markdown' ? renderDiagnosticReportMarkdown(result) : renderDiagnosticReportJson(result)
+    try {
+      const response = await invoke<{ readonly filename: string }>('export_diagnostic_report', {
+        request: { format, content }
+      })
+      setReportExport({ kind: 'success', filename: response.filename })
+    } catch {
+      setReportExport({ kind: 'failure' })
+    }
+  }
+
   const diagnostics = useMemo(
     () => (result === undefined ? [] : collectDiagnostics(result)),
     [result]
@@ -342,6 +377,49 @@ function App(): JSX.Element {
                 </small>
               </div>
             </div>
+
+            <section className="report-export" aria-labelledby="report-export-title">
+              <div>
+                <p className="section-kicker">レポート</p>
+                <h2 id="report-export-title">診断結果を保存</h2>
+                <p>現在表示している読み取り結果をPalGuardのreportsフォルダーへ保存します。</p>
+              </div>
+              <div className="report-export-actions">
+                <button
+                  className="button button-secondary"
+                  type="button"
+                  onClick={() => void exportReport('markdown')}
+                  disabled={reportExport.kind === 'saving'}
+                >
+                  {reportExport.kind === 'saving' && reportExport.format === 'markdown'
+                    ? '保存中…'
+                    : 'Markdownレポートを保存'}
+                </button>
+                <button
+                  className="button button-secondary"
+                  type="button"
+                  onClick={() => void exportReport('json')}
+                  disabled={reportExport.kind === 'saving'}
+                >
+                  {reportExport.kind === 'saving' && reportExport.format === 'json'
+                    ? '保存中…'
+                    : 'JSONレポートを保存'}
+                </button>
+              </div>
+              <p className="report-export-status" aria-live="polite">
+                {reportExport.kind === 'success' && (
+                  <span className="report-export-success">保存しました: {reportExport.filename}</span>
+                )}
+                {reportExport.kind === 'failure' && (
+                  <span className="report-export-failure">レポートを保存できませんでした</span>
+                )}
+                {reportExport.kind === 'saving' && (
+                  <span className="report-export-saving">
+                    {reportFormatLabel(reportExport.format)}を保存しています…
+                  </span>
+                )}
+              </p>
+            </section>
 
             <section className="summary-section" aria-labelledby="summary-title">
               <div className="section-heading">

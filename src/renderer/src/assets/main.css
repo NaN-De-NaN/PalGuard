@@ -68,6 +68,15 @@ body { overflow: hidden; background: #07111e; user-select: none; }
 .failure-state details { margin-top: 15px; }
 
 .result-banner { display: flex; justify-content: space-between; gap: 22px; align-items: flex-start; border-bottom: 1px solid var(--line); padding-bottom: 20px; }
+.report-export { display: grid; gap: 11px; border-bottom: 1px solid var(--line); padding: 18px 0 20px; }
+.report-export h2 { margin-top: 4px; color: #f3f7fb; font-size: 1rem; font-weight: 750; }
+.report-export p:not(.section-kicker) { margin-top: 5px; color: var(--muted); font-size: .82rem; }
+.report-export-actions { display: flex; flex-wrap: wrap; gap: 9px; }
+.report-export-status { min-height: 1.1em; }
+.report-export-status span { font-size: .76rem; }
+.report-export-success { color: #8dd8b1; }
+.report-export-failure { color: #f0b1b3; }
+.report-export-saving { color: var(--muted); }
 .result-meta { display: grid; gap: 0; min-width: 145px; text-align: right; }
 .result-meta strong { color: #9ae2c0; font-size: 2.2rem; font-weight: 800; line-height: 1; }
 .result-meta span { color: #a9c2d6; font-size: .8rem; }
