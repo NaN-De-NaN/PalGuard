@@ -591,9 +591,12 @@ pub fn detect_workshop(observations: &[BoundedObservation]) -> DetectorResult {
     }
 }
 
-fn is_unknown_mod_shaped(observation: &BoundedObservation, claimed: &HashSet<String>) -> bool {
+fn unknown_mod_shape(
+    observation: &BoundedObservation,
+    claimed: &HashSet<String>,
+) -> Option<&'static str> {
     if !is_file_observation(observation) {
-        return false;
+        return None;
     }
     let path = normalized(&observation.relative_path);
     let legacy_marker = is_direct_child(&path, LEGACY_UE4SS_ROOT)
@@ -607,13 +610,32 @@ fn is_unknown_mod_shaped(observation: &BoundedObservation, claimed: &HashSet<Str
             "ue4ss.dll" | "ue4ss-settings.ini" | "membervariablelayout.ini"
         );
     if claimed.contains(&path) || legacy_marker || current_marker || is_pal_windows_pak(&path) {
-        return false;
+        return None;
     }
     let name = basename(&path);
     let paks_candidate = is_under(&path, PAKS_ROOT) && is_pak_name(name);
     let ue4ss_mod_tree = is_under(&path, &format!("{LEGACY_UE4SS_ROOT}\\mods"))
         || is_under(&path, &format!("{CURRENT_UE4SS_ROOT}\\mods"));
-    paks_candidate || (ue4ss_mod_tree && (name.ends_with(".dll") || name.ends_with(".lua")))
+    if paks_candidate {
+        Some("PAK-shaped artifact observed under the known Pal/Content/Paks tree")
+    } else if ue4ss_mod_tree && name.ends_with(".dll") {
+        Some("DLL-shaped artifact observed under a known UE4SS Mods tree")
+    } else if ue4ss_mod_tree && name.ends_with(".lua") {
+        Some("Lua-shaped artifact observed under a known UE4SS Mods tree")
+    } else {
+        None
+    }
+}
+
+fn is_unknown_mod_shaped(observation: &BoundedObservation, claimed: &HashSet<String>) -> bool {
+    unknown_mod_shape(observation, claimed).is_some()
+}
+
+fn unknown_evidence_summary(observation: &BoundedObservation, shape: &str) -> String {
+    let path = observation.relative_path.replace('/', "\\");
+    format!(
+        "Observed artifact: {path}. Reason retained: {shape}; this is MOD-shaped evidence, but no supported detector claimed this path, so a supported technology shape was not established. Result: UNKNOWN candidate. Runtime loading, package ownership, compatibility, and whether the artifact should be modified remain unverified; UNKNOWN does not establish that the artifact is broken, unused, incompatible, or safe to delete."
+    )
 }
 
 fn detect_unknown(
@@ -623,14 +645,15 @@ fn detect_unknown(
     let items = observations
         .iter()
         .filter(|observation| is_unknown_mod_shaped(observation, claimed))
-        .map(|observation| {
-            item(
+        .filter_map(|observation| {
+            let shape = unknown_mod_shape(observation, claimed)?;
+            Some(item(
                 "unknown",
                 observation,
                 "unknown",
-                "MOD-shaped artifact retained as an unknown candidate because the bounded evidence does not establish a supported technology shape.",
+                &unknown_evidence_summary(observation, shape),
                 vec!["UNKNOWN".to_owned()],
-            )
+            ))
         })
         .collect();
     complete("unknown", items, Vec::new())
@@ -1042,16 +1065,93 @@ mod tests {
                 "Pal\\Binaries\\Win64\\ue4ss\\Mods\\Mystery\\dlls\\mystery.dll",
                 "file",
             ),
+            observation(
+                "Pal\\Binaries\\Win64\\ue4ss\\Mods\\Mystery\\scripts\\mystery.lua",
+                "file",
+            ),
         ]);
-        assert!(result.items.iter().any(|item| {
-            item.technology_candidate == "unknown"
-                && item.relative_path.ends_with("Thing.pak.disabled")
-        }));
+        let pak = result
+            .items
+            .iter()
+            .find(|item| item.relative_path.ends_with("Thing.pak.disabled"))
+            .expect("PAK-shaped unknown candidate");
+        assert_eq!(pak.technology_candidate, "unknown");
+        for expected in [
+            r"Observed artifact: Pal\Content\Paks\Unrecognized\Thing.pak.disabled",
+            "PAK-shaped artifact observed under the known Pal/Content/Paks tree",
+            "no supported detector claimed this path",
+            "supported technology shape was not established",
+            "Runtime loading, package ownership, compatibility, and whether the artifact should be modified remain unverified",
+        ] {
+            assert!(
+                pak.evidence_summary.contains(expected),
+                "missing `{expected}` in: {}",
+                pak.evidence_summary
+            );
+        }
+
+        for (path, shape) in [
+            (
+                "mystery.dll",
+                "DLL-shaped artifact observed under a known UE4SS Mods tree",
+            ),
+            (
+                "mystery.lua",
+                "Lua-shaped artifact observed under a known UE4SS Mods tree",
+            ),
+        ] {
+            let item = result
+                .items
+                .iter()
+                .find(|item| item.relative_path.ends_with(path))
+                .expect("UE4SS-shaped unknown candidate");
+            assert_eq!(item.technology_candidate, "unknown");
+            for expected in [
+                shape,
+                "no supported detector claimed this path",
+                "supported technology shape was not established",
+                "UNKNOWN candidate",
+            ] {
+                assert!(
+                    item.evidence_summary.contains(expected),
+                    "missing `{expected}` in: {}",
+                    item.evidence_summary
+                );
+            }
+        }
+
+        let dll = result
+            .items
+            .iter()
+            .find(|item| item.relative_path.ends_with("mystery.dll"))
+            .expect("UE4SS-shaped unknown candidate");
+        assert!(dll.diagnostics.contains(&"UNKNOWN".to_owned()));
         assert!(result
             .detectors
             .iter()
             .any(|detector| detector.detector == "workshop"
                 && detector.status == DetectorStatus::Unsupported));
         assert!(result.complete);
+    }
+
+    #[test]
+    fn claimed_and_excluded_artifacts_do_not_get_unknown_explanations() {
+        let result = detect_all(&[
+            observation(r"Pal\Content\Paks\Claimed.pak", "pak"),
+            observation(r"Pal\Content\Paks\Pal-Windows.pak", "pak"),
+            observation(r"Pal\Binaries\Win64\UE4SS.dll", "native-loader"),
+            observation(r"Pal\Content\Paks\Ignored.pak", "directory"),
+        ]);
+
+        assert!(result.items.iter().any(|item| {
+            item.technology_candidate == "manual-pak" && item.relative_path.ends_with("Claimed.pak")
+        }));
+        assert!(!result.items.iter().any(|item| {
+            item.technology_candidate == "unknown"
+                && (item.relative_path.ends_with("Claimed.pak")
+                    || item.relative_path.ends_with("Pal-Windows.pak")
+                    || item.relative_path.ends_with("UE4SS.dll")
+                    || item.relative_path.ends_with("Ignored.pak"))
+        }));
     }
 }
