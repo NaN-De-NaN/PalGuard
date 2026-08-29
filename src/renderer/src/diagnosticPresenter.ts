@@ -8,6 +8,16 @@ export interface InventoryItem {
   readonly diagnostics: readonly string[]
 }
 
+export interface RelationshipEvidence {
+  readonly id: string
+  readonly relation: string
+  readonly sourceRef: string
+  readonly targetRef: string
+  readonly status: string
+  readonly evidenceSummary: string
+  readonly diagnostics: readonly string[]
+}
+
 export interface DetectorResult {
   readonly detector: string
   readonly status: 'complete' | 'incomplete' | 'failed' | 'unsupported'
@@ -20,6 +30,7 @@ export interface InventoryResult {
   readonly items: readonly InventoryItem[]
   readonly diagnostics: readonly string[]
   readonly detectors: readonly DetectorResult[]
+  readonly relationships: readonly RelationshipEvidence[]
 }
 
 export interface Observation {
@@ -64,6 +75,18 @@ export const statusLabels: Readonly<Record<string, string>> = {
   unknown: '未分類',
   unsupported: '未対応',
   observed: '観測済み'
+}
+
+export const relationshipLabels: Readonly<Record<string, string>> = {
+  REQUIRES: '前提候補',
+  OVERLAP_CANDIDATE: '重複・競合候補の根拠',
+  UNRESOLVED_RELATION: '関係を確定できません'
+}
+
+export const relationshipStatusLabels: Readonly<Record<string, string>> = {
+  observed: '根拠を確認',
+  missing: '必要候補を未確認',
+  unresolved: '判定保留'
 }
 
 export interface PresentedDiagnostic {
@@ -143,6 +166,14 @@ export function presentStatus(value: string): string {
   return statusLabels[value] ?? value
 }
 
+export function presentRelationshipRelation(value: string): string {
+  return relationshipLabels[value] ?? value
+}
+
+export function presentRelationshipStatus(value: string): string {
+  return relationshipStatusLabels[value] ?? value
+}
+
 export function inventoryEmptyMessage(totalItems: number, filteredItems: number): string {
   return totalItems === 0 && filteredItems === 0
     ? '対象範囲ではMOD候補が見つかりませんでした。'
@@ -154,7 +185,8 @@ export function collectDiagnostics(result: ScanResult): readonly PresentedDiagno
     ...result.diagnostics,
     ...result.inventory.diagnostics,
     ...result.inventory.detectors.flatMap((detector) => detector.diagnostics),
-    ...result.inventory.items.flatMap((item) => item.diagnostics)
+    ...result.inventory.items.flatMap((item) => item.diagnostics),
+    ...result.inventory.relationships.flatMap((relationship) => relationship.diagnostics)
   ]
   const unique = [...new Set(codes)]
   return unique.map(presentDiagnostic)

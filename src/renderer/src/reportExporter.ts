@@ -2,6 +2,7 @@ import type {
   DetectorResult,
   InventoryItem,
   Observation,
+  RelationshipEvidence,
   ScanResult
 } from './diagnosticPresenter'
 
@@ -25,6 +26,7 @@ export interface DiagnosticReportModel {
       readonly items: readonly InventoryItem[]
       readonly diagnostics: readonly string[]
       readonly detectors: readonly DetectorResult[]
+      readonly relationships: readonly RelationshipEvidence[]
     }
   }
   readonly safetyNotice: string
@@ -64,6 +66,18 @@ function redactDetector(detector: DetectorResult): DetectorResult {
   }
 }
 
+function redactRelationship(relationship: RelationshipEvidence): RelationshipEvidence {
+  return {
+    id: redact(relationship.id),
+    relation: redact(relationship.relation),
+    sourceRef: redact(relationship.sourceRef),
+    targetRef: redact(relationship.targetRef),
+    status: redact(relationship.status),
+    evidenceSummary: redact(relationship.evidenceSummary),
+    diagnostics: relationship.diagnostics.map(redact)
+  }
+}
+
 function redactObservation(observation: Observation): Observation {
   return {
     id: redact(observation.id),
@@ -93,7 +107,8 @@ export function createDiagnosticReportModel(
         complete: result.inventory.complete,
         items: result.inventory.items.map(redactItem),
         diagnostics: result.inventory.diagnostics.map(redact),
-        detectors: result.inventory.detectors.map(redactDetector)
+        detectors: result.inventory.detectors.map(redactDetector),
+        relationships: result.inventory.relationships.map(redactRelationship)
       }
     },
     safetyNotice: SAFETY_NOTICE
@@ -123,6 +138,21 @@ function renderInventoryItem(item: InventoryItem): string {
     `- Evidence: ${markdownInline(item.evidenceSummary)}`,
     '- Diagnostics:',
     markdownList(item.diagnostics),
+    ''
+  ].join('\n')
+}
+
+function renderRelationship(relationship: RelationshipEvidence): string {
+  return [
+    `### ${markdownInline(relationship.id)}`,
+    '',
+    `- Relation: ${markdownCode(relationship.relation)}`,
+    `- Status: ${markdownCode(relationship.status)}`,
+    `- Source: ${markdownCode(relationship.sourceRef)}`,
+    `- Target: ${markdownCode(relationship.targetRef)}`,
+    `- Evidence: ${markdownInline(relationship.evidenceSummary)}`,
+    '- Diagnostics:',
+    markdownList(relationship.diagnostics),
     ''
   ].join('\n')
 }
@@ -179,6 +209,11 @@ export function renderDiagnosticReportMarkdown(
     '',
     scan.inventory.items.length
       ? scan.inventory.items.map(renderInventoryItem).join('\n')
+      : '- なし\n',
+    '## Relationships',
+    '',
+    scan.inventory.relationships.length
+      ? scan.inventory.relationships.map(renderRelationship).join('\n')
       : '- なし\n',
     '## Detector Status',
     '',

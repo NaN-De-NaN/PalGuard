@@ -7,10 +7,13 @@ import {
   humanizeScanError,
   inventoryEmptyMessage,
   presentDiagnostic,
+  presentRelationshipRelation,
+  presentRelationshipStatus,
   presentStatus,
   presentTechnology,
   type DetectorResult,
   type InventoryItem,
+  type RelationshipEvidence,
   type ScanResult
 } from './diagnosticPresenter'
 import {
@@ -134,6 +137,55 @@ function DiagnosticCard({ code }: { readonly code: string }): JSX.Element {
       </div>
       <p>{diagnostic.description}</p>
       <code>{diagnostic.code}</code>
+    </li>
+  )
+}
+
+function RelationshipRow({
+  relationship
+}: {
+  readonly relationship: RelationshipEvidence
+}): JSX.Element {
+  return (
+    <li className="relationship-row">
+      <div className="relationship-row-heading">
+        <strong>{presentRelationshipRelation(relationship.relation)}</strong>
+        <span className={`status-pill relationship-status-${relationship.status}`}>
+          {presentRelationshipStatus(relationship.status)}
+        </span>
+      </div>
+      <dl className="relationship-details">
+        <div>
+          <dt>関係</dt>
+          <dd>{relationship.relation}</dd>
+        </div>
+        <div>
+          <dt>状態</dt>
+          <dd>{relationship.status}</dd>
+        </div>
+        <div>
+          <dt>From</dt>
+          <dd>
+            <code>{relationship.sourceRef}</code>
+          </dd>
+        </div>
+        <div>
+          <dt>To</dt>
+          <dd>
+            <code>{relationship.targetRef}</code>
+          </dd>
+        </div>
+        <div>
+          <dt>根拠</dt>
+          <dd>{relationship.evidenceSummary}</dd>
+        </div>
+        {relationship.diagnostics.length > 0 && (
+          <div>
+            <dt>関連診断</dt>
+            <dd>{relationship.diagnostics.join(', ')}</dd>
+          </div>
+        )}
+      </dl>
     </li>
   )
 }
@@ -466,6 +518,32 @@ function App(): JSX.Element {
                   ))}
                 </ul>
               )}
+            </section>
+
+            <section className="relationships-section" aria-labelledby="relationships-title">
+              <div className="section-heading">
+                <div>
+                  <p className="section-kicker">Evidence</p>
+                  <h2 id="relationships-title">依存・競合の根拠</h2>
+                </div>
+                <span className="relationship-count">
+                  {result.inventory.relationships.length}件
+                </span>
+              </div>
+              {result.inventory.relationships.length === 0 ? (
+                <p className="section-clear">
+                  関係が表示されていないことは、依存関係や競合が存在しないことを意味しません。
+                </p>
+              ) : (
+                <ul className="relationship-list">
+                  {result.inventory.relationships.map((relationship) => (
+                    <RelationshipRow key={relationship.id} relationship={relationship} />
+                  ))}
+                </ul>
+              )}
+              <p className="relationship-safety-note">
+                表示内容は観測された関係の根拠です。互換性、実行時状態、競合の勝者は確定していません。
+              </p>
             </section>
 
             <section className="inventory-section" aria-labelledby="inventory-title">

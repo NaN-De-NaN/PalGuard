@@ -15,6 +15,8 @@ const CURRENT_UE4SS_ROOT: &str = "pal\\binaries\\win64\\ue4ss";
 const LEGACY_UE4SS_ROOT: &str = "pal\\binaries\\win64";
 const PALSCHEMA_ROOT: &str = "pal\\binaries\\win64\\ue4ss\\mods\\palschema";
 const MEMBER_VARIABLE_LAYOUT: &str = "pal\\binaries\\win64\\ue4ss\\membervariablelayout.ini";
+const MEMBER_VARIABLE_LAYOUT_LOCATOR: &str =
+    "Pal\\Binaries\\Win64\\ue4ss\\MemberVariableLayout.ini";
 const IN_ROOT_WORKSHOP: &str = "pal\\content\\paks\\~workshopmods";
 const EXTERNAL_WORKSHOP_ROOT: &str = "steamworkshop\\1623730";
 
@@ -55,6 +57,18 @@ pub struct InventoryItem {
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RelationshipEvidence {
+    pub id: String,
+    pub relation: String,
+    pub source_ref: String,
+    pub target_ref: String,
+    pub status: String,
+    pub evidence_summary: String,
+    pub diagnostics: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum DetectorStatus {
     Complete,
@@ -79,6 +93,7 @@ pub struct InventoryResult {
     pub items: Vec<InventoryItem>,
     pub diagnostics: Vec<String>,
     pub detectors: Vec<DetectorResult>,
+    pub relationships: Vec<RelationshipEvidence>,
 }
 
 /// State supplied by the backend after its purpose-limited external Workshop
@@ -724,6 +739,131 @@ fn detect_unknown(
     complete("unknown", items, Vec::new())
 }
 
+fn relationship(
+    id: String,
+    relation: &str,
+    source_ref: String,
+    target_ref: String,
+    status: &str,
+    evidence_summary: &str,
+    diagnostics: Vec<String>,
+) -> RelationshipEvidence {
+    RelationshipEvidence {
+        id,
+        relation: relation.to_owned(),
+        source_ref,
+        target_ref,
+        status: status.to_owned(),
+        evidence_summary: evidence_summary.to_owned(),
+        diagnostics,
+    }
+}
+
+fn detector_with_diagnostic<'a>(
+    detectors: &'a [DetectorResult],
+    detector_name: &str,
+    diagnostic: &str,
+) -> Option<&'a DetectorResult> {
+    detectors.iter().find(|detector| {
+        detector.detector == detector_name
+            && detector.diagnostics.iter().any(|value| value == diagnostic)
+    })
+}
+
+fn bounded_nativemods_locator(observations: &[BoundedObservation]) -> Option<String> {
+    let root = normalized("pal\\binaries\\win64\\mods\\nativemods\\ue4ss");
+    observations.iter().find_map(|observation| {
+        let path = normalized(&observation.relative_path);
+        let safe_relative = !path.starts_with("\\")
+            && !path.starts_with("/")
+            && !path.contains(':')
+            && !path
+                .split('\\')
+                .any(|segment| segment.is_empty() || segment == "." || segment == "..");
+        if safe_relative && is_under(&path, &root) {
+            Some(observation.relative_path.replace('/', "\\"))
+        } else {
+            None
+        }
+    })
+}
+
+fn derive_relationships(
+    observations: &[BoundedObservation],
+    detectors: &[DetectorResult],
+    items: &[InventoryItem],
+) -> Vec<RelationshipEvidence> {
+    let mut relationships = Vec::new();
+
+    if let Some(schema) = items
+        .iter()
+        .find(|candidate| candidate.technology_candidate == "palschema")
+    {
+        let prerequisite_observed = has_file_path(observations, MEMBER_VARIABLE_LAYOUT);
+        relationships.push(relationship(
+            format!("requires:{}:{MEMBER_VARIABLE_LAYOUT}", schema.id),
+            "REQUIRES",
+            schema.id.clone(),
+            MEMBER_VARIABLE_LAYOUT_LOCATOR.to_owned(),
+            if prerequisite_observed {
+                "observed"
+            } else {
+                "missing"
+            },
+            if prerequisite_observed {
+                "PalSchema candidate and the existing prerequisite MemberVariableLayout.ini were both observed inside the bounded UE4SS layout. This establishes prerequisite evidence only. Runtime loading and compatibility remain unverified."
+            } else {
+                "PalSchema candidate was observed, but the existing prerequisite MemberVariableLayout.ini was not observed inside the bounded UE4SS layout. This is missing prerequisite evidence only; it does not establish that the candidate is broken or incompatible. Runtime loading and compatibility remain unverified."
+            },
+            if prerequisite_observed {
+                Vec::new()
+            } else {
+                vec!["MISSING_PREREQUISITE_CANDIDATE".to_owned()]
+            },
+        ));
+    }
+
+    let ue4ss_candidates = items
+        .iter()
+        .filter(|candidate| candidate.technology_candidate == "ue4ss")
+        .collect::<Vec<_>>();
+    let Some(duplicate_loader) =
+        detector_with_diagnostic(detectors, "ue4ss", "DUPLICATE_LOADER_CANDIDATE")
+    else {
+        return relationships;
+    };
+
+    if ue4ss_candidates.len() >= 2 {
+        let first = ue4ss_candidates[0];
+        let second = ue4ss_candidates[1];
+        relationships.push(relationship(
+            format!("overlap:{}:{}", first.id, second.id),
+            "OVERLAP_CANDIDATE",
+            first.id.clone(),
+            second.id.clone(),
+            "unresolved",
+            "Both candidates matched the existing loader-shaped predicates. This is loader-role/layout overlap evidence only. Conflict or incompatibility is not established. No winner is selected. No removal or repair is recommended.",
+            duplicate_loader.diagnostics.clone(),
+        ));
+    }
+
+    if let Some(target_ref) = bounded_nativemods_locator(observations) {
+        for candidate in ue4ss_candidates {
+            relationships.push(relationship(
+                format!("unresolved:{}:{target_ref}", candidate.id),
+                "UNRESOLVED_RELATION",
+                candidate.id.clone(),
+                target_ref.clone(),
+                "unresolved",
+                "A manual UE4SS candidate and bounded NativeMods/UE4SS path evidence matched the existing duplicate predicate. The relationship remains unresolved; conflict or incompatibility is not established. No winner is selected. No removal or repair is recommended.",
+                duplicate_loader.diagnostics.clone(),
+            ));
+        }
+    }
+
+    relationships
+}
+
 /// Compose independently obtained detector outputs.  Successful results are
 /// preserved if another detector failed or was incomplete.  Unsupported
 /// Workshop scope is explicit but does not make the selected-root inventory
@@ -758,11 +898,13 @@ pub fn compose_inventory(
             }
         }
     }
+    let relationships = derive_relationships(observations, &detector_results, &items);
     InventoryResult {
         complete,
         items,
         diagnostics,
         detectors: detector_results,
+        relationships,
     }
 }
 
@@ -921,6 +1063,124 @@ mod tests {
         assert!(!result.items[0]
             .evidence_summary
             .contains("DUPLICATE_LOADER_CANDIDATE"));
+    }
+
+    #[test]
+    fn relationship_requires_marks_observed_palschema_prerequisite() {
+        let result = detect_all(&[
+            observation("Pal\\Binaries\\Win64\\ue4ss\\Mods\\PalSchema", "directory"),
+            observation(
+                "Pal\\Binaries\\Win64\\ue4ss\\Mods\\PalSchema\\mods",
+                "directory",
+            ),
+            observation(
+                "Pal\\Binaries\\Win64\\ue4ss\\Mods\\PalSchema\\mods\\items",
+                "directory",
+            ),
+            observation(
+                "Pal\\Binaries\\Win64\\ue4ss\\MemberVariableLayout.ini",
+                "file",
+            ),
+        ]);
+        let relationship = result
+            .relationships
+            .iter()
+            .find(|relationship| relationship.relation == "REQUIRES")
+            .expect("PalSchema prerequisite relationship");
+        assert_eq!(relationship.status, "observed");
+        assert!(relationship.source_ref.starts_with("palschema:"));
+        assert_eq!(
+            relationship.target_ref,
+            "Pal\\Binaries\\Win64\\ue4ss\\MemberVariableLayout.ini"
+        );
+        assert!(relationship.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn relationship_requires_marks_missing_prerequisite_without_incompatibility_claim() {
+        let result = detect_all(&[
+            observation("Pal\\Binaries\\Win64\\ue4ss\\Mods\\PalSchema", "directory"),
+            observation(
+                "Pal\\Binaries\\Win64\\ue4ss\\Mods\\PalSchema\\mods",
+                "directory",
+            ),
+            observation(
+                "Pal\\Binaries\\Win64\\ue4ss\\Mods\\PalSchema\\mods\\items",
+                "directory",
+            ),
+        ]);
+        let relationship = result
+            .relationships
+            .iter()
+            .find(|relationship| relationship.relation == "REQUIRES")
+            .expect("PalSchema prerequisite relationship");
+        assert_eq!(relationship.status, "missing");
+        assert!(relationship
+            .diagnostics
+            .contains(&"MISSING_PREREQUISITE_CANDIDATE".to_owned()));
+        assert!(relationship
+            .evidence_summary
+            .contains("missing prerequisite evidence only"));
+        assert!(!relationship.evidence_summary.contains("will crash"));
+    }
+
+    #[test]
+    fn relationship_overlap_keeps_two_ue4ss_candidates_unresolved() {
+        let result = detect_all(&[
+            observation("Pal\\Binaries\\Win64\\UE4SS.dll", "native-loader"),
+            observation("Pal\\Binaries\\Win64\\ue4ss", "directory"),
+            observation("Pal\\Binaries\\Win64\\ue4ss\\UE4SS-settings.ini", "file"),
+        ]);
+        assert!(result
+            .diagnostics
+            .contains(&"DUPLICATE_LOADER_CANDIDATE".to_owned()));
+        let overlaps = result
+            .relationships
+            .iter()
+            .filter(|relationship| relationship.relation == "OVERLAP_CANDIDATE")
+            .collect::<Vec<_>>();
+        assert_eq!(overlaps.len(), 1);
+        assert_eq!(overlaps[0].status, "unresolved");
+        assert!(!result
+            .relationships
+            .iter()
+            .any(|relationship| relationship.relation == "CONFLICT_CANDIDATE"));
+        assert!(overlaps[0]
+            .evidence_summary
+            .contains("No winner is selected"));
+    }
+
+    #[test]
+    fn relationship_nativemods_evidence_stays_unresolved_and_bounded() {
+        let result = detect_all(&[
+            observation("Pal\\Binaries\\Win64\\ue4ss", "directory"),
+            observation("Pal\\Binaries\\Win64\\ue4ss\\UE4SS-settings.ini", "file"),
+            observation(
+                "Pal\\Binaries\\Win64\\Mods\\NativeMods\\UE4SS\\UE4SS.dll",
+                "native-loader",
+            ),
+        ]);
+        let relationship = result
+            .relationships
+            .iter()
+            .find(|relationship| relationship.relation == "UNRESOLVED_RELATION")
+            .expect("NativeMods relationship");
+        assert_eq!(relationship.status, "unresolved");
+        assert!(relationship
+            .target_ref
+            .starts_with("Pal\\Binaries\\Win64\\Mods\\NativeMods\\UE4SS"));
+        assert!(!relationship.target_ref.contains(":"));
+        assert!(!relationship.evidence_summary.contains("CONFLICT_CANDIDATE"));
+    }
+
+    #[test]
+    fn relationship_list_stays_empty_without_relationship_evidence() {
+        let result = detect_all(&[
+            observation("Pal\\Binaries\\Win64\\ue4ss", "directory"),
+            observation("Pal\\Binaries\\Win64\\ue4ss\\UE4SS-settings.ini", "file"),
+        ]);
+        assert!(result.relationships.is_empty());
+        assert!(!result.diagnostics.contains(&"NO_CONFLICT".to_owned()));
     }
 
     #[test]

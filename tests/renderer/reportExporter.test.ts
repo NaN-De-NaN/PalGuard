@@ -39,6 +39,18 @@ function fixture(): ScanResult {
           diagnostics: ['UNKNOWN']
         }
       ],
+      relationships: [
+        {
+          id: 'requires:palschema:pal\\binaries\\win64\\ue4ss:layout',
+          relation: 'REQUIRES',
+          sourceRef: 'palschema:pal\\binaries\\win64\\ue4ss\\mods\\palschema',
+          targetRef: 'Pal\\Binaries\\Win64\\ue4ss\\MemberVariableLayout.ini',
+          status: 'observed',
+          evidenceSummary:
+            'bounded relationship evidence observed at C:\\Palworld\\private\\relationship',
+          diagnostics: ['MISSING_PREREQUISITE_CANDIDATE']
+        }
+      ],
       detectors: [
         {
           detector: 'workshop',
@@ -59,13 +71,48 @@ test('maps the bounded scan result into both report formats', () => {
 
   assert.equal(model.reportVersion, DIAGNOSTIC_REPORT_VERSION)
   assert.equal(model.generatedAtUtc, '2026-08-29T00:00:00.000Z')
-  assert.equal(JSON.parse(json).scan.inventory.items[0].validationState, 'unknown')
+  const exported = JSON.parse(json) as {
+    scan: {
+      inventory: {
+        items: readonly { validationState: string }[]
+        relationships: readonly [
+          {
+            id: string
+            relation: string
+            status: string
+            sourceRef: string
+            targetRef: string
+            evidenceSummary: string
+            diagnostics: readonly string[]
+          }
+        ]
+      }
+    }
+  }
+  assert.equal(exported.scan.inventory.items[0].validationState, 'unknown')
+  assert.deepEqual(exported.scan.inventory.relationships[0], {
+    id: 'requires:palschema:pal\\binaries\\win64\\ue4ss:layout',
+    relation: 'REQUIRES',
+    status: 'observed',
+    sourceRef: 'palschema:pal\\binaries\\win64\\ue4ss\\mods\\palschema',
+    targetRef: 'Pal\\Binaries\\Win64\\ue4ss\\MemberVariableLayout.ini',
+    evidenceSummary: 'bounded relationship evidence observed at [absolute path redacted]',
+    diagnostics: ['MISSING_PREREQUISITE_CANDIDATE']
+  })
   assert.match(markdown, /# PalGuard Diagnostic Report/)
   assert.match(markdown, /mystery\.pak/)
   assert.match(markdown, /content-paks/)
   assert.match(markdown, /UNSUPPORTED/)
   assert.match(markdown, /Detector Status/)
   assert.match(markdown, /Observations/)
+  assert.match(markdown, /## Relationships/)
+  assert.match(markdown, /Relation:/)
+  assert.match(markdown, /Status:/)
+  assert.match(markdown, /Source:/)
+  assert.match(markdown, /Target:/)
+  assert.match(markdown, /Evidence:/)
+  assert.match(markdown, /Diagnostics:/)
+  assert.match(markdown, /MemberVariableLayout\.ini/)
   assert.match(markdown, /observed diagnostic evidence only/)
 })
 
@@ -76,4 +123,5 @@ test('keeps the report authority ceiling and redacts absolute paths', () => {
   assert.doesNotMatch(serialized, /C:\\\\Palworld|C:\\\\private/)
   assert.match(serialized, /absolute path redacted/)
   assert.match(serialized, /Pal\\\\Content\\\\Paks\\\\mystery\.pak/)
+  assert.match(serialized, /bounded relationship evidence/)
 })

@@ -81,7 +81,7 @@ body { overflow: hidden; background: #07111e; user-select: none; }
 .result-meta strong { color: #9ae2c0; font-size: 2.2rem; font-weight: 800; line-height: 1; }
 .result-meta span { color: #a9c2d6; font-size: .8rem; }
 .result-meta small { margin-top: 6px; color: var(--faint); font-size: .68rem; }
-.summary-section, .diagnostics-section, .inventory-section { margin-top: 22px; }
+.summary-section, .diagnostics-section, .relationships-section, .inventory-section { margin-top: 22px; }
 .result-state, .diagnostic-count, .inventory-result-count { color: #8bdbb3; font-size: .77rem; font-weight: 750; }
 .result-state-partial, .diagnostic-count { color: #f3c86f; }
 .diagnostic-count-clear { color: #8bdbb3; }
@@ -96,7 +96,7 @@ body { overflow: hidden; background: #07111e; user-select: none; }
 .diagnostic-info { border-left-color: #73b8da; }.diagnostic-attention { border-left-color: #e7bb57; }.diagnostic-problem { border-left-color: #e47a7d; }
 .diagnostic-heading { display: flex; gap: 8px; align-items: center; color: #e5edf5; font-size: .84rem; }.diagnostic-mark { display: grid; place-items: center; width: 19px; height: 19px; border-radius: 50%; background: rgba(231, 187, 87, .16); color: #f3c86f; font-size: .72rem; font-weight: 800; }.diagnostic-problem .diagnostic-mark { background: rgba(228, 122, 125, .16); color: #f2a1a3; }.diagnostic-info .diagnostic-mark { background: rgba(115, 184, 218, .16); color: #91d3ed; }
 .diagnostic p { margin: 8px 0; color: #9eb1c6; font-size: .78rem; line-height: 1.55; }.diagnostic code { color: #7187a0; font-size: .67rem; }
-.section-clear { margin-top: 14px; color: #94cdb0; font-size: .84rem; }
+.section-clear { margin-top: 14px; color: #94cdb0; font-size: .84rem; }.relationship-count { color: #f3c86f; font-size: .77rem; font-weight: 750; }.relationship-list { display: grid; gap: 9px; margin-top: 14px; padding: 0; }.relationship-row { border: 1px solid #3b4b61; border-left: 3px solid #b99bdf; border-radius: 8px; padding: 12px 13px; background: #0d1a2b; }.relationship-row-heading { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; color: #e5edf5; font-size: .84rem; }.relationship-status-observed { color: #8dd8b1; }.relationship-status-missing, .relationship-status-unresolved { color: #f0c56e; }.relationship-details { display: grid; gap: 8px; margin-top: 11px; }.relationship-details > div { display: grid; grid-template-columns: 80px 1fr; gap: 10px; }.relationship-details dt { color: var(--faint); font-size: .7rem; }.relationship-details dd { color: #b6c6d7; font-size: .75rem; overflow-wrap: anywhere; }.relationship-details code { color: #b9e5f5; font-size: .72rem; }.relationship-safety-note { margin-top: 12px; color: var(--muted); font-size: .76rem; line-height: 1.5; }
 
 .inventory-controls { display: flex; flex-wrap: wrap; gap: 9px; align-items: end; margin-top: 14px; }
 .search-field, .filter-field { display: grid; gap: 4px; color: var(--muted); font-size: .7rem; font-weight: 700; }.search-field { flex: 1 1 220px; }.filter-field { flex: 0 1 160px; }

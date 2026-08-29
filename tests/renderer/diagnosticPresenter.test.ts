@@ -4,6 +4,8 @@ import {
   collectDiagnostics,
   humanizeScanError,
   inventoryEmptyMessage,
+  presentRelationshipRelation,
+  presentRelationshipStatus,
   presentStatus,
   presentTechnology,
   type ScanResult
@@ -17,7 +19,7 @@ function fixture(overrides: Partial<ScanResult> = {}): ScanResult {
     observations: [],
     diagnostics: [],
     limits: { maxObservations: 128, observationsReturned: 0 },
-    inventory: { complete: true, items: [], diagnostics: [], detectors: [] },
+    inventory: { complete: true, items: [], diagnostics: [], detectors: [], relationships: [] },
     ...overrides
   }
 }
@@ -82,7 +84,8 @@ test('collects detector and item diagnostics once for partial results', () => {
           evidenceSummary: 'candidate',
           diagnostics: ['UNKNOWN']
         }
-      ]
+      ],
+      relationships: []
     }
   })
   const codes = collectDiagnostics(result).map((diagnostic) => diagnostic.code)
@@ -102,4 +105,13 @@ test('translates technology, status, and backend errors for the UI', () => {
     code: 'ROOT_VALIDATION_FAILED',
     message: '選択したフォルダーを安全にPalworldとして確認できませんでした。'
   })
+})
+
+test('presents relationship classes and evidence states without conflict claims', () => {
+  assert.equal(presentRelationshipRelation('REQUIRES'), '前提候補')
+  assert.equal(presentRelationshipRelation('OVERLAP_CANDIDATE'), '重複・競合候補の根拠')
+  assert.equal(presentRelationshipRelation('UNRESOLVED_RELATION'), '関係を確定できません')
+  assert.equal(presentRelationshipStatus('observed'), '根拠を確認')
+  assert.equal(presentRelationshipStatus('missing'), '必要候補を未確認')
+  assert.equal(presentRelationshipStatus('unresolved'), '判定保留')
 })
