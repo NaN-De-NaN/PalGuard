@@ -1072,7 +1072,32 @@ TRANSACTION_FOUNDATION_PROVEN
 
 ## PM-11 — First Supported Write Operation
 
-Choose **one narrow operation and one supported artifact class**.
+**PASS / CLOSED**
+
+PM-11 proved the first bounded real write for one narrow operation and one supported artifact class.
+
+```text
+Result: FIRST_SUPPORTED_MANUAL_PAK_WRITE_PROVEN
+Supported Operation: MANUAL_PAK_DISABLE_RENAME
+Proof Target: Pal\Content\Paks\TreeModV105_P.pak
+Destination: Pal\Content\Paks\TreeModV105_P.pak.disabled
+Transaction: COMMITTED
+Backup: CREATED_AND_VERIFIED
+Final Revalidation: PASS
+Fresh Final Scan: SOURCE_ABSENT / DESTINATION_PRESENT
+Final MOD State: DISABLED
+Ownership: UNVERIFIED
+Runtime Effect: UNVERIFIED
+Save/User-data Writes: NONE
+PM-11B Real Target Writes:
+- 1 explicit proof-setup rename: .pak.disabled -> .pak
+- 1 PalGuard supported rename: .pak -> .pak.disabled
+Final Environment: RESTORED_TO_DISABLED_STATE
+```
+
+The supported operation is manual PAK disable by rename. Ownership and runtime effect remain unverified. PM-12 is **UNBLOCKED / NOT STARTED**; its next candidate is manual PAK enable (`.pak.disabled` -> `.pak`).
+
+Historical candidate examples and the original selection constraints remain below for future bounded write stages.
 
 Candidate examples:
 
@@ -1093,7 +1118,7 @@ The exact first operation should be chosen based on:
 3. simplest backup/rollback;
 4. highest user value.
 
-Do not implement:
+PM-11 did not implement:
 
 ```text
 install

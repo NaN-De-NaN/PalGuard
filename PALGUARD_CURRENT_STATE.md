@@ -2,7 +2,7 @@
 
 - Repository: `NaN-De-NaN/PalGuard`
 - State type: Dynamic repository source of truth
-- Updated: 2026-08-27 (Asia/Tokyo)
+- Updated: 2026-08-30 (Asia/Tokyo)
 - Live Git verification required: Yes
 
 > This file intentionally summarizes the current actionable state. Historical Stage detail belongs in `docs/audits/` and Git history rather than accumulating indefinitely here.
@@ -10,18 +10,42 @@
 ## 1. Current Decision
 
 ```text
-Current Track: READ_ONLY_MVP_COMPLETE
+Current Track: PM-11_FIRST_SUPPORTED_WRITE_PROVEN
 Desktop Shell Decision: TAURI_2
 MVP Support Strategy: CURRENT_MAINTAINER_PC_FIRST
-Static Containment: ACTIVE
-Real Palworld Writes: NOT AUTHORIZED
+Static Containment: ACTIVE_WITH_PM11_BOUNDED_WRITE
+Real Palworld Writes: OPERATION-SPECIFIC_ONLY
 Save/User-data Writes: PROHIBITED
-Next Candidate: POST_MVP_OBSERVATION_AND_BUG_FIXES
+Next Candidate: PM-12_MANUAL_PAK_ENABLE
 ```
 
-The project is leaving evidence-first native research as the primary activity and returning to product implementation. Further audit/evidence work must directly protect against destructive behavior or directly unblock the current MVP slice.
+The project has proven its first bounded real write operation. Further write expansion remains operation-specific, explicitly authorized, backed up, verified, and fail-closed; save/user-data writes remain prohibited.
 
-## 2. Latest Native Route Results
+## 2. PM-11 — First Supported Write Operation
+
+```text
+Result: PASS / CLOSED
+Evidence: FIRST_SUPPORTED_MANUAL_PAK_WRITE_PROVEN
+Supported Operation: MANUAL_PAK_DISABLE_RENAME
+Proof Target: Pal\Content\Paks\TreeModV105_P.pak
+Destination: Pal\Content\Paks\TreeModV105_P.pak.disabled
+Transaction: COMMITTED
+Backup: CREATED_AND_VERIFIED
+Final Revalidation: PASS
+Fresh Final Scan: SOURCE_ABSENT / DESTINATION_PRESENT
+Final MOD State: DISABLED
+Ownership: UNVERIFIED
+Runtime Effect: UNVERIFIED
+Save/User-data Writes: NONE
+PM-11B Real Target Writes:
+- 1 explicit proof-setup rename: .pak.disabled -> .pak
+- 1 PalGuard supported rename: .pak -> .pak.disabled
+Final Environment: RESTORED_TO_DISABLED_STATE
+```
+
+PM-12 is `UNBLOCKED / NOT STARTED`. Its next candidate is manual PAK enable (`.pak.disabled` -> `.pak`).
+
+## 3. Latest Native Route Results
 
 ### Stage 2-NR-B4
 
@@ -69,7 +93,7 @@ Confirmed capabilities include:
 
 These results are sufficient to stop extending synthetic native evidence by default.
 
-## 3. Git / Working Tree Snapshot
+## 4. Git / Working Tree Snapshot
 
 Last confirmed during B5/FIX1 review:
 
@@ -84,7 +108,7 @@ Commit/Push: NOT AUTHORIZED
 
 Always re-check live Git before acting; this snapshot is not a substitute for `git status`.
 
-## 4. Product Direction Change
+## 5. Product Direction Change
 
 Effective 2026-08-25:
 
@@ -95,7 +119,7 @@ Effective 2026-08-25:
 - Non-destructive bugs are normal post-MVP fixes and do not justify broad pre-emptive audits.
 - Architecture should remain modular enough for local replacement/extension, but speculative frameworks are rejected.
 
-## 5. MVP Boundary
+## 6. MVP Boundary
 
 MVP means:
 
@@ -120,7 +144,7 @@ Not required for MVP:
 - install/enable/disable/uninstall;
 - backup/rollback transaction implementation.
 
-## 6. MVP Close
+## 7. MVP Close
 
 ```text
 MVP-1: PASS / CLOSED
@@ -135,12 +159,12 @@ PALGUARD_READ_ONLY_MVP_COMPLETE
 
 The read-only MVP is complete on the maintainer's current PC. Packaging, broader compatibility, and other post-MVP work are not started automatically.
 
-## 7. Permanent Safety
+## 8. Permanent Safety
 
 ```text
 Palworld save-data modification: NEVER
 Unknown file auto delete/move/rename: NEVER
-Real target writes: STATIC CONTAINMENT / NOT AUTHORIZED
+Real target writes: STATIC CONTAINMENT / OPERATION-SPECIFIC AUTHORIZATION REQUIRED
 Frontend arbitrary filesystem authority: PROHIBITED
 Silent weak fallback for security proof: PROHIBITED
 ```
