@@ -1,4 +1,5 @@
 mod inventory;
+mod manual_pak_write;
 mod transaction;
 
 #[cfg(windows)]
@@ -75,6 +76,16 @@ pub struct Observation {
     pub status: &'static str,
     pub area: &'static str,
     pub byte_size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ManualPakFreshEvidence {
+    pub source_ref: String,
+    pub destination_ref: String,
+    pub root_identity: String,
+    pub source_identity: String,
+    pub source_byte_size: u64,
+    pub source_last_write_time: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -785,6 +796,89 @@ fn scan_real_root(_candidate_root: &str) -> Result<ScanResult, ScanError> {
         code: "UNSUPPORTED_HOST",
         message: "real Palworld roots require the supported Windows host tuple".into(),
     })
+}
+
+#[cfg(windows)]
+pub(crate) fn observe_manual_pak_candidate(
+    candidate_root: &str,
+    selected_item_id: &str,
+) -> Result<ManualPakFreshEvidence, String> {
+    let helper = resolve_native_helper().map_err(|error| error.to_string())?;
+    let request = NativeRequest {
+        protocol_version: 1,
+        request_id: "palguard-mvp3-scan",
+        operation: "observe-palworld-root",
+        candidate_root,
+    };
+    let value = run_native_helper(&helper, &request).map_err(|error| error.to_string())?;
+    let response: NativeRootResponse = serde_json::from_value(value)
+        .map_err(|error| format!("NATIVE_OBSERVATION_FAILED: {error}"))?;
+    validate_native_root(&response, candidate_root).map_err(|error| error.to_string())?;
+    if response.initial_entries != response.confirmation_entries {
+        return Err("TARGET_CHANGED_SINCE_PREVIEW".into());
+    }
+    if response
+        .initial_entries
+        .area_failures
+        .iter()
+        .any(|failure| failure.detector == "manual-pak")
+    {
+        return Err("DETECTOR_INCOMPLETE".into());
+    }
+    let selected = response
+        .initial_entries
+        .content_paks
+        .iter()
+        .find(|entry| {
+            let normalized = entry.relative_path.replace('/', "\\").to_ascii_lowercase();
+            format!("manual-pak:{normalized}") == selected_item_id
+        })
+        .ok_or_else(|| "SELECTED_ITEM_NOT_FOUND".to_string())?;
+    let source_ref = selected.relative_path.replace('/', "\\");
+    let source_name = source_ref
+        .strip_prefix("Pal\\Content\\Paks\\")
+        .filter(|suffix| !suffix.is_empty() && !suffix.contains('\\'))
+        .ok_or_else(|| "UNSUPPORTED_SOURCE_LAYOUT".to_string())?;
+    let source_name_lower = source_name.to_ascii_lowercase();
+    if selected.object_kind != "file"
+        || !source_name_lower.ends_with(".pak")
+        || source_name_lower.ends_with(".pak.disabled")
+        || source_name.eq_ignore_ascii_case("Pal-Windows.pak")
+    {
+        return Err("UNSUPPORTED_SOURCE".into());
+    }
+    let destination_ref = format!("{source_ref}.disabled");
+    let destination_present = response
+        .initial_entries
+        .content_paks
+        .iter()
+        .any(|entry| entry.relative_path.eq_ignore_ascii_case(&destination_ref));
+    if destination_present {
+        return Err("DESTINATION_ALREADY_EXISTS".into());
+    }
+    Ok(ManualPakFreshEvidence {
+        source_ref,
+        destination_ref,
+        root_identity: serde_json::to_string(
+            response
+                .root
+                .get("identity")
+                .ok_or_else(|| "ROOT_IDENTITY_UNVERIFIED".to_string())?,
+        )
+        .map_err(|_| "ROOT_IDENTITY_UNVERIFIED".to_string())?,
+        source_identity: serde_json::to_string(&selected.identity)
+            .map_err(|_| "SOURCE_IDENTITY_UNVERIFIED".to_string())?,
+        source_byte_size: selected.byte_size,
+        source_last_write_time: selected.last_write_time_utc_file_time,
+    })
+}
+
+#[cfg(not(windows))]
+pub(crate) fn observe_manual_pak_candidate(
+    _candidate_root: &str,
+    _selected_item_id: &str,
+) -> Result<ManualPakFreshEvidence, String> {
+    Err("UNSUPPORTED_HOST".into())
 }
 
 #[cfg(windows)]
@@ -1677,10 +1771,13 @@ fn observe_directory(
 
 pub fn run() {
     tauri::Builder::default()
+        .manage(manual_pak_write::ManualPakWriteState::default())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             scan_steam_client_command,
-            export_diagnostic_report_command
+            export_diagnostic_report_command,
+            manual_pak_write::prepare_manual_pak_disable_command,
+            manual_pak_write::execute_manual_pak_disable_command
         ])
         .run(tauri::generate_context!())
         .expect("error while running PalGuard Tauri application");

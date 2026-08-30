@@ -16,15 +16,13 @@ import {
   type RelationshipEvidence,
   type ScanResult
 } from './diagnosticPresenter'
-import {
-  renderDiagnosticReportJson,
-  renderDiagnosticReportMarkdown
-} from './reportExporter'
+import { renderDiagnosticReportJson, renderDiagnosticReportMarkdown } from './reportExporter'
 import { analyzeLoadOrder } from './loadOrderAnalysis.ts'
+import { createManualPakDisablePlan, type ManualPakDisablePlan } from './manualPakDisablePlan.ts'
 import {
-  createManualPakDisablePlan,
-  type ManualPakDisablePlan
-} from './manualPakDisablePlan.ts'
+  parseManualPakWriteResponse,
+  type ManualPakWriteResponse
+} from './manualPakWriteContract.ts'
 
 type ScanViewState =
   | { readonly kind: 'idle' }
@@ -41,6 +39,14 @@ type ReportExportState =
   | { readonly kind: 'failure' }
 
 type DiagnosticTone = 'info' | 'attention' | 'problem'
+
+type ManualPakWriteUiState =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'preparing' }
+  | { readonly kind: 'prepared'; readonly response: ManualPakWriteResponse }
+  | { readonly kind: 'executing' }
+  | { readonly kind: 'result'; readonly response: ManualPakWriteResponse }
+  | { readonly kind: 'failure'; readonly message: string }
 
 function errorMessage(error: unknown): string {
   if (typeof error === 'string') return error
@@ -70,8 +76,25 @@ function diagnosticToneClass(tone: DiagnosticTone): string {
   return `diagnostic diagnostic-${tone}`
 }
 
-function ManualPakPlanPreview({ plan }: { readonly plan: ManualPakDisablePlan }): JSX.Element {
+function ManualPakPlanPreview({
+  plan,
+  writeState,
+  onPrepare,
+  onExecute
+}: {
+  readonly plan: ManualPakDisablePlan
+  readonly writeState: ManualPakWriteUiState
+  readonly onPrepare: () => void
+  readonly onExecute: (operationId: string) => void
+}): JSX.Element {
   const operation = plan.operations[0]
+  const supportedRootPak =
+    operation !== undefined &&
+    /^Pal\\Content\\Paks\\[^\\/]+\.pak$/i.test(operation.fromRef) &&
+    !operation.fromRef.toLocaleLowerCase().endsWith('pal-windows.pak')
+  const [approved, setApproved] = useState(false)
+  const authoritative =
+    writeState.kind === 'prepared' || writeState.kind === 'result' ? writeState.response : undefined
   return (
     <aside className={`manual-pak-plan manual-pak-plan-${plan.previewStatus}`}>
       <div className="manual-pak-plan-heading">
@@ -117,7 +140,8 @@ function ManualPakPlanPreview({ plan }: { readonly plan: ManualPakDisablePlan })
         <div>
           <dt>期待されるfilesystem状態</dt>
           <dd>
-            source: {plan.expectedPostState.source} · destination: {plan.expectedPostState.destination}
+            source: {plan.expectedPostState.source} · destination:{' '}
+            {plan.expectedPostState.destination}
           </dd>
         </div>
         <div>
@@ -146,12 +170,88 @@ function ManualPakPlanPreview({ plan }: { readonly plan: ManualPakDisablePlan })
         </div>
       )}
       <p className="manual-pak-plan-safety">
-        これは変更内容のプレビューです。PalGuardはこの操作を実行しません。
-        このファイルがPalGuard管理下にあることや、名前変更によってMODが実際に無効化されることはまだ確認していません。
+        これは変更内容のPreviewです。このPreview自体には実行権限がありません。 OwnershipとRuntime
+        effectは未確認です。
       </p>
       <p className="manual-pak-plan-safety">
-        将来この変更を実行する場合は、再検証・ユーザー承認・バックアップ・適用後検証・失敗時rollbackを別Stageで実装する必要があります。
+        実行可能な候補では、backendがfresh evidenceを取り直してから実行前確認を表示します。
       </p>
+      {supportedRootPak && writeState.kind === 'idle' && (
+        <button className="button button-secondary" type="button" onClick={onPrepare}>
+          実行前確認へ
+        </button>
+      )}
+      {supportedRootPak && writeState.kind === 'preparing' && (
+        <p className="manual-pak-plan-safety">backendで実行前確認を準備しています…</p>
+      )}
+      {authoritative !== undefined && (
+        <div className="manual-pak-authoritative" aria-live="polite">
+          <strong>
+            {authoritative.status === 'recovery-required'
+              ? '前回の変更が完了していません'
+              : 'backend authoritative 実行前確認'}
+          </strong>
+          <dl className="manual-pak-plan-details">
+            <div>
+              <dt>対象</dt>
+              <dd>{authoritative.sourceRef ?? '未確認'}</dd>
+            </div>
+            <div>
+              <dt>変更後</dt>
+              <dd>{authoritative.destinationRef ?? '未確認'}</dd>
+            </div>
+            <div>
+              <dt>Ownership</dt>
+              <dd>未確認</dd>
+            </div>
+            <div>
+              <dt>Runtime effect</dt>
+              <dd>未確認</dd>
+            </div>
+            <div>
+              <dt>Backup</dt>
+              <dd>実行前にPalGuardが作成・検証します</dd>
+            </div>
+          </dl>
+          {authoritative.approvalRequired && authoritative.operationId !== null && (
+            <>
+              <label className="manual-pak-approval">
+                <input
+                  type="checkbox"
+                  checked={approved}
+                  onChange={(event) => setApproved(event.target.checked)}
+                />
+                表示された1件だけをファイル名変更することを確認しました
+              </label>
+              <button
+                className="button button-primary"
+                type="button"
+                disabled={!approved || writeState.kind === 'executing'}
+                onClick={() => {
+                  if (authoritative.operationId !== null) onExecute(authoritative.operationId)
+                }}
+              >
+                この1件をファイル名変更する
+              </button>
+            </>
+          )}
+          {writeState.kind === 'executing' && (
+            <p className="manual-pak-plan-safety">実行・検証中です…</p>
+          )}
+          {authoritative.blockers.length > 0 && (
+            <div className="manual-pak-plan-blockers">
+              <ul>
+                {authoritative.blockers.map((blocker) => (
+                  <li key={blocker}>{blocker}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+      {writeState.kind === 'failure' && (
+        <p className="manual-pak-plan-safety">実行前確認に失敗しました: {writeState.message}</p>
+      )}
     </aside>
   )
 }
@@ -160,12 +260,18 @@ function InventoryRow({
   item,
   canPreview,
   previewPlan,
-  onPreview
+  onPreview,
+  writeState,
+  onPrepare,
+  onExecute
 }: {
   readonly item: InventoryItem
   readonly canPreview: boolean
   readonly previewPlan: ManualPakDisablePlan | undefined
   readonly onPreview: () => void
+  readonly writeState: ManualPakWriteUiState
+  readonly onPrepare: () => void
+  readonly onExecute: (operationId: string) => void
 }): JSX.Element {
   const itemDiagnostics = item.diagnostics.map(presentDiagnostic)
   return (
@@ -181,7 +287,11 @@ function InventoryRow({
       </div>
       <code className="inventory-path">{item.relativePath}</code>
       {canPreview && (
-        <button className="button button-secondary manual-pak-preview-button" type="button" onClick={onPreview}>
+        <button
+          className="button button-secondary manual-pak-preview-button"
+          type="button"
+          onClick={onPreview}
+        >
           無効化プランを確認
         </button>
       )}
@@ -227,7 +337,14 @@ function InventoryRow({
           )}
         </dl>
       </details>
-      {previewPlan !== undefined && <ManualPakPlanPreview plan={previewPlan} />}
+      {previewPlan !== undefined && (
+        <ManualPakPlanPreview
+          plan={previewPlan}
+          writeState={writeState}
+          onPrepare={onPrepare}
+          onExecute={onExecute}
+        />
+      )}
     </li>
   )
 }
@@ -330,6 +447,9 @@ function App(): JSX.Element {
   const [query, setQuery] = useState('')
   const [reportExport, setReportExport] = useState<ReportExportState>({ kind: 'idle' })
   const [previewItemId, setPreviewItemId] = useState<string | null>(null)
+  const [manualPakWriteStates, setManualPakWriteStates] = useState<
+    ReadonlyMap<string, ManualPakWriteUiState>
+  >(new Map())
 
   const chooseRoot = async (): Promise<void> => {
     try {
@@ -343,6 +463,7 @@ function App(): JSX.Element {
         setState({ kind: 'idle' })
         setReportExport({ kind: 'idle' })
         setPreviewItemId(null)
+        setManualPakWriteStates(new Map())
       }
     } catch (error: unknown) {
       setState({ kind: 'failure', rawMessage: errorMessage(error) })
@@ -359,9 +480,45 @@ function App(): JSX.Element {
       setQuery('')
       setReportExport({ kind: 'idle' })
       setPreviewItemId(null)
+      setManualPakWriteStates(new Map())
       setState({ kind: 'success', result })
     } catch (error: unknown) {
       setState({ kind: 'failure', rawMessage: errorMessage(error) })
+    }
+  }
+
+  const setManualPakWriteState = (itemId: string, next: ManualPakWriteUiState): void => {
+    setManualPakWriteStates((current) => {
+      const updated = new Map(current)
+      updated.set(itemId, next)
+      return updated
+    })
+  }
+
+  const prepareManualPakWrite = async (itemId: string): Promise<void> => {
+    if (candidateRoot === null) return
+    setManualPakWriteState(itemId, { kind: 'preparing' })
+    try {
+      const raw = await invoke<unknown>('prepare_manual_pak_disable', {
+        request: { candidateRoot, selectedItemId: itemId }
+      })
+      const response = parseManualPakWriteResponse(raw)
+      setManualPakWriteState(itemId, { kind: 'prepared', response })
+    } catch (error: unknown) {
+      setManualPakWriteState(itemId, { kind: 'failure', message: errorMessage(error) })
+    }
+  }
+
+  const executeManualPakWrite = async (itemId: string, operationId: string): Promise<void> => {
+    setManualPakWriteState(itemId, { kind: 'executing' })
+    try {
+      const raw = await invoke<unknown>('execute_manual_pak_disable', {
+        request: { operationId, approved: true }
+      })
+      const response = parseManualPakWriteResponse(raw)
+      setManualPakWriteState(itemId, { kind: 'result', response })
+    } catch (error: unknown) {
+      setManualPakWriteState(itemId, { kind: 'failure', message: errorMessage(error) })
     }
   }
 
@@ -375,7 +532,9 @@ function App(): JSX.Element {
     if (result === undefined || reportExport.kind === 'saving') return
     setReportExport({ kind: 'saving', format })
     const content =
-      format === 'markdown' ? renderDiagnosticReportMarkdown(result) : renderDiagnosticReportJson(result)
+      format === 'markdown'
+        ? renderDiagnosticReportMarkdown(result)
+        : renderDiagnosticReportJson(result)
     try {
       const response = await invoke<{ readonly filename: string }>('export_diagnostic_report', {
         request: { format, content }
@@ -429,10 +588,7 @@ function App(): JSX.Element {
   const manualPakPlans = useMemo((): ReadonlyMap<string, ManualPakDisablePlan> => {
     if (result === undefined) return new Map()
     return new Map(
-      result.inventory.items.map((item) => [
-        item.id,
-        createManualPakDisablePlan(result, item.id)
-      ])
+      result.inventory.items.map((item) => [item.id, createManualPakDisablePlan(result, item.id)])
     )
   }, [result])
 
@@ -583,7 +739,9 @@ function App(): JSX.Element {
               </div>
               <p className="report-export-status" aria-live="polite">
                 {reportExport.kind === 'success' && (
-                  <span className="report-export-success">保存しました: {reportExport.filename}</span>
+                  <span className="report-export-success">
+                    保存しました: {reportExport.filename}
+                  </span>
                 )}
                 {reportExport.kind === 'failure' && (
                   <span className="report-export-failure">レポートを保存できませんでした</span>
@@ -826,6 +984,9 @@ function App(): JSX.Element {
                         canPreview={plan?.currentState.sourceRef !== null && plan !== undefined}
                         previewPlan={previewItemId === item.id ? plan : undefined}
                         onPreview={() => setPreviewItemId(item.id)}
+                        writeState={manualPakWriteStates.get(item.id) ?? { kind: 'idle' }}
+                        onPrepare={() => prepareManualPakWrite(item.id)}
+                        onExecute={(operationId) => executeManualPakWrite(item.id, operationId)}
                       />
                     )
                   })}
