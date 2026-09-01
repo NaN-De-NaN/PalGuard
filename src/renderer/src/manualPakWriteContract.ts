@@ -1,6 +1,12 @@
 export interface ManualPakWriteResponse {
-  readonly status: 'prepared' | 'recovery-required' | 'committed' | 'rolled-back' | 'blocked'
-  readonly actionKind: 'rename' | 'recovery' | 'none'
+  readonly status:
+    | 'prepared'
+    | 'recovery-required'
+    | 'recovery-completed'
+    | 'committed'
+    | 'rolled-back'
+    | 'blocked'
+  readonly actionKind: 'rename' | 'enable' | 'recovery' | 'none'
   readonly operationId: string | null
   readonly sourceRef: string | null
   readonly destinationRef: string | null
@@ -41,10 +47,14 @@ export function parseManualPakWriteResponse(value: unknown): ManualPakWriteRespo
   if (
     (status !== 'prepared' &&
       status !== 'recovery-required' &&
+      status !== 'recovery-completed' &&
       status !== 'committed' &&
       status !== 'rolled-back' &&
       status !== 'blocked') ||
-    (actionKind !== 'rename' && actionKind !== 'recovery' && actionKind !== 'none') ||
+    (actionKind !== 'rename' &&
+      actionKind !== 'enable' &&
+      actionKind !== 'recovery' &&
+      actionKind !== 'none') ||
     !isNullableString(value.operationId) ||
     !isNullableString(value.sourceRef) ||
     !isNullableString(value.destinationRef) ||

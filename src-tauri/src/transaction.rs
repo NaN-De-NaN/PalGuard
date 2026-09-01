@@ -198,18 +198,95 @@ fn derive_destination(source: &str) -> Result<String, &'static str> {
     Ok(format!("{source}.disabled"))
 }
 
+fn derive_enable_destination(source: &str) -> Result<String, &'static str> {
+    validate_relative_ref(source)?;
+    if !source.to_ascii_lowercase().ends_with(".pak.disabled") {
+        return Err("INVALID_SOURCE_REF");
+    }
+    let destination = &source[..source.len() - ".disabled".len()];
+    if Path::new(destination)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_none_or(|name| {
+            name.eq_ignore_ascii_case("Pal-Windows.pak")
+                || !name.to_ascii_lowercase().ends_with(".pak")
+        })
+    {
+        return Err("INVALID_SOURCE_REF");
+    }
+    Ok(destination.to_owned())
+}
+
 fn validate_real_manual_pak_ref(source: &str) -> Result<(), &'static str> {
     let suffix = source
         .strip_prefix("Pal\\Content\\Paks\\")
         .ok_or("UNSUPPORTED_SOURCE_LAYOUT")?;
     if suffix.is_empty()
         || suffix.contains('\\')
+        || suffix.contains('/')
         || !suffix.to_ascii_lowercase().ends_with(".pak")
         || suffix.eq_ignore_ascii_case("Pal-Windows.pak")
     {
         return Err("UNSUPPORTED_SOURCE");
     }
     Ok(())
+}
+
+fn validate_real_manual_pak_enable_ref(source: &str) -> Result<(), &'static str> {
+    let suffix = source
+        .strip_prefix("Pal\\Content\\Paks\\")
+        .ok_or("UNSUPPORTED_SOURCE_LAYOUT")?;
+    if suffix.is_empty()
+        || suffix.contains('\\')
+        || suffix.contains('/')
+        || !suffix.to_ascii_lowercase().ends_with(".pak.disabled")
+        || suffix.to_ascii_lowercase()[..suffix.len() - ".disabled".len()].ends_with(".disabled")
+        || suffix.eq_ignore_ascii_case("Pal-Windows.pak.disabled")
+    {
+        return Err("UNSUPPORTED_SOURCE");
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RealOperation {
+    Disable,
+    Enable,
+}
+
+fn validate_real_pair(source: &str, destination: &str) -> Result<RealOperation, &'static str> {
+    if validate_real_manual_pak_ref(source).is_ok()
+        && derive_destination(source).ok().as_deref() == Some(destination)
+    {
+        return Ok(RealOperation::Disable);
+    }
+    if validate_real_manual_pak_enable_ref(source).is_ok()
+        && derive_enable_destination(source).ok().as_deref() == Some(destination)
+    {
+        return Ok(RealOperation::Enable);
+    }
+    Err("UNSUPPORTED_SOURCE")
+}
+
+fn validate_transaction_pair(
+    source: &str,
+    destination: &str,
+    synthetic: bool,
+) -> Result<(), &'static str> {
+    if synthetic {
+        if derive_destination(source).ok().as_deref() == Some(destination) {
+            Ok(())
+        } else {
+            Err("INVALID_SOURCE_REF")
+        }
+    } else {
+        validate_real_pair(source, destination).map(|_| ())
+    }
+}
+
+fn validate_known_pair(source: &str, destination: &str) -> bool {
+    derive_destination(source).ok().as_deref() == Some(destination)
+        || derive_enable_destination(source).ok().as_deref() == Some(destination)
 }
 
 fn fixed_root(root: &Path) -> Result<(PathBuf, PathBuf), &'static str> {
@@ -608,8 +685,8 @@ fn contained(target: &Path, relative: &str) -> Result<PathBuf, &'static str> {
 }
 
 fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
-    let mut x = File::open(a)?;
-    let mut y = File::open(b)?;
+    let mut x = open_locked_regular(a, false)?;
+    let mut y = open_locked_regular(b, false)?;
     let mut bx = [0u8; 8192];
     let mut by = [0u8; 8192];
     loop {
@@ -625,7 +702,7 @@ fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
 }
 
 fn sha256_file(path: &Path) -> io::Result<[u8; 32]> {
-    let mut file = File::open(path)?;
+    let mut file = open_locked_regular(path, false)?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 8192];
     loop {
@@ -680,8 +757,7 @@ fn read_plan(path: &Path) -> Result<PlanRecord, String> {
         serde_json::from_slice(&bytes).map_err(|_| "PLAN_INVALID".to_string())?;
     if record.version != PLAN_VERSION
         || !valid_id(&record.transaction_id)
-        || derive_destination(&record.source_ref).ok().as_deref()
-            != Some(record.destination_ref.as_str())
+        || !validate_known_pair(&record.source_ref, &record.destination_ref)
     {
         return Err("PLAN_INVALID".into());
     }
@@ -735,7 +811,7 @@ fn validate_entry_shape(entry: &JournalEntry) -> Result<(), String> {
                 .destination_ref
                 .as_deref()
                 .ok_or_else(|| "RECOVERY_JOURNAL_INVALID".to_string())?;
-            if derive_destination(source).map_err(str::to_string)? != destination {
+            if !validate_known_pair(source, destination) {
                 return Err("RECOVERY_JOURNAL_INVALID".into());
             }
         }
@@ -915,7 +991,8 @@ fn current_phase(path: &Path, id: &str) -> Result<Phase, String> {
 }
 
 fn restore_create_new(backup: &Path, destination: &Path) -> Result<(), String> {
-    let mut input = File::open(backup).map_err(|_| "RECOVERY_BACKUP_MISSING".to_string())?;
+    let mut input =
+        open_locked_regular(backup, false).map_err(|_| "RECOVERY_BACKUP_MISSING".to_string())?;
     let mut output = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -967,7 +1044,16 @@ impl RenameTransaction {
             return Err("INVALID_TRANSACTION_ID".into());
         }
         let (target, state) = fixed_root(root).map_err(str::to_string)?;
-        Self::prepare_with_boundary(root, target, state, true, transaction_id, source_ref)
+        let destination_ref = derive_destination(&source_ref).map_err(str::to_string)?;
+        Self::prepare_with_boundary(
+            root,
+            target,
+            state,
+            true,
+            transaction_id,
+            source_ref,
+            destination_ref,
+        )
     }
 
     pub(crate) fn prepare_real(
@@ -981,7 +1067,39 @@ impl RenameTransaction {
         if discover_real_recovery(&state)?.is_some() {
             return Err("RECOVERY_BLOCKED".into());
         }
-        Self::prepare_with_boundary(root, target, state, false, transaction_id, source_ref)
+        let destination_ref = derive_destination(&source_ref).map_err(str::to_string)?;
+        Self::prepare_with_boundary(
+            root,
+            target,
+            state,
+            false,
+            transaction_id,
+            source_ref,
+            destination_ref,
+        )
+    }
+
+    pub(crate) fn prepare_real_enable(
+        root: &Path,
+        state: &Path,
+        transaction_id: String,
+        source_ref: String,
+    ) -> Result<Self, String> {
+        validate_real_manual_pak_enable_ref(&source_ref).map_err(str::to_string)?;
+        let (target, state) = real_root(root, state).map_err(str::to_string)?;
+        if discover_real_recovery(&state)?.is_some() {
+            return Err("RECOVERY_BLOCKED".into());
+        }
+        let destination_ref = derive_enable_destination(&source_ref).map_err(str::to_string)?;
+        Self::prepare_with_boundary(
+            root,
+            target,
+            state,
+            false,
+            transaction_id,
+            source_ref,
+            destination_ref,
+        )
     }
 
     fn prepare_with_boundary(
@@ -991,8 +1109,8 @@ impl RenameTransaction {
         synthetic: bool,
         transaction_id: String,
         source_ref: String,
+        destination_ref: String,
     ) -> Result<Self, String> {
-        let destination_ref = derive_destination(&source_ref).map_err(str::to_string)?;
         let source = contained(&target, &source_ref).map_err(str::to_string)?;
         let destination = contained(&target, &destination_ref).map_err(str::to_string)?;
         let _boundary_lock = lock_directories(&[
@@ -1124,6 +1242,12 @@ impl RenameTransaction {
         {
             return Err("PLAN_MISMATCH".into());
         }
+        validate_transaction_pair(
+            &self.plan.source_ref,
+            &self.plan.destination_ref,
+            self.synthetic,
+        )
+        .map_err(str::to_string)?;
         let persisted_journal = journal(&self.journal, &self.plan.transaction_id)?;
         let prepared = persisted_journal
             .first()
@@ -1427,7 +1551,7 @@ impl RenameTransaction {
             .create_new(true)
             .open(&self.backup)
             .map_err(|_| "BACKUP_ALREADY_EXISTS".to_string())?;
-        let mut input = File::open(&self.source).map_err(|e| e.to_string())?;
+        let mut input = open_locked_regular(&self.source, false).map_err(|e| e.to_string())?;
         io::copy(&mut input, &mut out).map_err(|e| e.to_string())?;
         out.sync_all().map_err(|e| e.to_string())?;
         drop(input);
@@ -1478,14 +1602,21 @@ impl RenameTransaction {
             Ok(None) => {}
             Err(_) => return Err("PATH_UNSAFE".into()),
         }
-        if !same_bytes(&self.source, &self.backup)
-            .map_err(|_| "SOURCE_CHANGED_BEFORE_APPLY".to_string())?
-        {
+        let same = same_bytes(&self.source, &self.backup)
+            .map_err(|_| "SOURCE_CHANGED_BEFORE_APPLY".to_string())?;
+        if !same {
             return Err("SOURCE_CHANGED_BEFORE_APPLY".into());
         }
         self.append_event("PRE_APPLY_REVALIDATED", None)
     }
     pub(crate) fn apply(&self) -> Result<(), TransactionResult> {
+        self.apply_with_final_gate(|| Ok(()))
+    }
+
+    pub(crate) fn apply_with_final_gate<F>(&self, final_gate: F) -> Result<(), TransactionResult>
+    where
+        F: Fn() -> Result<(), String>,
+    {
         match self.last_phase() {
             Ok(Phase::BackupVerified) => {}
             Ok(Phase::Prepared | Phase::ApprovalConsumed) => {
@@ -1505,39 +1636,41 @@ impl RenameTransaction {
             Ok(lock) => lock,
             Err(error) => return Err(self.abort_before_mutation(&error)),
         };
-        let _backup_lock = match open_locked_regular(&self.backup, false) {
+        let mut backup_lock = match open_locked_regular(&self.backup, false) {
             Ok(file) => file,
             Err(_) => return Err(self.abort_before_mutation("BACKUP_UNSAFE")),
         };
         // Keep the validated source handle open across the final guard and
         // no-replace rename so a competing delete/rename/write cannot swap the
         // path after the identity/content checks.
-        let source_lock = match open_locked_regular(&self.source, true) {
+        let mut source_lock = match open_locked_regular(&self.source, true) {
             Ok(file) => file,
             Err(_) => return Err(self.abort_before_mutation("SOURCE_CHANGED_BEFORE_APPLY")),
         };
 
-        let immediate_check = || -> Result<(), String> {
+        let mut immediate_check = || -> Result<(), String> {
             self.validate_boundary()?;
             self.validate_backup_integrity()?;
             let source_metadata = fs::symlink_metadata(&self.source)
                 .map_err(|_| "SOURCE_CHANGED_BEFORE_APPLY".to_string())?;
             let backup_metadata = fs::symlink_metadata(&self.backup)
                 .map_err(|_| "BACKUP_VERIFY_FAILED".to_string())?;
+            let same = same_open_files(&mut source_lock, &mut backup_lock)
+                .map_err(|_| "SOURCE_CHANGED_BEFORE_APPLY".to_string())?;
             if metadata_reparse(&source_metadata)
                 || !source_metadata.is_file()
                 || metadata_reparse(&backup_metadata)
                 || !backup_metadata.is_file()
-                || !same_bytes(&self.source, &self.backup)
-                    .map_err(|_| "SOURCE_CHANGED_BEFORE_APPLY".to_string())?
+                || !same
             {
                 return Err("SOURCE_CHANGED_BEFORE_APPLY".into());
             }
             match optional_symlink_metadata(&self.destination) {
-                Ok(Some(_)) => Err("DESTINATION_APPEARED_BEFORE_APPLY".into()),
+                Ok(Some(_)) => Err(String::from("DESTINATION_APPEARED_BEFORE_APPLY")),
                 Ok(None) => Ok(()),
                 Err(_) => Err("PATH_UNSAFE".into()),
-            }
+            }?;
+            final_gate()
         };
         if let Err(error) = immediate_check() {
             return Err(self.abort_before_mutation(&error));
@@ -1918,12 +2051,15 @@ impl RenameTransaction {
             .destination_ref
             .clone()
             .ok_or_else(|| "RECOVERY_JOURNAL_INVALID".to_string())?;
-        if !synthetic {
-            validate_real_manual_pak_ref(&source_ref).map_err(str::to_string)?;
+        if !synthetic && validate_real_pair(&source_ref, &destination_ref).is_err() {
+            return Err("PLAN_MISMATCH".into());
         }
         if persisted_plan.source_ref != source_ref
             || persisted_plan.destination_ref != destination_ref
-            || derive_destination(&source_ref).ok().as_deref() != Some(destination_ref.as_str())
+            || (!synthetic && validate_real_pair(&source_ref, &destination_ref).is_err())
+            || (synthetic
+                && derive_destination(&source_ref).ok().as_deref()
+                    != Some(destination_ref.as_str()))
         {
             return Err("PLAN_MISMATCH".into());
         }
@@ -2007,11 +2143,11 @@ impl RenameTransaction {
             Some(v) => v,
             None => return TransactionResult::RecoveryBlocked("RECOVERY_JOURNAL_INVALID".into()),
         };
-        if derive_destination(&source_ref).ok().as_deref() != Some(destination_ref.as_str()) {
+        if validate_transaction_pair(&source_ref, &destination_ref, synthetic).is_err() {
             return TransactionResult::RecoveryBlocked("RECOVERY_JOURNAL_INVALID".into());
         }
         if !synthetic {
-            if validate_real_manual_pak_ref(&source_ref).is_err()
+            if validate_real_pair(&source_ref, &destination_ref).is_err()
                 || persisted_plan.root_ref.as_deref() != Some(root.to_string_lossy().as_ref())
             {
                 return TransactionResult::RecoveryBlocked("PLAN_MISMATCH".into());
@@ -2081,6 +2217,7 @@ pub(crate) struct RecoveryCandidate {
     pub root_ref: String,
     pub source_ref: String,
     pub destination_ref: String,
+    pub operation: RealOperation,
 }
 
 /// Discover, but never mutate, one bounded incomplete real transaction.
@@ -2134,8 +2271,7 @@ pub(crate) fn discover_real_recovery(state: &Path) -> Result<Option<RecoveryCand
             .ok_or_else(|| "RECOVERY_BLOCKED".to_string())?;
         if plan.source_ref != source_ref
             || plan.destination_ref != destination_ref
-            || validate_real_manual_pak_ref(&source_ref).is_err()
-            || derive_destination(&source_ref).ok().as_deref() != Some(destination_ref.as_str())
+            || validate_real_pair(&source_ref, &destination_ref).is_err()
         {
             return Err("RECOVERY_BLOCKED".into());
         }
@@ -2163,11 +2299,14 @@ pub(crate) fn discover_real_recovery(state: &Path) -> Result<Option<RecoveryCand
                     .map_err(|_| "RECOVERY_BLOCKED".to_string())?;
             }
         }
+        let operation = validate_real_pair(&source_ref, &destination_ref)
+            .map_err(|_| "RECOVERY_BLOCKED".to_string())?;
         let candidate = RecoveryCandidate {
             transaction_id: id,
             root_ref,
             source_ref,
             destination_ref,
+            operation,
         };
         if found.is_some() {
             return Err("RECOVERY_BLOCKED".into());
@@ -2183,12 +2322,23 @@ fn commit_seal_is_valid(
     source_ref: &str,
     destination_ref: &str,
 ) -> Result<bool, String> {
-    if derive_destination(source_ref).ok().as_deref() != Some(destination_ref) {
+    if validate_real_pair(source_ref, destination_ref).is_err() {
         return Err("RECOVERY_BLOCKED".into());
     }
     let digest = read_digest(&dir.join("backup.sha256"))?;
     let seal = dir.join("commit.seal");
-    let bytes = fs::read(&seal).map_err(|_| "RECOVERY_BLOCKED".to_string())?;
+    let metadata = fs::symlink_metadata(&seal).map_err(|_| "RECOVERY_BLOCKED".to_string())?;
+    if metadata_reparse(&metadata)
+        || !metadata.is_file()
+        || !metadata.permissions().readonly()
+        || metadata.len() > 256
+    {
+        return Ok(false);
+    }
+    let mut file = open_locked_regular(&seal, false).map_err(|_| "RECOVERY_BLOCKED".to_string())?;
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.read_to_end(&mut bytes)
+        .map_err(|_| "RECOVERY_BLOCKED".to_string())?;
     Ok(bytes
         == format!(
             "{COMMIT_SEAL_VERSION}\n{transaction_id}\n{}\n",
@@ -2500,6 +2650,114 @@ mod tests {
         assert!(derive_destination("x.pak.disabled").is_err());
     }
     #[test]
+    fn enable_transaction_uses_the_reverse_pair_and_commits() {
+        let (root, state) = real_lab();
+        let source = root.join("Pal/Content/Paks/Example.pak.disabled");
+        fs::rename(root.join("Pal/Content/Paks/Example.pak"), &source).unwrap();
+        let mut transaction = RenameTransaction::prepare_real_enable(
+            &root,
+            &state,
+            "enable-test".into(),
+            r"Pal\Content\Paks\Example.pak.disabled".into(),
+        )
+        .unwrap();
+        let mut approval = transaction.approval();
+        transaction.consume_approval(&mut approval).unwrap();
+        transaction.backup().unwrap();
+        transaction.apply().unwrap();
+        assert_eq!(transaction.finalize(), TransactionResult::Committed);
+        assert!(!source.exists());
+        assert_eq!(
+            fs::read(root.join("Pal/Content/Paks/Example.pak")).unwrap(),
+            b"real"
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn enable_rejects_double_disabled_and_protected_sources() {
+        assert!(derive_enable_destination("x.pak.disabled.disabled").is_err());
+        assert!(derive_enable_destination("Pal\\Content\\Paks\\Pal-Windows.pak.disabled").is_err());
+        assert!(
+            validate_real_manual_pak_enable_ref("Pal\\Content\\Paks\\Nested/Foo.pak.disabled")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn enable_recovery_is_classified_as_enable() {
+        let (root, state) = real_lab();
+        fs::rename(
+            root.join("Pal/Content/Paks/Example.pak"),
+            root.join("Pal/Content/Paks/Example.pak.disabled"),
+        )
+        .unwrap();
+        RenameTransaction::prepare_real_enable(
+            &root,
+            &state,
+            "enable-recovery-test".into(),
+            r"Pal\Content\Paks\Example.pak.disabled".into(),
+        )
+        .unwrap();
+        let candidate = discover_real_recovery(&state).unwrap().unwrap();
+        assert_eq!(candidate.operation, RealOperation::Enable);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn real_disable_recovery_restores_the_persisted_disable_source() {
+        let (root, state) = real_lab();
+        let mut transaction = RenameTransaction::prepare_real(
+            &root,
+            &state,
+            "disable-recovery-test".into(),
+            r"Pal\Content\Paks\Example.pak".into(),
+        )
+        .unwrap();
+        let mut approval = transaction.approval();
+        transaction.consume_approval(&mut approval).unwrap();
+        transaction.backup().unwrap();
+        transaction.apply().unwrap();
+
+        assert_eq!(
+            RenameTransaction::recover_existing_real(&root, &state, "disable-recovery-test"),
+            TransactionResult::RolledBack
+        );
+        assert!(root.join("Pal/Content/Paks/Example.pak").exists());
+        assert!(!root.join("Pal/Content/Paks/Example.pak.disabled").exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn real_enable_recovery_restores_the_persisted_enable_source() {
+        let (root, state) = real_lab();
+        fs::rename(
+            root.join("Pal/Content/Paks/Example.pak"),
+            root.join("Pal/Content/Paks/Example.pak.disabled"),
+        )
+        .unwrap();
+        let mut transaction = RenameTransaction::prepare_real_enable(
+            &root,
+            &state,
+            "enable-recovery-round-trip".into(),
+            r"Pal\Content\Paks\Example.pak.disabled".into(),
+        )
+        .unwrap();
+        let mut approval = transaction.approval();
+        transaction.consume_approval(&mut approval).unwrap();
+        transaction.backup().unwrap();
+        transaction.apply().unwrap();
+
+        assert_eq!(
+            RenameTransaction::recover_existing_real(&root, &state, "enable-recovery-round-trip"),
+            TransactionResult::RolledBack
+        );
+        assert!(!root.join("Pal/Content/Paks/Example.pak").exists());
+        assert!(root.join("Pal/Content/Paks/Example.pak.disabled").exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn case_f_pal_windows_rejected() {
         assert_eq!(
             derive_destination("Pal-Windows.pak"),
@@ -2530,6 +2788,24 @@ mod tests {
         assert_eq!(fs::read(&t.source).unwrap(), b"a");
         assert!(!t.destination.exists());
     }
+
+    #[test]
+    fn final_apply_gate_blocks_before_mutation() {
+        let r = lab();
+        fs::write(r.join("target/Pal/Content/Paks/Example.pak"), b"a").unwrap();
+        let mut t = tx(&r);
+        let mut approval = SyntheticApproval::test_only(&t.plan);
+        t.consume_approval(&mut approval).unwrap();
+        t.backup().unwrap();
+        assert_eq!(
+            t.apply_with_final_gate(|| Err("PROCESS_RUNNING".into()))
+                .unwrap_err(),
+            TransactionResult::Blocked("PROCESS_RUNNING".into())
+        );
+        assert!(t.source.exists());
+        assert!(!t.destination.exists());
+    }
+
     #[test]
     fn case_h_approval_reuse_rejected() {
         let r = lab();

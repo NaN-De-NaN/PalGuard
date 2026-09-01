@@ -1,4 +1,4 @@
-//! PM-11: the one supported real write operation.
+//! PM-11/PM-12: two explicitly supported, operation-specific real writes.
 //!
 //! This module intentionally owns one operation, one pending approval, and no
 //! generic filesystem or transaction API.  The renderer supplies only an
@@ -6,7 +6,10 @@
 //! are derived and revalidated here.
 
 use crate::transaction::{self, RecoveryCandidate, RenameTransaction, TransactionResult};
-use crate::{observe_manual_pak_candidate, scan_steam_client, ManualPakFreshEvidence, ScanRequest};
+use crate::{
+    observe_manual_pak_candidate, observe_manual_pak_enable_candidate, scan_steam_client,
+    ManualPakFreshEvidence, ScanRequest,
+};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -27,7 +30,21 @@ pub(crate) struct PrepareManualPakDisableRequest {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct PrepareManualPakEnableRequest {
+    pub candidate_root: String,
+    pub selected_item_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct ExecuteManualPakDisableRequest {
+    pub operation_id: String,
+    pub approved: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct ExecuteManualPakEnableRequest {
     pub operation_id: String,
     pub approved: bool,
 }
@@ -70,15 +87,32 @@ struct PendingManualPakAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActionKind {
     Rename,
-    Recovery,
+    Enable,
+    Recovery(transaction::RealOperation),
 }
 
 impl ActionKind {
     fn wire(self) -> &'static str {
         match self {
             Self::Rename => "rename",
-            Self::Recovery => "recovery",
+            Self::Enable => "enable",
+            Self::Recovery(_) => "recovery",
         }
+    }
+
+    fn matches_execute(self, enable: bool) -> bool {
+        match self {
+            Self::Rename => !enable,
+            Self::Enable => enable,
+            // The execute command is selected from the user's stale scan
+            // view. Recovery itself is bound to the persisted transaction,
+            // so either operation-specific endpoint may complete it.
+            Self::Recovery(_) => true,
+        }
+    }
+
+    fn is_recovery(self) -> bool {
+        matches!(self, Self::Recovery(_))
     }
 }
 
@@ -261,16 +295,21 @@ fn process_blocker() -> Option<String> {
 fn recovery_response(
     candidate: &RecoveryCandidate,
     operation_id: String,
+    action_kind: ActionKind,
 ) -> ManualPakWriteResponse {
     response(
         "recovery-required",
-        ActionKind::Recovery.wire(),
+        action_kind.wire(),
         Some(operation_id),
         Some(candidate.source_ref.clone()),
         Some(candidate.destination_ref.clone()),
         true,
         vec!["RECOVERY_REQUIRED".into()],
     )
+}
+
+fn recovery_action(candidate: &RecoveryCandidate) -> ActionKind {
+    ActionKind::Recovery(candidate.operation)
 }
 
 fn recovery_matches_root(candidate: &RecoveryCandidate, root: &Path) -> bool {
@@ -332,17 +371,67 @@ fn map_transaction_result(
     }
 }
 
-pub(crate) fn prepare_manual_pak_disable(
+fn map_recovery_result(
+    result: TransactionResult,
+    operation_id: String,
+    action_kind: ActionKind,
+    source_ref: String,
+    destination_ref: String,
+) -> ManualPakWriteResponse {
+    match result {
+        TransactionResult::RolledBack => response(
+            "recovery-completed",
+            action_kind.wire(),
+            Some(operation_id),
+            Some(source_ref),
+            Some(destination_ref),
+            false,
+            vec![
+                "RECOVERY_COMPLETED_RESCAN_REQUIRED".into(),
+                "ROLLED_BACK".into(),
+            ],
+        ),
+        other => map_transaction_result(other, operation_id, action_kind),
+    }
+}
+
+fn clear_pending_on_terminal(
+    state: &ManualPakWriteState,
+    operation_id: &str,
+    result: &TransactionResult,
+) -> Result<(), String> {
+    if !matches!(
+        result,
+        TransactionResult::Committed | TransactionResult::RolledBack
+    ) {
+        return Ok(());
+    }
+    let mut pending = state
+        .pending
+        .lock()
+        .map_err(|_| "STATE_LOCK_FAILED".to_string())?;
+    if pending
+        .as_ref()
+        .is_some_and(|action| action.operation_id == operation_id)
+    {
+        pending.take();
+    }
+    Ok(())
+}
+
+fn prepare_manual_pak_action(
     app: &AppHandle,
     state: &ManualPakWriteState,
-    request: PrepareManualPakDisableRequest,
+    candidate_root_text: String,
+    selected_item_id: String,
+    enable: bool,
 ) -> Result<ManualPakWriteResponse, String> {
-    if !valid_bounded_text(&request.candidate_root, 32_768)
-        || !valid_bounded_text(&request.selected_item_id, 512)
+    if !valid_bounded_text(&candidate_root_text, 32_768)
+        || !valid_bounded_text(&selected_item_id, 512)
     {
         return Err("INVALID_REQUEST".into());
     }
-    let candidate_root = PathBuf::from(&request.candidate_root);
+    let candidate_root = PathBuf::from(&candidate_root_text);
     let state_directory = transaction_state_directory(app)?;
     let mut pending = state
         .pending
@@ -363,7 +452,7 @@ pub(crate) fn prepare_manual_pak_disable(
         if !recovery_matches_root(&candidate, &candidate_root) {
             return Ok(response(
                 "blocked",
-                ActionKind::Recovery.wire(),
+                recovery_action(&candidate).wire(),
                 None,
                 Some(candidate.source_ref),
                 Some(candidate.destination_ref),
@@ -374,7 +463,7 @@ pub(crate) fn prepare_manual_pak_disable(
         if let Some(blocker) = process_blocker() {
             return Ok(response(
                 "blocked",
-                ActionKind::Recovery.wire(),
+                recovery_action(&candidate).wire(),
                 None,
                 Some(candidate.source_ref),
                 Some(candidate.destination_ref),
@@ -383,6 +472,7 @@ pub(crate) fn prepare_manual_pak_disable(
             ));
         }
         let operation_id = next_operation_id();
+        let action_kind = recovery_action(&candidate);
         *pending = Some(PendingManualPakAction {
             operation_id: operation_id.clone(),
             transaction_id: candidate.transaction_id.clone(),
@@ -395,9 +485,9 @@ pub(crate) fn prepare_manual_pak_disable(
             source_identity: String::new(),
             source_byte_size: 0,
             source_last_write_time: 0,
-            action_kind: ActionKind::Recovery,
+            action_kind,
         });
-        return Ok(recovery_response(&candidate, operation_id));
+        return Ok(recovery_response(&candidate, operation_id, action_kind));
     }
     if let Some(blocker) = process_blocker() {
         return Ok(response(
@@ -410,37 +500,87 @@ pub(crate) fn prepare_manual_pak_disable(
             vec![blocker],
         ));
     }
-    let fresh = observe_manual_pak_candidate(&request.candidate_root, &request.selected_item_id)?;
+    let fresh = if enable {
+        observe_manual_pak_enable_candidate(&candidate_root_text, &selected_item_id)?
+    } else {
+        observe_manual_pak_candidate(&candidate_root_text, &selected_item_id)?
+    };
     let operation_id = next_operation_id();
-    RenameTransaction::prepare_real(
-        &candidate_root,
-        &state_directory,
-        operation_id.clone(),
-        fresh.source_ref.clone(),
-    )?;
+    if enable {
+        RenameTransaction::prepare_real_enable(
+            &candidate_root,
+            &state_directory,
+            operation_id.clone(),
+            fresh.source_ref.clone(),
+        )?;
+    } else {
+        RenameTransaction::prepare_real(
+            &candidate_root,
+            &state_directory,
+            operation_id.clone(),
+            fresh.source_ref.clone(),
+        )?;
+    }
     *pending = Some(PendingManualPakAction {
         operation_id: operation_id.clone(),
         transaction_id: operation_id.clone(),
         candidate_root,
         state_directory,
-        selected_item_id: request.selected_item_id,
+        selected_item_id,
         source_ref: fresh.source_ref.clone(),
         destination_ref: fresh.destination_ref.clone(),
         root_identity: fresh.root_identity,
         source_identity: fresh.source_identity,
         source_byte_size: fresh.source_byte_size,
         source_last_write_time: fresh.source_last_write_time,
-        action_kind: ActionKind::Rename,
+        action_kind: if enable {
+            ActionKind::Enable
+        } else {
+            ActionKind::Rename
+        },
     });
     Ok(response(
         "prepared",
-        ActionKind::Rename.wire(),
+        if enable {
+            ActionKind::Enable
+        } else {
+            ActionKind::Rename
+        }
+        .wire(),
         Some(operation_id),
         Some(fresh.source_ref),
         Some(fresh.destination_ref),
         true,
         Vec::new(),
     ))
+}
+
+pub(crate) fn prepare_manual_pak_disable(
+    app: &AppHandle,
+    state: &ManualPakWriteState,
+    request: PrepareManualPakDisableRequest,
+) -> Result<ManualPakWriteResponse, String> {
+    prepare_manual_pak_action(
+        app,
+        state,
+        request.candidate_root,
+        request.selected_item_id,
+        false,
+    )
+}
+
+pub(crate) fn prepare_manual_pak_enable(
+    app: &AppHandle,
+    state: &ManualPakWriteState,
+    request: PrepareManualPakEnableRequest,
+) -> Result<ManualPakWriteResponse, String> {
+    prepare_manual_pak_action(
+        app,
+        state,
+        request.candidate_root,
+        request.selected_item_id,
+        true,
+    )
 }
 
 fn post_scan_contains_expected_state(root: &str, source_ref: &str, destination_ref: &str) -> bool {
@@ -462,22 +602,35 @@ fn post_scan_contains_expected_state(root: &str, source_ref: &str, destination_r
         })
 }
 
-pub(crate) fn execute_manual_pak_disable(
+fn execute_manual_pak_action(
     state: &ManualPakWriteState,
-    request: ExecuteManualPakDisableRequest,
+    operation_id: String,
+    approved: bool,
+    enable: bool,
 ) -> Result<ManualPakWriteResponse, String> {
-    if !valid_bounded_text(&request.operation_id, 96) || !request.approved {
+    if !valid_bounded_text(&operation_id, 96) || !approved {
         return Err("APPROVAL_REQUIRED".into());
     }
-    let pending = state
-        .pending
-        .lock()
-        .map_err(|_| "STATE_LOCK_FAILED".to_string())?
-        .take()
-        .ok_or_else(|| "NO_PENDING_ACTION".to_string())?;
-    if pending.operation_id != request.operation_id {
-        return Err("APPROVAL_BINDING_MISMATCH".into());
-    }
+    let pending = {
+        let mut pending_guard = state
+            .pending
+            .lock()
+            .map_err(|_| "STATE_LOCK_FAILED".to_string())?;
+        let pending_action = pending_guard
+            .as_ref()
+            .ok_or_else(|| "NO_PENDING_ACTION".to_string())?;
+        if pending_action.operation_id != operation_id
+            || !pending_action.action_kind.matches_execute(enable)
+        {
+            return Err("APPROVAL_BINDING_MISMATCH".into());
+        }
+        // Consume the operation binding before any gate, evidence, or
+        // filesystem step. A failed execute must be retried through a fresh
+        // prepare/recovery cycle and may not reuse this operation id.
+        let pending = pending_action.clone();
+        pending_guard.take();
+        pending
+    };
     if let Some(blocker) = process_blocker() {
         return Ok(response(
             "blocked",
@@ -489,22 +642,33 @@ pub(crate) fn execute_manual_pak_disable(
             vec![blocker],
         ));
     }
-    if pending.action_kind == ActionKind::Recovery {
+    if pending.action_kind.is_recovery() {
         let result = RenameTransaction::recover_existing_real(
             &pending.candidate_root,
             &pending.state_directory,
             &pending.transaction_id,
         );
-        return Ok(map_transaction_result(
-            result,
-            pending.operation_id,
+        let response = map_recovery_result(
+            result.clone(),
+            pending.operation_id.clone(),
             pending.action_kind,
-        ));
+            pending.source_ref.clone(),
+            pending.destination_ref.clone(),
+        );
+        clear_pending_on_terminal(state, &pending.operation_id, &result)?;
+        return Ok(response);
     }
-    let fresh = observe_manual_pak_candidate(
-        &pending.candidate_root.to_string_lossy(),
-        &pending.selected_item_id,
-    )?;
+    let fresh = if enable {
+        observe_manual_pak_enable_candidate(
+            &pending.candidate_root.to_string_lossy(),
+            &pending.selected_item_id,
+        )?
+    } else {
+        observe_manual_pak_candidate(
+            &pending.candidate_root.to_string_lossy(),
+            &pending.selected_item_id,
+        )?
+    };
     compare_fresh_evidence(&pending, &fresh)?;
     let mut transaction = RenameTransaction::open_existing_real(
         &pending.candidate_root,
@@ -514,17 +678,24 @@ pub(crate) fn execute_manual_pak_disable(
     let mut approval = transaction.approval();
     transaction.consume_approval(&mut approval)?;
     transaction.backup()?;
-    let final_fresh = observe_manual_pak_candidate(
-        &pending.candidate_root.to_string_lossy(),
-        &pending.selected_item_id,
-    )?;
+    let final_fresh = if enable {
+        observe_manual_pak_enable_candidate(
+            &pending.candidate_root.to_string_lossy(),
+            &pending.selected_item_id,
+        )?
+    } else {
+        observe_manual_pak_candidate(
+            &pending.candidate_root.to_string_lossy(),
+            &pending.selected_item_id,
+        )?
+    };
     compare_fresh_evidence(&pending, &final_fresh)?;
     // Refresh the process gate after backup and immediately before entering
     // the transaction's final revalidation/apply boundary.
     if let Some(blocker) = process_blocker() {
         return Ok(response(
             "blocked",
-            ActionKind::Rename.wire(),
+            pending.action_kind.wire(),
             Some(pending.operation_id.clone()),
             Some(pending.source_ref.clone()),
             Some(pending.destination_ref.clone()),
@@ -532,36 +703,70 @@ pub(crate) fn execute_manual_pak_disable(
             vec![blocker],
         ));
     }
-    if let Err(result) = transaction.apply() {
-        return Ok(map_transaction_result(
-            result,
-            pending.operation_id,
+    if let Err(result) = transaction.apply_with_final_gate(|| process_blocker().map_or(Ok(()), Err))
+    {
+        let response = map_transaction_result(
+            result.clone(),
+            pending.operation_id.clone(),
             pending.action_kind,
-        ));
+        );
+        clear_pending_on_terminal(state, &pending.operation_id, &result)?;
+        return Ok(response);
+    }
+    if !post_scan_contains_expected_state(
+        &pending.candidate_root.to_string_lossy(),
+        &pending.source_ref,
+        &pending.destination_ref,
+    ) {
+        return match transaction.rollback() {
+            Ok(()) => {
+                let result = TransactionResult::RolledBack;
+                let response = response(
+                    "rolled-back",
+                    pending.action_kind.wire(),
+                    Some(pending.operation_id.clone()),
+                    None,
+                    None,
+                    false,
+                    vec!["FRESH_RESCAN_FAILED".into(), "ROLLED_BACK".into()],
+                );
+                clear_pending_on_terminal(state, &pending.operation_id, &result)?;
+                Ok(response)
+            }
+            Err(error) => {
+                let result = TransactionResult::RollbackFailed(error);
+                let response = map_transaction_result(
+                    result.clone(),
+                    pending.operation_id.clone(),
+                    pending.action_kind,
+                );
+                clear_pending_on_terminal(state, &pending.operation_id, &result)?;
+                Ok(response)
+            }
+        };
     }
     let result = transaction.finalize();
-    if result == TransactionResult::Committed
-        && !post_scan_contains_expected_state(
-            &pending.candidate_root.to_string_lossy(),
-            &pending.source_ref,
-            &pending.destination_ref,
-        )
-    {
-        return Ok(response(
-            "committed",
-            ActionKind::Rename.wire(),
-            Some(pending.operation_id.clone()),
-            None,
-            None,
-            false,
-            vec!["FRESH_RESCAN_FAILED".into()],
-        ));
-    }
-    Ok(map_transaction_result(
-        result,
-        pending.operation_id,
+    let response = map_transaction_result(
+        result.clone(),
+        pending.operation_id.clone(),
         pending.action_kind,
-    ))
+    );
+    clear_pending_on_terminal(state, &pending.operation_id, &result)?;
+    Ok(response)
+}
+
+pub(crate) fn execute_manual_pak_disable(
+    state: &ManualPakWriteState,
+    request: ExecuteManualPakDisableRequest,
+) -> Result<ManualPakWriteResponse, String> {
+    execute_manual_pak_action(state, request.operation_id, request.approved, false)
+}
+
+pub(crate) fn execute_manual_pak_enable(
+    state: &ManualPakWriteState,
+    request: ExecuteManualPakEnableRequest,
+) -> Result<ManualPakWriteResponse, String> {
+    execute_manual_pak_action(state, request.operation_id, request.approved, true)
 }
 
 #[tauri::command(rename = "prepare_manual_pak_disable")]
@@ -579,6 +784,23 @@ pub(crate) fn execute_manual_pak_disable_command(
     request: ExecuteManualPakDisableRequest,
 ) -> Result<ManualPakWriteResponse, String> {
     execute_manual_pak_disable(&state, request)
+}
+
+#[tauri::command(rename = "prepare_manual_pak_enable")]
+pub(crate) fn prepare_manual_pak_enable_command(
+    app: AppHandle,
+    state: State<'_, ManualPakWriteState>,
+    request: PrepareManualPakEnableRequest,
+) -> Result<ManualPakWriteResponse, String> {
+    prepare_manual_pak_enable(&app, &state, request)
+}
+
+#[tauri::command(rename = "execute_manual_pak_enable")]
+pub(crate) fn execute_manual_pak_enable_command(
+    state: State<'_, ManualPakWriteState>,
+    request: ExecuteManualPakEnableRequest,
+) -> Result<ManualPakWriteResponse, String> {
+    execute_manual_pak_enable(&state, request)
 }
 
 #[cfg(test)]
@@ -613,6 +835,26 @@ mod tests {
         }
     }
 
+    fn recovery_candidate(operation: transaction::RealOperation) -> RecoveryCandidate {
+        RecoveryCandidate {
+            transaction_id: "tx1".into(),
+            root_ref: "C:\\Palworld".into(),
+            source_ref: match operation {
+                transaction::RealOperation::Disable => "Pal\\Content\\Paks\\Example.pak".into(),
+                transaction::RealOperation::Enable => {
+                    "Pal\\Content\\Paks\\Example.pak.disabled".into()
+                }
+            },
+            destination_ref: match operation {
+                transaction::RealOperation::Disable => {
+                    "Pal\\Content\\Paks\\Example.pak.disabled".into()
+                }
+                transaction::RealOperation::Enable => "Pal\\Content\\Paks\\Example.pak".into(),
+            },
+            operation,
+        }
+    }
+
     #[test]
     fn fresh_evidence_match_is_required_for_execute() {
         assert!(compare_fresh_evidence(&pending(), &evidence()).is_ok());
@@ -627,6 +869,54 @@ mod tests {
     #[test]
     fn action_kind_is_operation_specific() {
         assert_eq!(ActionKind::Rename.wire(), "rename");
-        assert_eq!(ActionKind::Recovery.wire(), "recovery");
+        assert_eq!(ActionKind::Enable.wire(), "enable");
+        assert_eq!(
+            ActionKind::Recovery(transaction::RealOperation::Disable).wire(),
+            "recovery"
+        );
+        assert!(!ActionKind::Rename.is_recovery());
+        assert!(!ActionKind::Enable.is_recovery());
+        assert!(ActionKind::Recovery(transaction::RealOperation::Disable).matches_execute(false));
+        assert!(ActionKind::Recovery(transaction::RealOperation::Disable).matches_execute(true));
+        assert!(ActionKind::Recovery(transaction::RealOperation::Enable).matches_execute(false));
+        assert!(ActionKind::Recovery(transaction::RealOperation::Enable).matches_execute(true));
+        assert!(!ActionKind::Rename.matches_execute(true));
+        assert!(!ActionKind::Enable.matches_execute(false));
+    }
+
+    #[test]
+    fn recovery_action_comes_from_persisted_pair() {
+        let disable = recovery_candidate(transaction::RealOperation::Disable);
+        let enable = recovery_candidate(transaction::RealOperation::Enable);
+        assert_eq!(
+            recovery_action(&disable),
+            ActionKind::Recovery(transaction::RealOperation::Disable)
+        );
+        assert_eq!(
+            recovery_action(&enable),
+            ActionKind::Recovery(transaction::RealOperation::Enable)
+        );
+    }
+
+    #[test]
+    fn completed_recovery_is_terminal_and_requires_rescan() {
+        let candidate = recovery_candidate(transaction::RealOperation::Enable);
+        let result = map_recovery_result(
+            TransactionResult::RolledBack,
+            "op1".into(),
+            recovery_action(&candidate),
+            candidate.source_ref.clone(),
+            candidate.destination_ref.clone(),
+        );
+        assert_eq!(result.status, "recovery-completed");
+        assert_eq!(result.action_kind, "recovery");
+        assert!(!result.approval_required);
+        assert_eq!(
+            result.blockers,
+            vec![
+                "RECOVERY_COMPLETED_RESCAN_REQUIRED".to_string(),
+                "ROLLED_BACK".to_string()
+            ]
+        );
     }
 }

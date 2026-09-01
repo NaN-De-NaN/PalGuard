@@ -803,6 +803,23 @@ pub(crate) fn observe_manual_pak_candidate(
     candidate_root: &str,
     selected_item_id: &str,
 ) -> Result<ManualPakFreshEvidence, String> {
+    observe_manual_pak_candidate_for_action(candidate_root, selected_item_id, false)
+}
+
+#[cfg(windows)]
+pub(crate) fn observe_manual_pak_enable_candidate(
+    candidate_root: &str,
+    selected_item_id: &str,
+) -> Result<ManualPakFreshEvidence, String> {
+    observe_manual_pak_candidate_for_action(candidate_root, selected_item_id, true)
+}
+
+#[cfg(windows)]
+fn observe_manual_pak_candidate_for_action(
+    candidate_root: &str,
+    selected_item_id: &str,
+    enable: bool,
+) -> Result<ManualPakFreshEvidence, String> {
     let helper = resolve_native_helper().map_err(|error| error.to_string())?;
     let request = NativeRequest {
         protocol_version: 1,
@@ -840,14 +857,24 @@ pub(crate) fn observe_manual_pak_candidate(
         .filter(|suffix| !suffix.is_empty() && !suffix.contains('\\'))
         .ok_or_else(|| "UNSUPPORTED_SOURCE_LAYOUT".to_string())?;
     let source_name_lower = source_name.to_ascii_lowercase();
-    if selected.object_kind != "file"
-        || !source_name_lower.ends_with(".pak")
-        || source_name_lower.ends_with(".pak.disabled")
-        || source_name.eq_ignore_ascii_case("Pal-Windows.pak")
-    {
+    let valid_source = if enable {
+        source_name_lower.ends_with(".pak.disabled")
+            && !source_name_lower[..source_name_lower.len() - ".disabled".len()]
+                .ends_with(".disabled")
+            && !source_name.eq_ignore_ascii_case("Pal-Windows.pak.disabled")
+    } else {
+        source_name_lower.ends_with(".pak")
+            && !source_name_lower.ends_with(".pak.disabled")
+            && !source_name.eq_ignore_ascii_case("Pal-Windows.pak")
+    };
+    if selected.object_kind != "file" || !valid_source {
         return Err("UNSUPPORTED_SOURCE".into());
     }
-    let destination_ref = format!("{source_ref}.disabled");
+    let destination_ref = if enable {
+        source_ref[..source_ref.len() - ".disabled".len()].to_owned()
+    } else {
+        format!("{source_ref}.disabled")
+    };
     let destination_present = response
         .initial_entries
         .content_paks
@@ -875,6 +902,14 @@ pub(crate) fn observe_manual_pak_candidate(
 
 #[cfg(not(windows))]
 pub(crate) fn observe_manual_pak_candidate(
+    _candidate_root: &str,
+    _selected_item_id: &str,
+) -> Result<ManualPakFreshEvidence, String> {
+    Err("UNSUPPORTED_HOST".into())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn observe_manual_pak_enable_candidate(
     _candidate_root: &str,
     _selected_item_id: &str,
 ) -> Result<ManualPakFreshEvidence, String> {
@@ -1777,7 +1812,9 @@ pub fn run() {
             scan_steam_client_command,
             export_diagnostic_report_command,
             manual_pak_write::prepare_manual_pak_disable_command,
-            manual_pak_write::execute_manual_pak_disable_command
+            manual_pak_write::execute_manual_pak_disable_command,
+            manual_pak_write::prepare_manual_pak_enable_command,
+            manual_pak_write::execute_manual_pak_enable_command
         ])
         .run(tauri::generate_context!())
         .expect("error while running PalGuard Tauri application");

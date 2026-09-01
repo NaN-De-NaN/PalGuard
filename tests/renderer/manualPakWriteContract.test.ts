@@ -18,6 +18,17 @@ test('accepts the bounded backend prepared response', () => {
   assert.deepEqual(parseManualPakWriteResponse(prepared), prepared)
 })
 
+test('accepts a terminal recovery response that requires rescan', () => {
+  const recoveryCompleted = {
+    ...prepared,
+    status: 'recovery-completed',
+    actionKind: 'recovery',
+    approvalRequired: false,
+    blockers: ['RECOVERY_COMPLETED_RESCAN_REQUIRED', 'ROLLED_BACK']
+  } as const
+  assert.deepEqual(parseManualPakWriteResponse(recoveryCompleted), recoveryCompleted)
+})
+
 test('rejects unknown response fields and ownership overclaims', () => {
   assert.throws(() => parseManualPakWriteResponse({ ...prepared, unexpected: true }))
   assert.throws(() => parseManualPakWriteResponse({ ...prepared, ownership: 'user-owned' }))

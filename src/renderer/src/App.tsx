@@ -19,6 +19,7 @@ import {
 import { renderDiagnosticReportJson, renderDiagnosticReportMarkdown } from './reportExporter'
 import { analyzeLoadOrder } from './loadOrderAnalysis.ts'
 import { createManualPakDisablePlan, type ManualPakDisablePlan } from './manualPakDisablePlan.ts'
+import { createManualPakEnablePlan, type ManualPakEnablePlan } from './manualPakEnablePlan.ts'
 import {
   parseManualPakWriteResponse,
   type ManualPakWriteResponse
@@ -47,6 +48,8 @@ type ManualPakWriteUiState =
   | { readonly kind: 'executing' }
   | { readonly kind: 'result'; readonly response: ManualPakWriteResponse }
   | { readonly kind: 'failure'; readonly message: string }
+
+type ManualPakPlan = ManualPakDisablePlan | ManualPakEnablePlan
 
 function errorMessage(error: unknown): string {
   if (typeof error === 'string') return error
@@ -82,25 +85,30 @@ function ManualPakPlanPreview({
   onPrepare,
   onExecute
 }: {
-  readonly plan: ManualPakDisablePlan
+  readonly plan: ManualPakPlan
   readonly writeState: ManualPakWriteUiState
   readonly onPrepare: () => void
   readonly onExecute: (operationId: string) => void
 }): JSX.Element {
   const operation = plan.operations[0]
+  const enable = plan.kind === 'MANUAL_PAK_ENABLE_RENAME_PREVIEW'
   const supportedRootPak =
     operation !== undefined &&
-    /^Pal\\Content\\Paks\\[^\\/]+\.pak$/i.test(operation.fromRef) &&
-    !operation.fromRef.toLocaleLowerCase().endsWith('pal-windows.pak')
+    (enable
+      ? /^Pal\\Content\\Paks\\[^\\/]+\.pak\.disabled$/i.test(operation.fromRef) &&
+        !operation.fromRef.toLocaleLowerCase().endsWith('pal-windows.pak.disabled')
+      : /^Pal\\Content\\Paks\\[^\\/]+\.pak$/i.test(operation.fromRef) &&
+        !operation.fromRef.toLocaleLowerCase().endsWith('pal-windows.pak'))
   const [approved, setApproved] = useState(false)
   const authoritative =
     writeState.kind === 'prepared' || writeState.kind === 'result' ? writeState.response : undefined
+  const recoveryCompleted = authoritative?.status === 'recovery-completed'
   return (
     <aside className={`manual-pak-plan manual-pak-plan-${plan.previewStatus}`}>
       <div className="manual-pak-plan-heading">
         <div>
           <p className="section-kicker">変更プラン — Preview Only</p>
-          <h3>変更内容のプレビュー</h3>
+          <h3>{enable ? '有効化プランの確認' : '変更内容のプレビュー'}</h3>
         </div>
         <span className="status-pill">
           {plan.previewStatus === 'ready' ? '確認可能' : 'ブロック'}
@@ -189,8 +197,15 @@ function ManualPakPlanPreview({
           <strong>
             {authoritative.status === 'recovery-required'
               ? '前回の変更が完了していません'
-              : 'backend authoritative 実行前確認'}
+              : recoveryCompleted
+                ? '以前の未完了操作を復旧しました。'
+                : 'backend authoritative 実行前確認'}
           </strong>
+          {recoveryCompleted && (
+            <p className="manual-pak-plan-safety">
+              状態が変わった可能性があるため再スキャンしてください。
+            </p>
+          )}
           <dl className="manual-pak-plan-details">
             <div>
               <dt>対象</dt>
@@ -213,28 +228,30 @@ function ManualPakPlanPreview({
               <dd>実行前にPalGuardが作成・検証します</dd>
             </div>
           </dl>
-          {authoritative.approvalRequired && authoritative.operationId !== null && (
-            <>
-              <label className="manual-pak-approval">
-                <input
-                  type="checkbox"
-                  checked={approved}
-                  onChange={(event) => setApproved(event.target.checked)}
-                />
-                表示された1件だけをファイル名変更することを確認しました
-              </label>
-              <button
-                className="button button-primary"
-                type="button"
-                disabled={!approved || writeState.kind === 'executing'}
-                onClick={() => {
-                  if (authoritative.operationId !== null) onExecute(authoritative.operationId)
-                }}
-              >
-                この1件をファイル名変更する
-              </button>
-            </>
-          )}
+          {!recoveryCompleted &&
+            authoritative.approvalRequired &&
+            authoritative.operationId !== null && (
+              <>
+                <label className="manual-pak-approval">
+                  <input
+                    type="checkbox"
+                    checked={approved}
+                    onChange={(event) => setApproved(event.target.checked)}
+                  />
+                  表示された1件だけをファイル名変更することを確認しました
+                </label>
+                <button
+                  className="button button-primary"
+                  type="button"
+                  disabled={!approved || writeState.kind === 'executing'}
+                  onClick={() => {
+                    if (authoritative.operationId !== null) onExecute(authoritative.operationId)
+                  }}
+                >
+                  この1件をファイル名変更する
+                </button>
+              </>
+            )}
           {writeState.kind === 'executing' && (
             <p className="manual-pak-plan-safety">実行・検証中です…</p>
           )}
@@ -267,7 +284,7 @@ function InventoryRow({
 }: {
   readonly item: InventoryItem
   readonly canPreview: boolean
-  readonly previewPlan: ManualPakDisablePlan | undefined
+  readonly previewPlan: ManualPakPlan | undefined
   readonly onPreview: () => void
   readonly writeState: ManualPakWriteUiState
   readonly onPrepare: () => void
@@ -292,7 +309,9 @@ function InventoryRow({
           type="button"
           onClick={onPreview}
         >
-          無効化プランを確認
+          {item.relativePath.toLocaleLowerCase().endsWith('.pak.disabled')
+            ? '有効化プランを確認'
+            : '無効化プランを確認'}
         </button>
       )}
       {itemDiagnostics.length > 0 && (
@@ -495,11 +514,18 @@ function App(): JSX.Element {
     })
   }
 
-  const prepareManualPakWrite = async (itemId: string): Promise<void> => {
+  const prepareManualPakWrite = async (
+    itemId: string,
+    planKind: ManualPakPlan['kind']
+  ): Promise<void> => {
     if (candidateRoot === null) return
     setManualPakWriteState(itemId, { kind: 'preparing' })
     try {
-      const raw = await invoke<unknown>('prepare_manual_pak_disable', {
+      const command =
+        planKind === 'MANUAL_PAK_ENABLE_RENAME_PREVIEW'
+          ? 'prepare_manual_pak_enable'
+          : 'prepare_manual_pak_disable'
+      const raw = await invoke<unknown>(command, {
         request: { candidateRoot, selectedItemId: itemId }
       })
       const response = parseManualPakWriteResponse(raw)
@@ -509,10 +535,18 @@ function App(): JSX.Element {
     }
   }
 
-  const executeManualPakWrite = async (itemId: string, operationId: string): Promise<void> => {
+  const executeManualPakWrite = async (
+    itemId: string,
+    operationId: string,
+    planKind: ManualPakPlan['kind']
+  ): Promise<void> => {
     setManualPakWriteState(itemId, { kind: 'executing' })
     try {
-      const raw = await invoke<unknown>('execute_manual_pak_disable', {
+      const command =
+        planKind === 'MANUAL_PAK_ENABLE_RENAME_PREVIEW'
+          ? 'execute_manual_pak_enable'
+          : 'execute_manual_pak_disable'
+      const raw = await invoke<unknown>(command, {
         request: { operationId, approved: true }
       })
       const response = parseManualPakWriteResponse(raw)
@@ -585,10 +619,16 @@ function App(): JSX.Element {
     return counts
   }, [result])
   const isPartial = result !== undefined && (!result.complete || !result.inventory.complete)
-  const manualPakPlans = useMemo((): ReadonlyMap<string, ManualPakDisablePlan> => {
+  const manualPakPlans = useMemo((): ReadonlyMap<string, ManualPakPlan> => {
     if (result === undefined) return new Map()
     return new Map(
-      result.inventory.items.map((item) => [item.id, createManualPakDisablePlan(result, item.id)])
+      result.inventory.items.map((item) => {
+        const isDisabled = item.relativePath.toLocaleLowerCase().endsWith('.pak.disabled')
+        const plan = isDisabled
+          ? createManualPakEnablePlan(result, item.id)
+          : createManualPakDisablePlan(result, item.id)
+        return [item.id, plan] as const
+      })
     )
   }, [result])
 
@@ -985,8 +1025,16 @@ function App(): JSX.Element {
                         previewPlan={previewItemId === item.id ? plan : undefined}
                         onPreview={() => setPreviewItemId(item.id)}
                         writeState={manualPakWriteStates.get(item.id) ?? { kind: 'idle' }}
-                        onPrepare={() => prepareManualPakWrite(item.id)}
-                        onExecute={(operationId) => executeManualPakWrite(item.id, operationId)}
+                        onPrepare={() => {
+                          if (plan !== undefined) {
+                            void prepareManualPakWrite(item.id, plan.kind)
+                          }
+                        }}
+                        onExecute={(operationId) => {
+                          if (plan !== undefined) {
+                            void executeManualPakWrite(item.id, operationId, plan.kind)
+                          }
+                        }}
                       />
                     )
                   })}
