@@ -1016,7 +1016,12 @@ fn validate_native_root(
             .get("caseSensitive")
             .and_then(serde_json::Value::as_bool)
             == Some(false);
-    let path_ok = valid_path_evidence(&response.path_evidence, candidate_root);
+    let case_sensitive = response
+        .environment
+        .get("caseSensitive")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(true);
+    let path_ok = valid_path_evidence(&response.path_evidence, candidate_root, case_sensitive);
     if !host_ok
         || !environment_ok
         || !path_ok
@@ -1104,7 +1109,11 @@ fn has_exact_fields(value: &serde_json::Value, fields: &[&str]) -> bool {
 }
 
 #[cfg(windows)]
-fn valid_path_evidence(value: &serde_json::Value, candidate_root: &str) -> bool {
+fn valid_path_evidence(
+    value: &serde_json::Value,
+    candidate_root: &str,
+    case_sensitive: bool,
+) -> bool {
     if !has_exact_fields(
         value,
         &[
@@ -1154,7 +1163,8 @@ fn valid_path_evidence(value: &serde_json::Value, candidate_root: &str) -> bool 
     };
     if components.is_empty()
         || components.len() > 64
-        || components != final_components
+        || final_components.is_empty()
+        || final_components.len() > 64
         || drive.len() != 2
         || !drive.ends_with(':')
         || !drive.as_bytes()[0].is_ascii_alphabetic()
@@ -1166,17 +1176,56 @@ fn valid_path_evidence(value: &serde_json::Value, candidate_root: &str) -> bool 
         let Some(component) = component.as_str() else {
             return false;
         };
-        if component.is_empty()
-            || component.len() > 255
-            || !component.is_ascii()
-            || component.contains(['\\', '/', '"', ':'])
-            || component.bytes().any(|byte| byte < 0x20)
-        {
+        if !valid_path_component(component) {
             return false;
         }
         names.push(component);
     }
+    for component in final_components {
+        let Some(component) = component.as_str() else {
+            return false;
+        };
+        if !valid_path_component(component) {
+            return false;
+        }
+    }
+    if !path_components_match(components, final_components, case_sensitive) {
+        return false;
+    }
     format!("{drive}\\{}", names.join("\\")) == candidate_root
+}
+
+#[cfg(windows)]
+fn path_components_match(
+    components: &[serde_json::Value],
+    final_components: &[serde_json::Value],
+    case_sensitive: bool,
+) -> bool {
+    components.len() == final_components.len()
+        && components
+            .iter()
+            .zip(final_components)
+            .all(|(component, final_component)| {
+                let (Some(component), Some(final_component)) =
+                    (component.as_str(), final_component.as_str())
+                else {
+                    return false;
+                };
+                if case_sensitive {
+                    component == final_component
+                } else {
+                    component.eq_ignore_ascii_case(final_component)
+                }
+            })
+}
+
+#[cfg(windows)]
+fn valid_path_component(component: &str) -> bool {
+    !component.is_empty()
+        && component.len() <= 255
+        && component.is_ascii()
+        && !component.contains(['\\', '/', '"', ':'])
+        && component.bytes().all(|byte| byte >= 0x20)
 }
 
 #[cfg(windows)]
@@ -2042,6 +2091,101 @@ mod tests {
         assert!(!valid_native_mod_path(r"Pal\Saved\SaveGames\user.sav"));
         assert!(!valid_native_mod_path(
             r"Pal\Binaries\Win64\ue4ss\Mods\Example\arbitrary\deep\file.lua"
+        ));
+    }
+
+    #[cfg(windows)]
+    fn path_evidence_for_test(final_components: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "namespace": "DOS",
+            "drive": "D:",
+            "components": ["Steam", "steamapps", "common", "Palworld"],
+            "finalNameComponents": final_components,
+            "finalNameAvailable": true,
+            "finalNameMatches": true,
+            "aliasSubstitution": false,
+            "unicodeAmbiguity": false
+        })
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn valid_path_evidence_allows_only_ascii_case_differences_on_case_insensitive_hosts() {
+        let candidate = r"D:\Steam\steamapps\common\Palworld";
+        assert!(valid_path_evidence(
+            &path_evidence_for_test(serde_json::json!([
+                "steam",
+                "steamapps",
+                "common",
+                "Palworld"
+            ])),
+            candidate,
+            false
+        ));
+        assert!(valid_path_evidence(
+            &path_evidence_for_test(serde_json::json!([
+                "STEAM",
+                "STEAMAPPS",
+                "COMMON",
+                "PALWORLD"
+            ])),
+            candidate,
+            false
+        ));
+        assert!(!valid_path_evidence(
+            &path_evidence_for_test(serde_json::json!([
+                "Steam2",
+                "steamapps",
+                "common",
+                "Palworld"
+            ])),
+            candidate,
+            false
+        ));
+        assert!(!valid_path_evidence(
+            &path_evidence_for_test(serde_json::json!([
+                "Steam",
+                "steam-apps",
+                "common",
+                "Palworld"
+            ])),
+            candidate,
+            false
+        ));
+        assert!(!valid_path_evidence(
+            &path_evidence_for_test(serde_json::json!(["Steam", "steamapps", "common"])),
+            candidate,
+            false
+        ));
+        assert!(!valid_path_evidence(
+            &path_evidence_for_test(serde_json::json!([
+                "steam",
+                "steamapps",
+                "common",
+                "bad\\name"
+            ])),
+            candidate,
+            false
+        ));
+        assert!(!valid_path_evidence(
+            &path_evidence_for_test(serde_json::json!([
+                "steam",
+                "steamapps",
+                "common",
+                "Palwörld"
+            ])),
+            candidate,
+            false
+        ));
+        assert!(!valid_path_evidence(
+            &path_evidence_for_test(serde_json::json!([
+                "steam",
+                "steamapps",
+                "common",
+                "palworld"
+            ])),
+            candidate,
+            true
         ));
     }
 
