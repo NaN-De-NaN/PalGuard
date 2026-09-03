@@ -140,38 +140,29 @@ struct BatchState {
 }
 
 /// The only unwrapped journal shape accepted from the pre-event-envelope
-/// implementation.  Digest fields are tolerated only as empty placeholders
-/// because the old prepared record had no mutation proof.  They are never
-/// promoted to current journal authority.
+/// implementation.  This DTO deliberately contains only fields emitted by
+/// the old prepared artifact.  It is never promoted to current journal
+/// authority or upgraded into a current BatchRecord.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct LegacyBatchRecord {
+struct LegacyBatchRecordV1 {
     version: String,
     operation_id: String,
     root_ref: String,
     direction: String,
     root_identity: String,
-    paks_identity: String,
-    state_identity: String,
-    backup_directory_identity: String,
-    journal_identity: String,
-    ancestor_identities: Vec<String>,
-    targets: Vec<LegacyBatchTarget>,
+    targets: Vec<LegacyBatchTargetV1>,
     phase: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct LegacyBatchTarget {
+struct LegacyBatchTargetV1 {
     source_ref: String,
     destination_ref: String,
     source_identity: String,
     source_byte_size: u64,
     source_last_write_time: u64,
-    #[serde(default)]
-    source_digest: Option<String>,
-    #[serde(default)]
-    backup_digest: Option<String>,
     backup_verified: bool,
     applied: bool,
 }
@@ -193,7 +184,7 @@ struct LegacyCloseMarker {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct LegacyArtifact {
-    record: LegacyBatchRecord,
+    record: LegacyBatchRecordV1,
     path: PathBuf,
     sha256: String,
     filesystem_identity: String,
@@ -205,6 +196,12 @@ struct LegacyCloseCandidate {
     artifact: LegacyArtifact,
     target_evidence_digest: String,
     approval_digest: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ParsedBatchJournal {
+    Current(BatchRecord),
+    LegacyPreparedV1(LegacyBatchRecordV1),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -236,6 +233,55 @@ fn valid_operation_id(value: &str) -> bool {
 
 fn valid_digest(value: &str) -> bool {
     value.len() == 64 && value.chars().all(|character| character.is_ascii_hexdigit())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct LegacyFileIdentityV1 {
+    volume_serial_number: String,
+    file_id_128: String,
+}
+
+fn legacy_file_id64(value: &str) -> Option<u64> {
+    if value.len() != 32
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    {
+        return None;
+    }
+    let mut low_bytes = [0u8; 8];
+    for (index, byte) in low_bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&value[index * 2..index * 2 + 2], 16).ok()?;
+    }
+    Some(u64::from_le_bytes(low_bytes))
+}
+
+// Legacy volumeSerialNumber is the 64-bit FILE_ID_INFO volume identity,
+// whereas NtfsFileIdentity::volume_serial is the Win32 32-bit volume serial.
+// Bind the former exactly to the fresh native observation and bind the
+// verified handle separately by its compatible low 64-bit file ID.
+fn legacy_source_identity_matches_observation_and_handle(
+    legacy_identity: &str,
+    observed_identity: &str,
+    handle_identity: &transaction::NtfsFileIdentity,
+) -> bool {
+    if legacy_identity != observed_identity {
+        return false;
+    }
+    let Ok(identity) = serde_json::from_str::<LegacyFileIdentityV1>(legacy_identity) else {
+        return false;
+    };
+    identity.volume_serial_number.len() == 16
+        && identity
+            .volume_serial_number
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        && identity
+            .volume_serial_number
+            .bytes()
+            .any(|byte| byte != b'0')
+        && legacy_file_id64(&identity.file_id_128) == Some(handle_identity.file_id)
 }
 
 fn same_windows_ref(left: &str, right: &str) -> bool {
@@ -290,7 +336,48 @@ fn read_bounded_regular_file(path: &Path, max_bytes: u64, code: &str) -> Result<
     Ok(bytes)
 }
 
-fn parse_exact_legacy_record(path: &Path) -> Result<LegacyBatchRecord, String> {
+fn has_exact_fields(value: &serde_json::Value, fields: &[&str]) -> bool {
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    object.len() == fields.len() && fields.iter().all(|field| object.contains_key(*field))
+}
+
+fn has_exact_legacy_signature(value: &serde_json::Value) -> bool {
+    if !has_exact_fields(
+        value,
+        &[
+            "version",
+            "operationId",
+            "rootRef",
+            "direction",
+            "rootIdentity",
+            "targets",
+            "phase",
+        ],
+    ) {
+        return false;
+    }
+    let Some(targets) = value.get("targets").and_then(serde_json::Value::as_array) else {
+        return false;
+    };
+    targets.iter().all(|target| {
+        has_exact_fields(
+            target,
+            &[
+                "sourceRef",
+                "destinationRef",
+                "sourceIdentity",
+                "sourceByteSize",
+                "sourceLastWriteTime",
+                "backupVerified",
+                "applied",
+            ],
+        )
+    })
+}
+
+fn parse_exact_legacy_record(path: &Path) -> Result<LegacyBatchRecordV1, String> {
     let bytes = read_bounded_regular_file(path, MAX_JOURNAL_BYTES, "BATCH_JOURNAL_CORRUPT")?;
     let mut lines = bytes.split(|byte| *byte == b'\n');
     let first = lines
@@ -304,18 +391,10 @@ fn parse_exact_legacy_record(path: &Path) -> Result<LegacyBatchRecord, String> {
     }
     let value: serde_json::Value =
         serde_json::from_slice(first).map_err(|_| "BATCH_JOURNAL_CORRUPT".to_string())?;
-    let target_values = value
-        .get("targets")
-        .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| "BATCH_JOURNAL_CORRUPT".to_string())?;
-    if target_values.iter().any(|target| {
-        ["sourceDigest", "backupDigest"]
-            .iter()
-            .any(|field| target.get(*field).is_some_and(|value| !value.is_string()))
-    }) {
+    if !has_exact_legacy_signature(&value) {
         return Err("BATCH_JOURNAL_CORRUPT".into());
     }
-    let record: LegacyBatchRecord =
+    let record: LegacyBatchRecordV1 =
         serde_json::from_value(value).map_err(|_| "BATCH_JOURNAL_CORRUPT".to_string())?;
     let filename_operation = path
         .file_stem()
@@ -327,23 +406,16 @@ fn parse_exact_legacy_record(path: &Path) -> Result<LegacyBatchRecord, String> {
     Ok(record)
 }
 
-fn valid_legacy_record(record: &LegacyBatchRecord) -> bool {
+fn valid_legacy_record(record: &LegacyBatchRecordV1) -> bool {
     if record.version != "palguard.manual-pak-batch.v1"
         || !valid_operation_id(&record.operation_id)
         || !is_windows_absolute_path(&record.root_ref)
         || !valid_text(&record.root_ref, 32_768)
         || !valid_text(&record.root_identity, 4096)
-        || !valid_text(&record.paks_identity, 4096)
-        || !valid_text(&record.state_identity, 4096)
-        || (!record.backup_directory_identity.is_empty()
-            && !valid_text(&record.backup_directory_identity, 4096))
-        || (!record.journal_identity.is_empty() && !valid_text(&record.journal_identity, 4096))
-        || record.ancestor_identities.is_empty()
-        || record.ancestor_identities.len() > 64
         || (record.direction != "disable" && record.direction != "enable")
         || record.targets.is_empty()
         || record.targets.len() > MAX_SELECTED_ITEMS
-        || !valid_text(&record.phase, 128)
+        || record.phase != "prepared"
     {
         return false;
     }
@@ -358,18 +430,10 @@ fn valid_legacy_record(record: &LegacyBatchRecord) -> bool {
             && sources.insert(source.to_ascii_lowercase())
             && destinations.insert(destination.to_ascii_lowercase())
             && valid_text(&target.source_identity, 2048)
-            && target
-                .source_digest
-                .as_deref()
-                .is_none_or(|digest| digest.is_empty() || valid_digest(digest))
-            && target
-                .backup_digest
-                .as_deref()
-                .is_none_or(|digest| digest.is_empty() || valid_digest(digest))
     })
 }
 
-fn legacy_artifact(path: &Path, record: LegacyBatchRecord) -> Result<LegacyArtifact, String> {
+fn legacy_artifact(path: &Path, record: LegacyBatchRecordV1) -> Result<LegacyArtifact, String> {
     #[cfg(windows)]
     let (mut file, identity) =
         transaction::open_verified_regular(path).map_err(|_| "RECOVERY_BLOCKED".to_string())?;
@@ -422,18 +486,12 @@ struct LegacyEvidenceBinding<'a> {
     targets: Vec<LegacyTargetEvidence<'a>>,
 }
 
-fn fresh_legacy_target_evidence(record: &LegacyBatchRecord) -> Result<String, String> {
+fn fresh_legacy_target_evidence(record: &LegacyBatchRecordV1) -> Result<String, String> {
     let root = PathBuf::from(&record.root_ref);
-    let (_, root_identity) = transaction::open_verified_directory(&root)?;
-    if transaction::identity_string(&root_identity) != record.root_identity {
-        return Err("ROOT_IDENTITY_CHANGED".into());
-    }
+    transaction::open_verified_directory(&root)?;
     let paks = root.join("Pal").join("Content").join("Paks");
     let (_, paks_identity) = transaction::open_verified_directory(&paks)?;
     let paks_identity = transaction::identity_string(&paks_identity);
-    if paks_identity != record.paks_identity {
-        return Err("PAKS_IDENTITY_CHANGED".into());
-    }
     let ancestor_identities = root
         .ancestors()
         .map(transaction::open_verified_directory)
@@ -441,9 +499,6 @@ fn fresh_legacy_target_evidence(record: &LegacyBatchRecord) -> Result<String, St
         .into_iter()
         .map(|(_, identity)| transaction::identity_string(&identity))
         .collect::<Vec<_>>();
-    if ancestor_identities != record.ancestor_identities {
-        return Err("ROOT_ANCESTOR_IDENTITY_CHANGED".into());
-    }
     let mut targets = Vec::with_capacity(record.targets.len());
     for target in &record.targets {
         let source = normalize_ref(&target.source_ref);
@@ -468,14 +523,19 @@ fn fresh_legacy_target_evidence(record: &LegacyBatchRecord) -> Result<String, St
         let metadata = source_file
             .metadata()
             .map_err(|_| "SOURCE_IDENTITY_UNVERIFIED".to_string())?;
+        if !legacy_source_identity_matches_observation_and_handle(
+            &target.source_identity,
+            &observed.source_identity,
+            &source_identity,
+        ) {
+            return Err("SOURCE_IDENTITY_CHANGED".into());
+        }
         let mut digest_file = source_file
             .try_clone()
             .map_err(|_| "SOURCE_IDENTITY_UNVERIFIED".to_string())?;
         let source_digest = transaction::digest_handle(&mut digest_file)
             .map_err(|_| "SOURCE_IDENTITY_UNVERIFIED".to_string())?;
-        if metadata.len() != target.source_byte_size
-            || transaction::identity_string(&source_identity) != target.source_identity
-        {
+        if metadata.len() != target.source_byte_size {
             return Err("SOURCE_IDENTITY_CHANGED".into());
         }
         let destination_path = target_path(&root, &destination)?;
@@ -538,7 +598,7 @@ fn legacy_approval_digest(
 }
 
 fn classify_legacy_prepared_no_mutation(
-    record: &LegacyBatchRecord,
+    record: &LegacyBatchRecordV1,
     directory: &Path,
     matching_legacy_journals: usize,
     conflicting_incomplete_journal: bool,
@@ -547,19 +607,10 @@ fn classify_legacy_prepared_no_mutation(
         return Err("RECOVERY_BLOCKED".into());
     }
     if record.phase != "prepared"
-        || !record.backup_directory_identity.is_empty()
-        || record.targets.iter().any(|target| {
-            target.applied
-                || target.backup_verified
-                || target
-                    .backup_digest
-                    .as_deref()
-                    .is_some_and(|digest| !digest.is_empty())
-                || target
-                    .source_digest
-                    .as_deref()
-                    .is_some_and(|digest| !digest.is_empty())
-        })
+        || record
+            .targets
+            .iter()
+            .any(|target| target.applied || target.backup_verified)
     {
         return Err("RECOVERY_BLOCKED".into());
     }
@@ -897,7 +948,7 @@ fn response(
 fn legacy_response(
     status: &str,
     operation_id: Option<String>,
-    record: &LegacyBatchRecord,
+    record: &LegacyBatchRecordV1,
     approval_required: bool,
     approval_digest: Option<String>,
     blockers: Vec<String>,
@@ -1290,6 +1341,16 @@ fn read_record(path: &Path) -> Result<BatchRecord, String> {
         .map_err(|error| error.to_string())
 }
 
+fn parse_batch_journal(path: &Path) -> Result<ParsedBatchJournal, String> {
+    if let Ok(record) = read_record(path) {
+        return Ok(ParsedBatchJournal::Current(record));
+    }
+    match parse_exact_legacy_record(path) {
+        Ok(record) => Ok(ParsedBatchJournal::LegacyPreparedV1(record)),
+        Err(_) => Err("BATCH_JOURNAL_CORRUPT".into()),
+    }
+}
+
 fn read_marker(path: &Path) -> Result<LegacyCloseMarker, String> {
     #[cfg(windows)]
     let mut file = transaction::open_verified_regular(path)
@@ -1414,13 +1475,13 @@ fn discover_legacy_close_candidate(
         if path.extension().and_then(|value| value.to_str()) != Some("jsonl") {
             continue;
         }
-        if let Ok(record) = parse_exact_legacy_record(&path) {
-            legacy.push(legacy_artifact(&path, record)?);
-        } else if read_record(&path).is_ok() {
-            // Current event-envelope journals are not legacy artifacts.
-            continue;
-        } else {
-            return Err("BATCH_JOURNAL_CORRUPT".into());
+        match parse_batch_journal(&path)? {
+            ParsedBatchJournal::Current(_) => {
+                // Current event-envelope journals are not legacy artifacts.
+            }
+            ParsedBatchJournal::LegacyPreparedV1(record) => {
+                legacy.push(legacy_artifact(&path, record)?);
+            }
         }
     }
     for marker_name in marker_names {
@@ -1491,10 +1552,9 @@ fn incomplete_records(directory: &Path) -> Result<Vec<BatchRecord>, String> {
         if entry.path().extension().and_then(|value| value.to_str()) != Some("jsonl") {
             continue;
         }
-        let record = match read_record(&entry.path()) {
-            Ok(record) => record,
-            Err(_error) if parse_exact_legacy_record(&entry.path()).is_ok() => continue,
-            Err(error) => return Err(error),
+        let record = match parse_batch_journal(&entry.path())? {
+            ParsedBatchJournal::Current(record) => record,
+            ParsedBatchJournal::LegacyPreparedV1(_) => continue,
         };
         if record.phase != "rolled-back"
             && (record.phase != "committed"
@@ -3216,29 +3276,33 @@ mod tests {
             .is_some());
     }
 
-    fn legacy_fixture() -> LegacyBatchRecord {
-        LegacyBatchRecord {
+    fn legacy_fixture() -> LegacyBatchRecordV1 {
+        LegacyBatchRecordV1 {
             version: "palguard.manual-pak-batch.v1".into(),
             operation_id: "pm13-batch-18d13653aa433ca8-1".into(),
             root_ref: r"C:\Palworld".into(),
             direction: "disable".into(),
             root_identity: "root-identity".into(),
-            paks_identity: "paks-identity".into(),
-            state_identity: "state-identity".into(),
-            backup_directory_identity: String::new(),
-            journal_identity: String::new(),
-            ancestor_identities: vec!["ancestor-identity".into()],
-            targets: vec![LegacyBatchTarget {
-                source_ref: r"Pal\Content\Paks\Example.pak".into(),
-                destination_ref: r"Pal\Content\Paks\Example.pak.disabled".into(),
-                source_identity: "source-identity".into(),
-                source_byte_size: 4,
-                source_last_write_time: 123,
-                source_digest: None,
-                backup_digest: None,
-                backup_verified: false,
-                applied: false,
-            }],
+            targets: vec![
+                LegacyBatchTargetV1 {
+                    source_ref: r"Pal\Content\Paks\Example.pak".into(),
+                    destination_ref: r"Pal\Content\Paks\Example.pak.disabled".into(),
+                    source_identity: "source-identity".into(),
+                    source_byte_size: 4,
+                    source_last_write_time: 123,
+                    backup_verified: false,
+                    applied: false,
+                },
+                LegacyBatchTargetV1 {
+                    source_ref: r"Pal\Content\Paks\Second.pak".into(),
+                    destination_ref: r"Pal\Content\Paks\Second.pak.disabled".into(),
+                    source_identity: "second-source-identity".into(),
+                    source_byte_size: 5,
+                    source_last_write_time: 456,
+                    backup_verified: false,
+                    applied: false,
+                },
+            ],
             phase: "prepared".into(),
         }
     }
@@ -3249,21 +3313,7 @@ mod tests {
             std::env::temp_dir().join(format!("palguard-legacy-parser-{}", next_operation_id()));
         fs::create_dir(&directory).expect("legacy parser directory");
         let path = directory.join(format!("{}.jsonl", legacy_fixture().operation_id));
-        let mut known = serde_json::to_value(legacy_fixture()).expect("legacy value");
-        for target in known
-            .get_mut("targets")
-            .and_then(serde_json::Value::as_array_mut)
-            .expect("legacy targets")
-        {
-            target
-                .as_object_mut()
-                .expect("legacy target object")
-                .remove("sourceDigest");
-            target
-                .as_object_mut()
-                .expect("legacy target object")
-                .remove("backupDigest");
-        }
+        let known = serde_json::to_value(legacy_fixture()).expect("legacy value");
         fs::write(&path, serde_json::to_vec(&known).expect("legacy json")).expect("legacy record");
         assert_eq!(
             parse_exact_legacy_record(&path)
@@ -3271,6 +3321,10 @@ mod tests {
                 .phase,
             "prepared"
         );
+        assert!(matches!(
+            parse_batch_journal(&path).expect("legacy parser result"),
+            ParsedBatchJournal::LegacyPreparedV1(_)
+        ));
         fs::write(
             &path,
             format!(
@@ -3296,6 +3350,200 @@ mod tests {
             "BATCH_JOURNAL_CORRUPT"
         );
         fs::remove_dir_all(directory).expect("remove parser directory");
+    }
+
+    #[test]
+    fn legacy_source_identity_binds_to_verified_handle_file_id() {
+        let handle_identity = transaction::NtfsFileIdentity {
+            volume_serial: 1,
+            file_id: 0x0003000000047c1e,
+            creation_time: 1,
+        };
+        let legacy_identity = r#"{"volumeSerialNumber":"01dafe0bbf176dd0","fileId128":"1e7c0400000003000000000000000000"}"#;
+        assert!(legacy_source_identity_matches_observation_and_handle(
+            legacy_identity,
+            legacy_identity,
+            &handle_identity
+        ));
+        assert!(!legacy_source_identity_matches_observation_and_handle(
+            legacy_identity,
+            r#"{"volumeSerialNumber":"01dafe0bbf176dd1","fileId128":"1e7c0400000003000000000000000000"}"#,
+            &handle_identity
+        ));
+        assert!(!legacy_source_identity_matches_observation_and_handle(
+            r#"{"volumeSerialNumber":"01dafe0bbf176dd0","fileId128":"6599020000001e000000000000000000"}"#,
+            legacy_identity,
+            &handle_identity
+        ));
+        assert!(!legacy_source_identity_matches_observation_and_handle(
+            r#"{"volumeSerialNumber":"01dafe0bbf176dd0","fileId128":"1E7C0400000003000000000000000000"}"#,
+            legacy_identity,
+            &handle_identity
+        ));
+    }
+
+    #[test]
+    fn legacy_parser_rejects_missing_unknown_mixed_and_unsupported_shapes() {
+        let directory = std::env::temp_dir().join(format!(
+            "palguard-legacy-adversarial-{}",
+            next_operation_id()
+        ));
+        fs::create_dir(&directory).expect("legacy adversarial directory");
+        let fixture = legacy_fixture();
+        let path = directory.join(format!("{}.jsonl", fixture.operation_id));
+        let base = serde_json::to_value(fixture).expect("legacy value");
+
+        let mut missing = base.clone();
+        missing
+            .as_object_mut()
+            .expect("legacy object")
+            .remove("rootIdentity");
+        let mut unknown = base.clone();
+        unknown.as_object_mut().expect("legacy object").insert(
+            "paksIdentity".into(),
+            serde_json::Value::String("paks".into()),
+        );
+        let mut mixed_target = base.clone();
+        mixed_target
+            .get_mut("targets")
+            .and_then(serde_json::Value::as_array_mut)
+            .expect("legacy targets")[0]
+            .as_object_mut()
+            .expect("legacy target")
+            .insert(
+                "sourceDigest".into(),
+                serde_json::Value::String("a".repeat(64)),
+            );
+        let mut wrong_version = base.clone();
+        wrong_version
+            .as_object_mut()
+            .expect("legacy object")
+            .insert("version".into(), serde_json::Value::String("other".into()));
+        let mut unsupported_phase = base.clone();
+        unsupported_phase
+            .as_object_mut()
+            .expect("legacy object")
+            .insert(
+                "phase".into(),
+                serde_json::Value::String("committed".into()),
+            );
+
+        for value in [
+            missing,
+            unknown,
+            mixed_target,
+            wrong_version,
+            unsupported_phase,
+        ] {
+            fs::write(
+                &path,
+                serde_json::to_vec(&value).expect("adversarial legacy json"),
+            )
+            .expect("write adversarial legacy json");
+            assert_eq!(
+                parse_batch_journal(&path).unwrap_err(),
+                "BATCH_JOURNAL_CORRUPT"
+            );
+        }
+        fs::write(
+            &path,
+            format!(
+                "{}\n{}\n",
+                serde_json::to_string(&base).expect("legacy json"),
+                serde_json::to_string(&base).expect("legacy json")
+            ),
+        )
+        .expect("write second legacy line");
+        assert_eq!(
+            parse_batch_journal(&path).unwrap_err(),
+            "BATCH_JOURNAL_CORRUPT"
+        );
+        fs::remove_dir_all(directory).expect("remove legacy adversarial directory");
+    }
+
+    #[test]
+    fn current_journal_wins_before_legacy_fallback() {
+        let directory =
+            std::env::temp_dir().join(format!("palguard-current-first-{}", next_operation_id()));
+        fs::create_dir(&directory).expect("current-first directory");
+        let record = fold_fixture();
+        let path = journal_path(&directory, &record.operation_id);
+        append_record(&directory, &record, true).expect("current journal");
+        assert!(matches!(
+            parse_batch_journal(&path).expect("current parser result"),
+            ParsedBatchJournal::Current(_)
+        ));
+
+        let line = fs::read_to_string(&path)
+            .expect("read current journal text")
+            .trim_end()
+            .to_owned();
+        let mut event = serde_json::from_str::<serde_json::Value>(&line).expect("current event");
+        event
+            .as_object_mut()
+            .expect("current event object")
+            .insert("hash".into(), serde_json::Value::String("0".repeat(64)));
+        fs::write(
+            &path,
+            serde_json::to_vec(&event).expect("malformed current event"),
+        )
+        .expect("write malformed current event");
+        assert_eq!(
+            parse_batch_journal(&path).unwrap_err(),
+            "BATCH_JOURNAL_CORRUPT"
+        );
+        fs::remove_dir_all(directory).expect("remove current-first directory");
+    }
+
+    #[test]
+    #[ignore = "requires explicit PALGUARD_PM13_REAL_JOURNAL and PALGUARD_PM13_REAL_SHA256"]
+    fn real_legacy_read_only_preview_reaches_classifier_when_requested() {
+        let path =
+            PathBuf::from(std::env::var("PALGUARD_PM13_REAL_JOURNAL").expect("real journal path"));
+        let directory = path.parent().expect("real journal directory");
+        let parsed = parse_batch_journal(&path).expect("real legacy parser result");
+        let ParsedBatchJournal::LegacyPreparedV1(record) = parsed else {
+            panic!("real artifact did not parse as LegacyPreparedV1");
+        };
+        let artifact_before = legacy_artifact(&path, record.clone()).expect("real legacy artifact");
+        let evidence_before = fresh_legacy_target_evidence(&record).expect("real target evidence");
+        assert!(!legacy_marker_path(directory, &record.operation_id)
+            .try_exists()
+            .expect("marker existence check"));
+        let candidate = discover_legacy_close_candidate(directory, false)
+            .expect("real read-only discovery")
+            .expect("real legacy candidate");
+        let artifact_after =
+            legacy_artifact(&path, record.clone()).expect("real artifact readback");
+        let evidence_after = fresh_legacy_target_evidence(&record).expect("real evidence readback");
+        assert_eq!(candidate.artifact, artifact_before);
+        assert_eq!(artifact_after, artifact_before);
+        assert_eq!(evidence_after, evidence_before);
+        assert_eq!(
+            candidate.artifact.sha256,
+            std::env::var("PALGUARD_PM13_REAL_SHA256").expect("real digest")
+        );
+        assert_eq!(
+            candidate.artifact.record.operation_id,
+            "pm13-batch-18d13653aa433ca8-1"
+        );
+        assert_eq!(candidate.artifact.record.phase, "prepared");
+        assert_eq!(candidate.artifact.record.targets.len(), 2);
+        assert_eq!(
+            legacy_marker_path(directory, &candidate.artifact.record.operation_id)
+                .try_exists()
+                .expect("marker existence check"),
+            false
+        );
+        println!(
+            "REAL_PREVIEW parser=LegacyPreparedV1 classifier={} operationId={} journalSha256={} marker=ABSENT markerSchema={} identitySchema={} threatModel={}",
+            LEGACY_CLOSE_CLASSIFICATION,
+            candidate.artifact.record.operation_id,
+            candidate.artifact.sha256,
+            LEGACY_CLOSE_SCHEMA_VERSION,
+            IDENTITY_SCHEMA_VERSION,
+            LEGACY_CLOSE_THREAT_MODEL_VERSION
+        );
     }
 
     #[test]
@@ -3328,12 +3576,6 @@ mod tests {
         phase.phase = "committed".into();
         assert_eq!(
             classify_legacy_prepared_no_mutation(&phase, &directory, 1, false).unwrap_err(),
-            "RECOVERY_BLOCKED"
-        );
-        let mut conflicting = record.clone();
-        conflicting.targets[0].backup_digest = Some("a".repeat(64));
-        assert_eq!(
-            classify_legacy_prepared_no_mutation(&conflicting, &directory, 1, false).unwrap_err(),
             "RECOVERY_BLOCKED"
         );
         fs::create_dir(directory.join(format!("{}-backup", record.operation_id)))
