@@ -4,6 +4,8 @@ export type ManualPakBatchStatus =
   | 'rolled-back'
   | 'recovery-required'
   | 'recovery-completed'
+  | 'legacy-close-plan'
+  | 'legacy-closed'
   | 'blocked'
 
 export interface ManualPakBatchTarget {
@@ -13,7 +15,7 @@ export interface ManualPakBatchTarget {
 
 export interface ManualPakBatchResponse {
   readonly status: ManualPakBatchStatus
-  readonly actionKind: 'batch' | 'batch-recovery' | 'none'
+  readonly actionKind: 'batch' | 'batch-recovery' | 'legacy-close' | 'none'
   readonly operationId: string | null
   readonly direction: 'disable' | 'enable'
   readonly selectedCount: number
@@ -52,12 +54,19 @@ function isStatus(value: unknown): value is ManualPakBatchStatus {
     value === 'rolled-back' ||
     value === 'recovery-required' ||
     value === 'recovery-completed' ||
+    value === 'legacy-close-plan' ||
+    value === 'legacy-closed' ||
     value === 'blocked'
   )
 }
 
 function isActionKind(value: unknown): value is ManualPakBatchResponse['actionKind'] {
-  return value === 'batch' || value === 'batch-recovery' || value === 'none'
+  return (
+    value === 'batch' ||
+    value === 'batch-recovery' ||
+    value === 'legacy-close' ||
+    value === 'none'
+  )
 }
 
 function isDirection(value: unknown): value is ManualPakBatchResponse['direction'] {

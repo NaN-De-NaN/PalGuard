@@ -525,9 +525,11 @@ function ManualPakBatchControls({
       {response !== undefined && (
         <div className="manual-pak-batch-preview" aria-live="polite">
           <strong>
-            {response.status === 'recovery-required'
-              ? '復旧が必要です'
-              : 'backend authoritative batch preview'}
+            {response.status === 'legacy-close-plan'
+              ? '旧形式の未完了記録を安全に閉じます'
+              : response.status === 'recovery-required'
+                ? '復旧が必要です'
+                : 'backend authoritative batch preview'}
           </strong>
           <p>
             {response.selectedCount}件 · {response.direction === 'disable' ? '無効化' : '有効化'} ·
@@ -551,16 +553,26 @@ function ManualPakBatchControls({
               }}
               disabled={state.kind === 'executing'}
             >
-              表示された{response.selectedCount}件だけを変更する
+              {response.actionKind === 'legacy-close'
+                ? '旧記録を安全に閉じる'
+                : '表示された' + response.selectedCount + '件だけを変更する'}
             </button>
           )}
           {state.kind === 'executing' && (
-            <p className="manual-pak-plan-safety">Backup・適用・検証中です…</p>
+            <p className="manual-pak-plan-safety">
+              {response.actionKind === 'legacy-close'
+                ? '旧journalの再検証とclose marker作成中です…'
+                : 'Backup・適用・検証中です…'}
+            </p>
           )}
-          {state.kind === 'result' && response.status !== 'prepared' && (
+          {state.kind === 'result' &&
+            response.status !== 'prepared' &&
+            response.status !== 'legacy-close-plan' && (
             <p className={`manual-pak-write-result manual-pak-write-result-${response.status}`}>
               {response.status === 'committed'
                 ? `✓ ${response.selectedCount}件を${response.direction === 'disable' ? '無効化' : '有効化'}しました。Transaction: COMMITTED`
+                : response.status === 'legacy-closed'
+                  ? '旧形式の未完了記録を閉じました。対象ファイルは変更していません。'
                 : response.status === 'rolled-back'
                   ? '変更はロールバックされました。'
                   : response.status === 'recovery-completed'

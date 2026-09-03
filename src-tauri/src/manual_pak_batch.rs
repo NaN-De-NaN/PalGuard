@@ -29,6 +29,10 @@ const RESIDUAL_PROCESS_START_MICRORACE: &str = "RESIDUAL_PROCESS_START_MICRORACE
 const JOURNAL_SCHEMA_VERSION: u32 = 1;
 const IDENTITY_SCHEMA_VERSION: u32 = 1;
 const THREAT_MODEL_VERSION: &str = "pm13-ntfs-batch-v1";
+const LEGACY_CLOSE_SCHEMA_VERSION: u32 = 1;
+const LEGACY_CLOSE_CLASSIFICATION: &str = "LEGACY_PREPARED_NO_MUTATION";
+const LEGACY_CLOSE_THREAT_MODEL_VERSION: &str = "pm13-legacy-close-v1";
+const LEGACY_CLOSE_SUFFIX: &str = ".legacy-close.json";
 static BATCH_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Deserialize)]
@@ -76,6 +80,7 @@ pub(crate) struct PendingManualPakBatch {
     pub operation_id: String,
     pub state_directory: PathBuf,
     pub recovery: bool,
+    pub legacy_close: bool,
     pub approval_digest: String,
 }
 
@@ -134,6 +139,74 @@ struct BatchState {
     next_index: usize,
 }
 
+/// The only unwrapped journal shape accepted from the pre-event-envelope
+/// implementation.  Digest fields are tolerated only as empty placeholders
+/// because the old prepared record had no mutation proof.  They are never
+/// promoted to current journal authority.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct LegacyBatchRecord {
+    version: String,
+    operation_id: String,
+    root_ref: String,
+    direction: String,
+    root_identity: String,
+    paks_identity: String,
+    state_identity: String,
+    backup_directory_identity: String,
+    journal_identity: String,
+    ancestor_identities: Vec<String>,
+    targets: Vec<LegacyBatchTarget>,
+    phase: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct LegacyBatchTarget {
+    source_ref: String,
+    destination_ref: String,
+    source_identity: String,
+    source_byte_size: u64,
+    source_last_write_time: u64,
+    #[serde(default)]
+    source_digest: Option<String>,
+    #[serde(default)]
+    backup_digest: Option<String>,
+    backup_verified: bool,
+    applied: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct LegacyCloseMarker {
+    schema_version: u32,
+    operation_id: String,
+    classification: String,
+    legacy_journal_sha256: String,
+    legacy_journal_filesystem_identity: String,
+    legacy_journal_size: u64,
+    root_identity: String,
+    target_evidence_digest: String,
+    identity_schema_version: u32,
+    threat_model_version: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LegacyArtifact {
+    record: LegacyBatchRecord,
+    path: PathBuf,
+    sha256: String,
+    filesystem_identity: String,
+    size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LegacyCloseCandidate {
+    artifact: LegacyArtifact,
+    target_evidence_digest: String,
+    approval_digest: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum JournalError {
     Invalid(String),
@@ -163,6 +236,345 @@ fn valid_operation_id(value: &str) -> bool {
 
 fn valid_digest(value: &str) -> bool {
     value.len() == 64 && value.chars().all(|character| character.is_ascii_hexdigit())
+}
+
+fn same_windows_ref(left: &str, right: &str) -> bool {
+    normalize_ref(left).eq_ignore_ascii_case(&normalize_ref(right))
+}
+
+fn is_windows_absolute_path(value: &str) -> bool {
+    Path::new(value).is_absolute()
+        || (value.len() >= 3
+            && value.as_bytes()[0].is_ascii_alphabetic()
+            && value.as_bytes()[1] == b':'
+            && matches!(value.as_bytes()[2], b'\\' | b'/'))
+}
+
+fn legacy_marker_path(directory: &Path, operation_id: &str) -> PathBuf {
+    directory.join(format!("{operation_id}{LEGACY_CLOSE_SUFFIX}"))
+}
+
+fn legacy_marker_name(operation_id: &str) -> String {
+    format!("{operation_id}{LEGACY_CLOSE_SUFFIX}")
+}
+
+fn sha256_bytes(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn read_bounded_regular_file(path: &Path, max_bytes: u64, code: &str) -> Result<Vec<u8>, String> {
+    #[cfg(windows)]
+    let mut file = transaction::open_verified_regular(path)
+        .map_err(|_| code.to_string())?
+        .0;
+    #[cfg(not(windows))]
+    let mut file = {
+        let metadata = fs::symlink_metadata(path).map_err(|_| code.to_string())?;
+        if metadata.file_type().is_symlink() {
+            return Err(code.into());
+        }
+        File::open(path).map_err(|_| code.to_string())?
+    };
+    let metadata = file.metadata().map_err(|_| code.to_string())?;
+    if !metadata.is_file() || metadata.len() > max_bytes {
+        return Err(code.into());
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.read_to_end(&mut bytes).map_err(|_| code.to_string())?;
+    Ok(bytes)
+}
+
+fn parse_exact_legacy_record(path: &Path) -> Result<LegacyBatchRecord, String> {
+    let bytes = read_bounded_regular_file(path, MAX_JOURNAL_BYTES, "BATCH_JOURNAL_CORRUPT")?;
+    let mut lines = bytes.split(|byte| *byte == b'\n');
+    let first = lines
+        .next()
+        .ok_or_else(|| "BATCH_JOURNAL_CORRUPT".to_string())?;
+    if lines.next().is_some_and(|line| !line.is_empty())
+        || lines.next().is_some()
+        || first.is_empty()
+    {
+        return Err("BATCH_JOURNAL_CORRUPT".into());
+    }
+    let value: serde_json::Value =
+        serde_json::from_slice(first).map_err(|_| "BATCH_JOURNAL_CORRUPT".to_string())?;
+    let target_values = value
+        .get("targets")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| "BATCH_JOURNAL_CORRUPT".to_string())?;
+    if target_values.iter().any(|target| {
+        ["sourceDigest", "backupDigest"]
+            .iter()
+            .any(|field| target.get(*field).is_some_and(|value| !value.is_string()))
+    }) {
+        return Err("BATCH_JOURNAL_CORRUPT".into());
+    }
+    let record: LegacyBatchRecord =
+        serde_json::from_value(value).map_err(|_| "BATCH_JOURNAL_CORRUPT".to_string())?;
+    let filename_operation = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| "BATCH_JOURNAL_CORRUPT".to_string())?;
+    if record.operation_id != filename_operation || !valid_legacy_record(&record) {
+        return Err("BATCH_JOURNAL_CORRUPT".into());
+    }
+    Ok(record)
+}
+
+fn valid_legacy_record(record: &LegacyBatchRecord) -> bool {
+    if record.version != "palguard.manual-pak-batch.v1"
+        || !valid_operation_id(&record.operation_id)
+        || !is_windows_absolute_path(&record.root_ref)
+        || !valid_text(&record.root_ref, 32_768)
+        || !valid_text(&record.root_identity, 4096)
+        || !valid_text(&record.paks_identity, 4096)
+        || !valid_text(&record.state_identity, 4096)
+        || (!record.backup_directory_identity.is_empty()
+            && !valid_text(&record.backup_directory_identity, 4096))
+        || (!record.journal_identity.is_empty() && !valid_text(&record.journal_identity, 4096))
+        || record.ancestor_identities.is_empty()
+        || record.ancestor_identities.len() > 64
+        || (record.direction != "disable" && record.direction != "enable")
+        || record.targets.is_empty()
+        || record.targets.len() > MAX_SELECTED_ITEMS
+        || !valid_text(&record.phase, 128)
+    {
+        return false;
+    }
+    let mut sources = HashSet::new();
+    let mut destinations = HashSet::new();
+    record.targets.iter().all(|target| {
+        let source = normalize_ref(&target.source_ref);
+        let destination = normalize_ref(&target.destination_ref);
+        is_direct_manual_pak_ref(&source, &record.direction)
+            && destination_for(&source, &record.direction)
+                .is_some_and(|expected| same_windows_ref(&expected, &destination))
+            && sources.insert(source.to_ascii_lowercase())
+            && destinations.insert(destination.to_ascii_lowercase())
+            && valid_text(&target.source_identity, 2048)
+            && target
+                .source_digest
+                .as_deref()
+                .is_none_or(|digest| digest.is_empty() || valid_digest(digest))
+            && target
+                .backup_digest
+                .as_deref()
+                .is_none_or(|digest| digest.is_empty() || valid_digest(digest))
+    })
+}
+
+fn legacy_artifact(path: &Path, record: LegacyBatchRecord) -> Result<LegacyArtifact, String> {
+    #[cfg(windows)]
+    let (mut file, identity) =
+        transaction::open_verified_regular(path).map_err(|_| "RECOVERY_BLOCKED".to_string())?;
+    #[cfg(not(windows))]
+    let (mut file, identity) = {
+        let metadata = fs::symlink_metadata(path).map_err(|_| "RECOVERY_BLOCKED".to_string())?;
+        if metadata.file_type().is_symlink() {
+            return Err("RECOVERY_BLOCKED".into());
+        }
+        let file = File::open(path).map_err(|_| "RECOVERY_BLOCKED".to_string())?;
+        (file, "".to_string())
+    };
+    let metadata = file
+        .metadata()
+        .map_err(|_| "RECOVERY_BLOCKED".to_string())?;
+    if metadata.len() > MAX_JOURNAL_BYTES {
+        return Err("RECOVERY_BLOCKED".into());
+    }
+    let digest =
+        transaction::digest_handle(&mut file).map_err(|_| "RECOVERY_BLOCKED".to_string())?;
+    Ok(LegacyArtifact {
+        record,
+        path: path.to_path_buf(),
+        sha256: hex_digest(&digest),
+        filesystem_identity: if cfg!(windows) {
+            transaction::identity_string(&identity)
+        } else {
+            String::new()
+        },
+        size: metadata.len(),
+    })
+}
+
+#[derive(Debug, Serialize)]
+struct LegacyTargetEvidence<'a> {
+    source_ref: &'a str,
+    destination_ref: &'a str,
+    source_identity: String,
+    source_byte_size: u64,
+    source_last_write_time: u64,
+    source_digest: String,
+    destination_absent: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct LegacyEvidenceBinding<'a> {
+    root_identity: &'a str,
+    paks_identity: String,
+    ancestor_identities: Vec<String>,
+    targets: Vec<LegacyTargetEvidence<'a>>,
+}
+
+fn fresh_legacy_target_evidence(record: &LegacyBatchRecord) -> Result<String, String> {
+    let root = PathBuf::from(&record.root_ref);
+    let (_, root_identity) = transaction::open_verified_directory(&root)?;
+    if transaction::identity_string(&root_identity) != record.root_identity {
+        return Err("ROOT_IDENTITY_CHANGED".into());
+    }
+    let paks = root.join("Pal").join("Content").join("Paks");
+    let (_, paks_identity) = transaction::open_verified_directory(&paks)?;
+    let paks_identity = transaction::identity_string(&paks_identity);
+    if paks_identity != record.paks_identity {
+        return Err("PAKS_IDENTITY_CHANGED".into());
+    }
+    let ancestor_identities = root
+        .ancestors()
+        .map(transaction::open_verified_directory)
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .map(|(_, identity)| transaction::identity_string(&identity))
+        .collect::<Vec<_>>();
+    if ancestor_identities != record.ancestor_identities {
+        return Err("ROOT_ANCESTOR_IDENTITY_CHANGED".into());
+    }
+    let mut targets = Vec::with_capacity(record.targets.len());
+    for target in &record.targets {
+        let source = normalize_ref(&target.source_ref);
+        let destination = normalize_ref(&target.destination_ref);
+        let selected_id = format!("manual-pak:{}", source.to_ascii_lowercase());
+        let observed = if record.direction == "enable" {
+            observe_manual_pak_enable_candidate(&record.root_ref, &selected_id)?
+        } else {
+            observe_manual_pak_candidate(&record.root_ref, &selected_id)?
+        };
+        if !same_windows_ref(&observed.source_ref, &source)
+            || !same_windows_ref(&observed.destination_ref, &destination)
+            || observed.root_identity != record.root_identity
+            || observed.source_identity != target.source_identity
+            || observed.source_byte_size != target.source_byte_size
+            || observed.source_last_write_time != target.source_last_write_time
+        {
+            return Err("TARGET_CHANGED_SINCE_PREVIEW".into());
+        }
+        let source_path = target_path(&root, &source)?;
+        let (source_file, source_identity) = transaction::open_verified_regular(&source_path)?;
+        let metadata = source_file
+            .metadata()
+            .map_err(|_| "SOURCE_IDENTITY_UNVERIFIED".to_string())?;
+        let mut digest_file = source_file
+            .try_clone()
+            .map_err(|_| "SOURCE_IDENTITY_UNVERIFIED".to_string())?;
+        let source_digest = transaction::digest_handle(&mut digest_file)
+            .map_err(|_| "SOURCE_IDENTITY_UNVERIFIED".to_string())?;
+        if metadata.len() != target.source_byte_size
+            || transaction::identity_string(&source_identity) != target.source_identity
+        {
+            return Err("SOURCE_IDENTITY_CHANGED".into());
+        }
+        let destination_path = target_path(&root, &destination)?;
+        match fs::symlink_metadata(&destination_path) {
+            Ok(_) => return Err("DESTINATION_ALREADY_EXISTS".into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err("DESTINATION_STATE_UNVERIFIED".into()),
+        }
+        targets.push(LegacyTargetEvidence {
+            source_ref: &target.source_ref,
+            destination_ref: &target.destination_ref,
+            source_identity: target.source_identity.clone(),
+            source_byte_size: target.source_byte_size,
+            source_last_write_time: target.source_last_write_time,
+            source_digest: hex_digest(&source_digest),
+            destination_absent: true,
+        });
+    }
+    let canonical = serde_json::to_vec(&LegacyEvidenceBinding {
+        root_identity: &record.root_identity,
+        paks_identity,
+        ancestor_identities,
+        targets,
+    })
+    .map_err(|_| "EVIDENCE_DIGEST_FAILED".to_string())?;
+    Ok(sha256_bytes(&canonical))
+}
+
+fn legacy_approval_digest(
+    artifact: &LegacyArtifact,
+    target_evidence_digest: &str,
+) -> Result<String, String> {
+    #[derive(Serialize)]
+    struct Approval<'a> {
+        operation_id: &'a str,
+        classification: &'a str,
+        legacy_journal_sha256: &'a str,
+        legacy_journal_filesystem_identity: &'a str,
+        legacy_journal_size: u64,
+        targets: Vec<(&'a str, &'a str)>,
+        target_evidence_digest: &'a str,
+    }
+    let targets = artifact
+        .record
+        .targets
+        .iter()
+        .map(|target| (target.source_ref.as_str(), target.destination_ref.as_str()))
+        .collect();
+    let bytes = serde_json::to_vec(&Approval {
+        operation_id: &artifact.record.operation_id,
+        classification: LEGACY_CLOSE_CLASSIFICATION,
+        legacy_journal_sha256: &artifact.sha256,
+        legacy_journal_filesystem_identity: &artifact.filesystem_identity,
+        legacy_journal_size: artifact.size,
+        targets,
+        target_evidence_digest,
+    })
+    .map_err(|_| "APPROVAL_DIGEST_FAILED".to_string())?;
+    Ok(sha256_bytes(&bytes))
+}
+
+fn classify_legacy_prepared_no_mutation(
+    record: &LegacyBatchRecord,
+    directory: &Path,
+    matching_legacy_journals: usize,
+    conflicting_incomplete_journal: bool,
+) -> Result<&'static str, String> {
+    if matching_legacy_journals != 1 || conflicting_incomplete_journal {
+        return Err("RECOVERY_BLOCKED".into());
+    }
+    if record.phase != "prepared"
+        || !record.backup_directory_identity.is_empty()
+        || record.targets.iter().any(|target| {
+            target.applied
+                || target.backup_verified
+                || target
+                    .backup_digest
+                    .as_deref()
+                    .is_some_and(|digest| !digest.is_empty())
+                || target
+                    .source_digest
+                    .as_deref()
+                    .is_some_and(|digest| !digest.is_empty())
+        })
+    {
+        return Err("RECOVERY_BLOCKED".into());
+    }
+    let backup_name = format!("{}-backup", record.operation_id);
+    for entry in fs::read_dir(directory).map_err(|_| "RECOVERY_BLOCKED".to_string())? {
+        let entry = entry.map_err(|_| "RECOVERY_BLOCKED".to_string())?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == backup_name
+            || name.eq_ignore_ascii_case("backup")
+            || name.to_ascii_lowercase().contains("backup")
+        {
+            return Err("RECOVERY_BLOCKED".into());
+        }
+    }
+    Ok(LEGACY_CLOSE_CLASSIFICATION)
 }
 
 fn valid_phase(value: &str) -> bool {
@@ -478,6 +890,44 @@ fn response(
         targets,
         approval_required,
         approval_digest: record.and_then(|value| immutable_digest(value).ok()),
+        blockers,
+    }
+}
+
+fn legacy_response(
+    status: &str,
+    operation_id: Option<String>,
+    record: &LegacyBatchRecord,
+    approval_required: bool,
+    approval_digest: Option<String>,
+    blockers: Vec<String>,
+) -> ManualPakBatchResponse {
+    ManualPakBatchResponse {
+        status: status.into(),
+        action_kind: "legacy-close".into(),
+        operation_id,
+        direction: record.direction.clone(),
+        selected_count: record.targets.len(),
+        backup_verified_count: record
+            .targets
+            .iter()
+            .filter(|target| target.backup_verified)
+            .count(),
+        applied_count: record
+            .targets
+            .iter()
+            .filter(|target| target.applied)
+            .count(),
+        targets: record
+            .targets
+            .iter()
+            .map(|target| BatchTargetPreview {
+                source_ref: target.source_ref.clone(),
+                destination_ref: target.destination_ref.clone(),
+            })
+            .collect(),
+        approval_required,
+        approval_digest,
         blockers,
     }
 }
@@ -840,6 +1290,196 @@ fn read_record(path: &Path) -> Result<BatchRecord, String> {
         .map_err(|error| error.to_string())
 }
 
+fn read_marker(path: &Path) -> Result<LegacyCloseMarker, String> {
+    #[cfg(windows)]
+    let mut file = transaction::open_verified_regular(path)
+        .map_err(|_| "RECOVERY_BLOCKED".to_string())?
+        .0;
+    #[cfg(not(windows))]
+    let mut file = {
+        let metadata = fs::symlink_metadata(path).map_err(|_| "RECOVERY_BLOCKED".to_string())?;
+        if metadata.file_type().is_symlink() {
+            return Err("RECOVERY_BLOCKED".into());
+        }
+        File::open(path).map_err(|_| "RECOVERY_BLOCKED".to_string())?
+    };
+    let metadata = file
+        .metadata()
+        .map_err(|_| "RECOVERY_BLOCKED".to_string())?;
+    if !metadata.is_file() || !metadata.permissions().readonly() || metadata.len() > 16 * 1024 {
+        return Err("RECOVERY_BLOCKED".into());
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.read_to_end(&mut bytes)
+        .map_err(|_| "RECOVERY_BLOCKED".to_string())?;
+    serde_json::from_slice(&bytes).map_err(|_| "RECOVERY_BLOCKED".into())
+}
+
+fn marker_matches_artifact(
+    marker: &LegacyCloseMarker,
+    artifact: &LegacyArtifact,
+    target_evidence_digest: &str,
+) -> bool {
+    marker.schema_version == LEGACY_CLOSE_SCHEMA_VERSION
+        && marker.operation_id == artifact.record.operation_id
+        && marker.classification == LEGACY_CLOSE_CLASSIFICATION
+        && marker.legacy_journal_sha256 == artifact.sha256
+        && marker.legacy_journal_filesystem_identity == artifact.filesystem_identity
+        && marker.legacy_journal_size == artifact.size
+        && marker.root_identity == artifact.record.root_identity
+        && marker.target_evidence_digest == target_evidence_digest
+        && marker.identity_schema_version == IDENTITY_SCHEMA_VERSION
+        && marker.threat_model_version == LEGACY_CLOSE_THREAT_MODEL_VERSION
+        && valid_digest(&marker.legacy_journal_sha256)
+        && valid_digest(&marker.target_evidence_digest)
+        && valid_text(&marker.legacy_journal_filesystem_identity, 4096)
+}
+
+fn write_legacy_close_marker(
+    directory: &Path,
+    artifact: &LegacyArtifact,
+    target_evidence_digest: &str,
+) -> Result<LegacyCloseMarker, String> {
+    if !valid_digest(&artifact.sha256)
+        || !valid_digest(target_evidence_digest)
+        || artifact.filesystem_identity.is_empty()
+    {
+        return Err("RECOVERY_BLOCKED".into());
+    }
+    let marker = LegacyCloseMarker {
+        schema_version: LEGACY_CLOSE_SCHEMA_VERSION,
+        operation_id: artifact.record.operation_id.clone(),
+        classification: LEGACY_CLOSE_CLASSIFICATION.into(),
+        legacy_journal_sha256: artifact.sha256.clone(),
+        legacy_journal_filesystem_identity: artifact.filesystem_identity.clone(),
+        legacy_journal_size: artifact.size,
+        root_identity: artifact.record.root_identity.clone(),
+        target_evidence_digest: target_evidence_digest.into(),
+        identity_schema_version: IDENTITY_SCHEMA_VERSION,
+        threat_model_version: LEGACY_CLOSE_THREAT_MODEL_VERSION.into(),
+    };
+    let bytes = serde_json::to_vec(&marker).map_err(|_| "LEGACY_CLOSE_WRITE_FAILED".to_string())?;
+    let name = legacy_marker_name(&artifact.record.operation_id);
+    let (directory_handle, _) = transaction::open_verified_directory(directory)
+        .map_err(|_| "RECOVERY_BLOCKED".to_string())?;
+    let mut file = transaction::open_relative_regular(&directory_handle, &name, true, true)
+        .map_err(|_| "LEGACY_CLOSE_ALREADY_EXISTS_OR_WRITE_FAILED".to_string())?;
+    file.write_all(&bytes)
+        .and_then(|_| file.flush())
+        .and_then(|_| file.sync_all())
+        .map_err(|_| "LEGACY_CLOSE_WRITE_FAILED".to_string())?;
+    file.seek(SeekFrom::Start(0))
+        .map_err(|_| "LEGACY_CLOSE_READBACK_FAILED".to_string())?;
+    let mut readback = Vec::with_capacity(bytes.len());
+    file.read_to_end(&mut readback)
+        .map_err(|_| "LEGACY_CLOSE_READBACK_FAILED".to_string())?;
+    if readback != bytes {
+        return Err("LEGACY_CLOSE_READBACK_FAILED".into());
+    }
+    let mut permissions = file
+        .metadata()
+        .map_err(|_| "LEGACY_CLOSE_WRITE_FAILED".to_string())?
+        .permissions();
+    permissions.set_readonly(true);
+    file.set_permissions(permissions)
+        .and_then(|_| file.sync_all())
+        .map_err(|_| "LEGACY_CLOSE_WRITE_FAILED".to_string())?;
+    if !marker_matches_artifact(&marker, artifact, target_evidence_digest) {
+        return Err("LEGACY_CLOSE_WRITE_VERIFICATION_FAILED".into());
+    }
+    Ok(marker)
+}
+
+fn discover_legacy_close_candidate(
+    directory: &Path,
+    conflicting_incomplete_journal: bool,
+) -> Result<Option<LegacyCloseCandidate>, String> {
+    let mut legacy = Vec::new();
+    let mut marker_names = HashSet::new();
+    let entries = fs::read_dir(directory).map_err(|_| "BATCH_STATE_UNSAFE".to_string())?;
+    for (index, entry) in entries.enumerate() {
+        if index >= 64 {
+            return Err("BATCH_JOURNAL_LIMIT".into());
+        }
+        let entry = entry.map_err(|_| "BATCH_STATE_UNSAFE".to_string())?;
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name
+            .to_ascii_lowercase()
+            .ends_with(&LEGACY_CLOSE_SUFFIX.to_ascii_lowercase())
+        {
+            marker_names.insert(name);
+            continue;
+        }
+        if path.extension().and_then(|value| value.to_str()) != Some("jsonl") {
+            continue;
+        }
+        if let Ok(record) = parse_exact_legacy_record(&path) {
+            legacy.push(legacy_artifact(&path, record)?);
+        } else if read_record(&path).is_ok() {
+            // Current event-envelope journals are not legacy artifacts.
+            continue;
+        } else {
+            return Err("BATCH_JOURNAL_CORRUPT".into());
+        }
+    }
+    for marker_name in marker_names {
+        let operation_id = marker_name
+            .strip_suffix(LEGACY_CLOSE_SUFFIX)
+            .ok_or_else(|| "RECOVERY_BLOCKED".to_string())?;
+        if !valid_operation_id(operation_id)
+            || !legacy
+                .iter()
+                .any(|artifact| artifact.record.operation_id == operation_id)
+        {
+            return Err("RECOVERY_BLOCKED".into());
+        }
+    }
+    if legacy.len() > 1 {
+        return Err("RECOVERY_BLOCKED".into());
+    }
+    let Some(artifact) = legacy.pop() else {
+        return Ok(None);
+    };
+    let marker_path = legacy_marker_path(directory, &artifact.record.operation_id);
+    match fs::symlink_metadata(&marker_path) {
+        Ok(_) => {
+            let marker = read_marker(&marker_path)?;
+            // A valid close is historical and must not be reopened. Its
+            // target evidence is intentionally not recomputed after close.
+            if marker.schema_version != LEGACY_CLOSE_SCHEMA_VERSION
+                || marker.operation_id != artifact.record.operation_id
+                || marker.classification != LEGACY_CLOSE_CLASSIFICATION
+                || marker.legacy_journal_sha256 != artifact.sha256
+                || marker.legacy_journal_filesystem_identity != artifact.filesystem_identity
+                || marker.legacy_journal_size != artifact.size
+                || marker.root_identity != artifact.record.root_identity
+                || marker.identity_schema_version != IDENTITY_SCHEMA_VERSION
+                || marker.threat_model_version != LEGACY_CLOSE_THREAT_MODEL_VERSION
+                || !valid_digest(&marker.target_evidence_digest)
+            {
+                return Err("RECOVERY_BLOCKED".into());
+            }
+            return Ok(None);
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err("RECOVERY_BLOCKED".into()),
+    }
+    classify_legacy_prepared_no_mutation(
+        &artifact.record,
+        directory,
+        1,
+        conflicting_incomplete_journal,
+    )?;
+    let target_evidence_digest = fresh_legacy_target_evidence(&artifact.record)?;
+    let approval_digest = legacy_approval_digest(&artifact, &target_evidence_digest)?;
+    Ok(Some(LegacyCloseCandidate {
+        artifact,
+        target_evidence_digest,
+        approval_digest,
+    }))
+}
+
 fn incomplete_records(directory: &Path) -> Result<Vec<BatchRecord>, String> {
     let mut records = Vec::new();
     let entries = fs::read_dir(directory).map_err(|_| "BATCH_STATE_UNSAFE".to_string())?;
@@ -851,7 +1491,11 @@ fn incomplete_records(directory: &Path) -> Result<Vec<BatchRecord>, String> {
         if entry.path().extension().and_then(|value| value.to_str()) != Some("jsonl") {
             continue;
         }
-        let record = read_record(&entry.path())?;
+        let record = match read_record(&entry.path()) {
+            Ok(record) => record,
+            Err(_error) if parse_exact_legacy_record(&entry.path()).is_ok() => continue,
+            Err(error) => return Err(error),
+        };
         if record.phase != "rolled-back"
             && (record.phase != "committed"
                 || record
@@ -997,8 +1641,8 @@ fn fresh_targets(
         let source = normalize_ref(&evidence.source_ref);
         let destination = normalize_ref(&evidence.destination_ref);
         if !is_direct_manual_pak_ref(&source, &request.requested_action)
-            || !sources.insert(source.clone())
-            || !destinations.insert(destination.clone())
+            || !sources.insert(source.to_ascii_lowercase())
+            || !destinations.insert(destination.to_ascii_lowercase())
             || source.eq_ignore_ascii_case(&destination)
         {
             return Err("AMBIGUOUS_OR_COLLIDING_TARGET".into());
@@ -1525,8 +2169,8 @@ fn compare_target(
             &format!("manual-pak:{}", target.source_ref.to_ascii_lowercase()),
         )?
     };
-    if normalize_ref(&evidence.source_ref) != target.source_ref
-        || normalize_ref(&evidence.destination_ref) != target.destination_ref
+    if !same_windows_ref(&evidence.source_ref, &target.source_ref)
+        || !same_windows_ref(&evidence.destination_ref, &target.destination_ref)
         || evidence.root_identity != expected_root_identity
         || evidence.source_identity != target.source_identity
         || evidence.source_byte_size != target.source_byte_size
@@ -1651,6 +2295,42 @@ pub(crate) fn prepare_manual_pak_batch(
             ));
         }
     };
+    let legacy_candidate =
+        match discover_legacy_close_candidate(&directory, recovery_candidate.is_some()) {
+            Ok(candidate) => candidate,
+            Err(error) => {
+                return Ok(response(
+                    "blocked",
+                    "none",
+                    None,
+                    &request.requested_action,
+                    None,
+                    false,
+                    vec![error],
+                ));
+            }
+        };
+    if let Some(legacy) = legacy_candidate {
+        let operation_id = legacy.artifact.record.operation_id.clone();
+        *state
+            .batch_pending
+            .lock()
+            .map_err(|_| "STATE_LOCK_FAILED".to_string())? = Some(PendingManualPakBatch {
+            operation_id: operation_id.clone(),
+            state_directory,
+            recovery: false,
+            legacy_close: true,
+            approval_digest: legacy.approval_digest.clone(),
+        });
+        return Ok(legacy_response(
+            "legacy-close-plan",
+            Some(operation_id),
+            &legacy.artifact.record,
+            true,
+            Some(legacy.approval_digest),
+            Vec::new(),
+        ));
+    }
     if let Some(recovery) = recovery_candidate {
         let operation_id = next_operation_id();
         *state
@@ -1660,6 +2340,7 @@ pub(crate) fn prepare_manual_pak_batch(
             operation_id: operation_id.clone(),
             state_directory,
             recovery: true,
+            legacy_close: false,
             approval_digest: immutable_digest(&recovery)?,
         });
         return Ok(response(
@@ -1685,6 +2366,7 @@ pub(crate) fn prepare_manual_pak_batch(
         operation_id: operation_id.clone(),
         state_directory,
         recovery: false,
+        legacy_close: false,
         approval_digest: immutable_digest(&record)?,
     });
     Ok(response(
@@ -1722,6 +2404,36 @@ pub(crate) fn execute_manual_pak_batch(
     let pending = pending.clone();
     let _state_boundary = transaction::lock_directories(&[&pending.state_directory])?;
     let directory = batch_directory(&pending.state_directory)?;
+    if pending.legacy_close {
+        let candidate = discover_legacy_close_candidate(&directory, false)?
+            .ok_or_else(|| "LEGACY_CLOSE_REPLAY".to_string())?;
+        let record = candidate.artifact.record.clone();
+        let fresh_digest = fresh_legacy_target_evidence(&record)?;
+        let current_artifact = legacy_artifact(
+            &candidate.artifact.path,
+            parse_exact_legacy_record(&candidate.artifact.path)?,
+        )?;
+        let approval_digest = legacy_approval_digest(&current_artifact, &fresh_digest)?;
+        if current_artifact.sha256 != candidate.artifact.sha256
+            || current_artifact.filesystem_identity != candidate.artifact.filesystem_identity
+            || current_artifact.size != candidate.artifact.size
+            || fresh_digest != candidate.target_evidence_digest
+            || approval_digest != request.approval_digest
+            || pending.approval_digest != request.approval_digest
+        {
+            return Err("APPROVAL_BINDING_MISMATCH".into());
+        }
+        write_legacy_close_marker(&directory, &current_artifact, &fresh_digest)?;
+        batch_pending.take();
+        return Ok(legacy_response(
+            "legacy-closed",
+            Some(current_artifact.record.operation_id.clone()),
+            &current_artifact.record,
+            false,
+            None,
+            Vec::new(),
+        ));
+    }
     let path = if pending.recovery {
         None
     } else {
@@ -2484,6 +3196,7 @@ mod tests {
             operation_id: "expected-operation".into(),
             state_directory: std::env::temp_dir(),
             recovery: false,
+            legacy_close: false,
             approval_digest: "digest".into(),
         });
         let error = execute_manual_pak_batch(
@@ -2501,5 +3214,182 @@ mod tests {
             .lock()
             .expect("batch state lock")
             .is_some());
+    }
+
+    fn legacy_fixture() -> LegacyBatchRecord {
+        LegacyBatchRecord {
+            version: "palguard.manual-pak-batch.v1".into(),
+            operation_id: "pm13-batch-18d13653aa433ca8-1".into(),
+            root_ref: r"C:\Palworld".into(),
+            direction: "disable".into(),
+            root_identity: "root-identity".into(),
+            paks_identity: "paks-identity".into(),
+            state_identity: "state-identity".into(),
+            backup_directory_identity: String::new(),
+            journal_identity: String::new(),
+            ancestor_identities: vec!["ancestor-identity".into()],
+            targets: vec![LegacyBatchTarget {
+                source_ref: r"Pal\Content\Paks\Example.pak".into(),
+                destination_ref: r"Pal\Content\Paks\Example.pak.disabled".into(),
+                source_identity: "source-identity".into(),
+                source_byte_size: 4,
+                source_last_write_time: 123,
+                source_digest: None,
+                backup_digest: None,
+                backup_verified: false,
+                applied: false,
+            }],
+            phase: "prepared".into(),
+        }
+    }
+
+    #[test]
+    fn exact_legacy_parser_accepts_one_unwrapped_prepared_record_only() {
+        let directory =
+            std::env::temp_dir().join(format!("palguard-legacy-parser-{}", next_operation_id()));
+        fs::create_dir(&directory).expect("legacy parser directory");
+        let path = directory.join(format!("{}.jsonl", legacy_fixture().operation_id));
+        let mut known = serde_json::to_value(legacy_fixture()).expect("legacy value");
+        for target in known
+            .get_mut("targets")
+            .and_then(serde_json::Value::as_array_mut)
+            .expect("legacy targets")
+        {
+            target
+                .as_object_mut()
+                .expect("legacy target object")
+                .remove("sourceDigest");
+            target
+                .as_object_mut()
+                .expect("legacy target object")
+                .remove("backupDigest");
+        }
+        fs::write(&path, serde_json::to_vec(&known).expect("legacy json")).expect("legacy record");
+        assert_eq!(
+            parse_exact_legacy_record(&path)
+                .expect("known legacy record")
+                .phase,
+            "prepared"
+        );
+        fs::write(
+            &path,
+            format!(
+                "{}\n{}\n",
+                serde_json::to_string(&legacy_fixture()).expect("legacy json"),
+                serde_json::to_string(&legacy_fixture()).expect("legacy json")
+            ),
+        )
+        .expect("multi-line legacy record");
+        assert_eq!(
+            parse_exact_legacy_record(&path).unwrap_err(),
+            "BATCH_JOURNAL_CORRUPT"
+        );
+        let mut unknown = serde_json::to_value(legacy_fixture()).expect("legacy value");
+        unknown
+            .as_object_mut()
+            .expect("legacy object")
+            .insert("unknown".into(), serde_json::Value::Bool(true));
+        fs::write(&path, serde_json::to_vec(&unknown).expect("unknown json"))
+            .expect("unknown record");
+        assert_eq!(
+            parse_exact_legacy_record(&path).unwrap_err(),
+            "BATCH_JOURNAL_CORRUPT"
+        );
+        fs::remove_dir_all(directory).expect("remove parser directory");
+    }
+
+    #[test]
+    fn legacy_classifier_is_strictly_zero_mutation() {
+        let directory = std::env::temp_dir().join(format!(
+            "palguard-legacy-classifier-{}",
+            next_operation_id()
+        ));
+        fs::create_dir(&directory).expect("classifier directory");
+        let record = legacy_fixture();
+        assert_eq!(
+            classify_legacy_prepared_no_mutation(&record, &directory, 1, false)
+                .expect("zero mutation classification"),
+            LEGACY_CLOSE_CLASSIFICATION
+        );
+
+        let mut applied = record.clone();
+        applied.targets[0].applied = true;
+        assert_eq!(
+            classify_legacy_prepared_no_mutation(&applied, &directory, 1, false).unwrap_err(),
+            "RECOVERY_BLOCKED"
+        );
+        let mut backup = record.clone();
+        backup.targets[0].backup_verified = true;
+        assert_eq!(
+            classify_legacy_prepared_no_mutation(&backup, &directory, 1, false).unwrap_err(),
+            "RECOVERY_BLOCKED"
+        );
+        let mut phase = record.clone();
+        phase.phase = "committed".into();
+        assert_eq!(
+            classify_legacy_prepared_no_mutation(&phase, &directory, 1, false).unwrap_err(),
+            "RECOVERY_BLOCKED"
+        );
+        let mut conflicting = record.clone();
+        conflicting.targets[0].backup_digest = Some("a".repeat(64));
+        assert_eq!(
+            classify_legacy_prepared_no_mutation(&conflicting, &directory, 1, false).unwrap_err(),
+            "RECOVERY_BLOCKED"
+        );
+        fs::create_dir(directory.join(format!("{}-backup", record.operation_id)))
+            .expect("backup directory");
+        assert_eq!(
+            classify_legacy_prepared_no_mutation(&record, &directory, 1, false).unwrap_err(),
+            "RECOVERY_BLOCKED"
+        );
+        fs::remove_dir_all(directory).expect("remove classifier directory");
+    }
+
+    #[test]
+    fn legacy_marker_binding_rejects_replaced_or_mutated_artifacts() {
+        let record = legacy_fixture();
+        let artifact = LegacyArtifact {
+            record: record.clone(),
+            path: std::env::temp_dir().join("legacy.jsonl"),
+            sha256: "a".repeat(64),
+            filesystem_identity: "legacy-file-identity".into(),
+            size: 100,
+        };
+        let marker = LegacyCloseMarker {
+            schema_version: LEGACY_CLOSE_SCHEMA_VERSION,
+            operation_id: record.operation_id.clone(),
+            classification: LEGACY_CLOSE_CLASSIFICATION.into(),
+            legacy_journal_sha256: artifact.sha256.clone(),
+            legacy_journal_filesystem_identity: artifact.filesystem_identity.clone(),
+            legacy_journal_size: artifact.size,
+            root_identity: record.root_identity.clone(),
+            target_evidence_digest: "b".repeat(64),
+            identity_schema_version: IDENTITY_SCHEMA_VERSION,
+            threat_model_version: LEGACY_CLOSE_THREAT_MODEL_VERSION.into(),
+        };
+        assert!(marker_matches_artifact(&marker, &artifact, &"b".repeat(64)));
+        assert!(marker_matches_artifact(&marker, &artifact, &"b".repeat(64)));
+
+        let mut replaced = artifact.clone();
+        replaced.sha256 = "c".repeat(64);
+        assert!(!marker_matches_artifact(
+            &marker,
+            &replaced,
+            &"b".repeat(64)
+        ));
+        let mut wrong_operation = marker.clone();
+        wrong_operation.operation_id = "pm13-batch-other".into();
+        assert!(!marker_matches_artifact(
+            &wrong_operation,
+            &artifact,
+            &"b".repeat(64)
+        ));
+        let mut corrupt = marker;
+        corrupt.target_evidence_digest = "not-a-digest".into();
+        assert!(!marker_matches_artifact(
+            &corrupt,
+            &artifact,
+            &"b".repeat(64)
+        ));
     }
 }

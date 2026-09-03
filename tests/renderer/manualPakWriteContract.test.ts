@@ -66,3 +66,29 @@ test('accepts a bounded authoritative batch preview and rejects extra fields', (
   assert.deepEqual(parseManualPakBatchResponse(batch), batch)
   assert.throws(() => parseManualPakBatchResponse({ ...batch, sourceRef: 'C:\\unsafe' }))
 })
+
+test('accepts the additive legacy compatibility close plan and terminal result', () => {
+  const plan = {
+    status: 'legacy-close-plan',
+    actionKind: 'legacy-close',
+    operationId: 'pm13-batch-1',
+    direction: 'disable',
+    selectedCount: 1,
+    backupVerifiedCount: 0,
+    appliedCount: 0,
+    targets: [
+      {
+        sourceRef: 'Pal\\Content\\Paks\\A.pak',
+        destinationRef: 'Pal\\Content\\Paks\\A.pak.disabled'
+      }
+    ],
+    approvalRequired: true,
+    approvalDigest: 'b'.repeat(64),
+    blockers: []
+  } as const
+  assert.deepEqual(parseManualPakBatchResponse(plan), plan)
+  assert.deepEqual(
+    parseManualPakBatchResponse({ ...plan, status: 'legacy-closed', approvalRequired: false, approvalDigest: null }),
+    { ...plan, status: 'legacy-closed', approvalRequired: false, approvalDigest: null }
+  )
+})
