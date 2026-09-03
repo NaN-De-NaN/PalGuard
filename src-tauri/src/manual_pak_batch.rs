@@ -1,0 +1,2505 @@
+//! PM-13: the deliberately narrow, Manual PAK-only batch transaction.
+//!
+//! This is not a general transaction or filesystem abstraction.  It accepts
+//! only bounded inventory identifiers, derives every path from fresh native
+//! evidence, and journals only this operation's ordered target set.
+
+use crate::manual_pak_write::{process_blocker, transaction_state_directory, ManualPakWriteState};
+use crate::transaction;
+use crate::{
+    observe_manual_pak_candidate, observe_manual_pak_enable_candidate, scan_steam_client,
+    ScanRequest,
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+#[cfg(not(windows))]
+use std::fs::OpenOptions;
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, State};
+
+const BATCH_DIRECTORY: &str = "manual-pak-batch-v1";
+const MAX_SELECTED_ITEMS: usize = 64;
+const MAX_JOURNAL_BYTES: u64 = 2 * 1024 * 1024;
+const RESIDUAL_PROCESS_START_MICRORACE: &str = "RESIDUAL_PROCESS_START_MICRORACE";
+const JOURNAL_SCHEMA_VERSION: u32 = 1;
+const IDENTITY_SCHEMA_VERSION: u32 = 1;
+const THREAT_MODEL_VERSION: &str = "pm13-ntfs-batch-v1";
+static BATCH_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct PrepareManualPakBatchRequest {
+    pub candidate_root: String,
+    pub selected_item_ids: Vec<String>,
+    pub requested_action: String,
+    pub selection_mode: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct ExecuteManualPakBatchRequest {
+    pub operation_id: String,
+    pub approved: bool,
+    pub approval_digest: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BatchTargetPreview {
+    pub source_ref: String,
+    pub destination_ref: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ManualPakBatchResponse {
+    pub status: String,
+    pub action_kind: String,
+    pub operation_id: Option<String>,
+    pub direction: String,
+    pub selected_count: usize,
+    pub backup_verified_count: usize,
+    pub applied_count: usize,
+    pub targets: Vec<BatchTargetPreview>,
+    pub approval_required: bool,
+    pub approval_digest: Option<String>,
+    pub blockers: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PendingManualPakBatch {
+    pub operation_id: String,
+    pub state_directory: PathBuf,
+    pub recovery: bool,
+    pub approval_digest: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct BatchRecord {
+    version: String,
+    operation_id: String,
+    root_ref: String,
+    direction: String,
+    root_identity: String,
+    paks_identity: String,
+    state_identity: String,
+    backup_directory_identity: String,
+    journal_identity: String,
+    ancestor_identities: Vec<String>,
+    targets: Vec<BatchTarget>,
+    phase: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct BatchTarget {
+    source_ref: String,
+    destination_ref: String,
+    source_identity: String,
+    source_byte_size: u64,
+    source_last_write_time: u64,
+    #[serde(default)]
+    source_digest: String,
+    #[serde(default)]
+    backup_digest: String,
+    backup_verified: bool,
+    applied: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct JournalEvent {
+    journal_schema_version: u32,
+    identity_schema_version: u32,
+    threat_model_version: String,
+    seq: u64,
+    operation_id: String,
+    kind: String,
+    #[serde(default)]
+    index: Option<usize>,
+    prev_hash: String,
+    hash: String,
+    state: BatchRecord,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BatchState {
+    record: BatchRecord,
+    next_index: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum JournalError {
+    Invalid(String),
+    RecoveryRequired,
+}
+
+impl std::fmt::Display for JournalError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Invalid(code) => formatter.write_str(code),
+            Self::RecoveryRequired => formatter.write_str("RECOVERY_REQUIRED"),
+        }
+    }
+}
+
+fn valid_text(value: &str, max: usize) -> bool {
+    !value.is_empty() && value.len() <= max && !value.contains('\0')
+}
+
+fn valid_operation_id(value: &str) -> bool {
+    valid_text(value, 96)
+        && value.starts_with("pm13-batch-")
+        && value["pm13-batch-".len()..]
+            .chars()
+            .all(|character| character.is_ascii_hexdigit() || character == '-')
+}
+
+fn valid_digest(value: &str) -> bool {
+    value.len() == 64 && value.chars().all(|character| character.is_ascii_hexdigit())
+}
+
+fn valid_phase(value: &str) -> bool {
+    matches!(
+        value,
+        "prepared"
+            | "backup-verified"
+            | "applying"
+            | "verify-all"
+            | "committed"
+            | "rolling-back"
+            | "rolled-back"
+    ) || [
+        "apply-intent-",
+        "applied-",
+        "verified-",
+        "rollback-intent-",
+        "rollback-applied-",
+    ]
+    .iter()
+    .any(|prefix| {
+        value
+            .strip_prefix(prefix)
+            .is_some_and(|suffix| !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit()))
+    })
+}
+
+fn immutable_digest(record: &BatchRecord) -> Result<String, String> {
+    #[derive(Serialize)]
+    struct Approval<'a> {
+        version: &'a str,
+        operation_id: &'a str,
+        root_ref: &'a str,
+        direction: &'a str,
+        root_identity: &'a str,
+        targets: Vec<ApprovalTarget<'a>>,
+    }
+    #[derive(Serialize)]
+    struct ApprovalTarget<'a> {
+        source_ref: &'a str,
+        destination_ref: &'a str,
+        source_identity: &'a str,
+        source_byte_size: u64,
+        source_last_write_time: u64,
+        source_digest: &'a str,
+    }
+    let canonical = serde_json::to_vec(&Approval {
+        version: &record.version,
+        operation_id: &record.operation_id,
+        root_ref: &record.root_ref,
+        direction: &record.direction,
+        root_identity: &record.root_identity,
+        targets: record
+            .targets
+            .iter()
+            .map(|target| ApprovalTarget {
+                source_ref: &target.source_ref,
+                destination_ref: &target.destination_ref,
+                source_identity: &target.source_identity,
+                source_byte_size: target.source_byte_size,
+                source_last_write_time: target.source_last_write_time,
+                source_digest: &target.source_digest,
+            })
+            .collect(),
+    })
+    .map_err(|_| "APPROVAL_DIGEST_FAILED".to_string())?;
+    let mut hasher = Sha256::new();
+    hasher.update(canonical);
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+fn valid_record(record: &BatchRecord) -> bool {
+    if record.version != "palguard.manual-pak-batch.v1"
+        || !valid_operation_id(&record.operation_id)
+        || !valid_text(&record.root_ref, 32_768)
+        || !valid_text(&record.root_identity, 4096)
+        || !valid_text(&record.paks_identity, 4096)
+        || !valid_text(&record.state_identity, 4096)
+        || (!record.backup_directory_identity.is_empty()
+            && !valid_text(&record.backup_directory_identity, 4096))
+        || (!record.journal_identity.is_empty() && !valid_text(&record.journal_identity, 4096))
+        || record.ancestor_identities.len() > 64
+        || (record.direction != "disable" && record.direction != "enable")
+        || record.targets.is_empty()
+        || record.targets.len() > MAX_SELECTED_ITEMS
+        || !valid_phase(&record.phase)
+    {
+        return false;
+    }
+    let mut sources = HashSet::new();
+    let mut destinations = HashSet::new();
+    record.targets.iter().all(|target| {
+        let source = normalize_ref(&target.source_ref);
+        let destination = normalize_ref(&target.destination_ref);
+        is_direct_manual_pak_ref(&source, &record.direction)
+            && destination_for(&source, &record.direction)
+                .is_some_and(|expected| normalize_ref(&expected) == destination)
+            && sources.insert(source.to_ascii_lowercase())
+            && destinations.insert(destination.to_ascii_lowercase())
+            && valid_text(&target.source_identity, 2048)
+            && (!target.backup_verified || valid_digest(&target.backup_digest))
+            && (!target.applied || target.backup_verified)
+    })
+}
+
+fn applied_is_prefix(record: &BatchRecord) -> bool {
+    let mut gap = false;
+    record.targets.iter().all(|target| {
+        if target.applied {
+            !gap
+        } else {
+            gap = true;
+            true
+        }
+    })
+}
+
+fn validate_record_semantics(previous: Option<&BatchRecord>, current: &BatchRecord) -> bool {
+    if !valid_record(current) {
+        return false;
+    }
+    let Some(previous) = previous else {
+        return current.phase == "prepared"
+            && current
+                .targets
+                .iter()
+                .all(|target| !target.applied && !target.backup_verified);
+    };
+    if immutable_digest(previous).ok() != immutable_digest(current).ok() {
+        return false;
+    }
+    match (previous.phase.as_str(), current.phase.as_str()) {
+        ("prepared", "backup-verified") => current
+            .targets
+            .iter()
+            .all(|target| target.backup_verified && !target.applied),
+        ("backup-verified", "applying") => current
+            .targets
+            .iter()
+            .all(|target| target.backup_verified && !target.applied),
+        ("applying", phase) if phase.starts_with("apply-intent-") => {
+            let index = phase
+                .strip_prefix("apply-intent-")
+                .and_then(|value| value.parse().ok());
+            index.is_some_and(|index| {
+                index < current.targets.len()
+                    && current
+                        .targets
+                        .iter()
+                        .enumerate()
+                        .all(|(i, target)| target.applied == (i < index))
+            })
+        }
+        (phase, next) if phase.starts_with("apply-intent-") && next.starts_with("applied-") => {
+            phase
+                .strip_prefix("apply-intent-")
+                .and_then(|value| value.parse::<usize>().ok())
+                == next
+                    .strip_prefix("applied-")
+                    .and_then(|value| value.parse::<usize>().ok())
+                && current.targets.iter().all(|target| target.backup_verified)
+                && next
+                    .strip_prefix("applied-")
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .is_some_and(|index| {
+                        index < current.targets.len() && current.targets[index].applied
+                    })
+        }
+        (phase, next) if phase.starts_with("applied-") && next.starts_with("apply-intent-") => {
+            let applied = phase[8..].parse::<usize>().ok();
+            let next_index = next
+                .strip_prefix("apply-intent-")
+                .and_then(|value| value.parse::<usize>().ok());
+            applied
+                .zip(next_index)
+                .is_some_and(|(applied, next_index)| {
+                    next_index == applied + 1
+                        && current
+                            .targets
+                            .iter()
+                            .enumerate()
+                            .all(|(i, target)| target.applied == (i <= applied))
+                })
+        }
+        (phase, next) if phase.starts_with("applied-") && next.starts_with("verified-") => {
+            phase[8..].parse::<usize>().ok() == next[9..].parse::<usize>().ok()
+                && next[9..].parse::<usize>().ok().is_some_and(|index| {
+                    index < current.targets.len() && current.targets[index].applied
+                })
+        }
+        (phase, next) if phase.starts_with("verified-") && next.starts_with("apply-intent-") => {
+            phase[9..]
+                .parse::<usize>()
+                .ok()
+                .zip(next[12..].parse::<usize>().ok())
+                .is_some_and(|(verified, next_index)| {
+                    next_index == verified + 1
+                        && current
+                            .targets
+                            .iter()
+                            .enumerate()
+                            .all(|(i, target)| target.applied == (i <= verified))
+                })
+        }
+        (phase, "verify-all")
+            if phase.starts_with("applied-") || phase.starts_with("verified-") =>
+        {
+            current
+                .targets
+                .iter()
+                .all(|target| target.applied && target.backup_verified)
+        }
+        ("verify-all", "committed") => current
+            .targets
+            .iter()
+            .all(|target| target.applied && target.backup_verified),
+        (_, "rolling-back") => applied_is_prefix(current),
+        ("rolling-back", "rolled-back") => current.targets.iter().all(|target| !target.applied),
+        ("rolling-back", next) if next.starts_with("rollback-intent-") => {
+            let expected = current.targets.iter().rposition(|target| target.applied);
+            expected
+                == next
+                    .strip_prefix("rollback-intent-")
+                    .and_then(|value| value.parse().ok())
+                && current.targets.iter().all(|target| target.applied)
+        }
+        (phase, next)
+            if phase.starts_with("rollback-intent-") && next.starts_with("rollback-applied-") =>
+        {
+            phase
+                .strip_prefix("rollback-intent-")
+                .and_then(|value| value.parse::<usize>().ok())
+                == next
+                    .strip_prefix("rollback-applied-")
+                    .and_then(|value| value.parse::<usize>().ok())
+                && next
+                    .strip_prefix("rollback-applied-")
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .is_some_and(|index| {
+                        index < current.targets.len() && !current.targets[index].applied
+                    })
+                && applied_is_prefix(current)
+        }
+        (phase, next) if phase.starts_with("rollback-applied-") => {
+            let remaining = current.targets.iter().rposition(|target| target.applied);
+            if let Some(index) = remaining {
+                next.strip_prefix("rollback-intent-")
+                    .and_then(|value| value.parse().ok())
+                    == Some(index)
+            } else {
+                next == "rolled-back" && current.targets.iter().all(|target| !target.applied)
+            }
+        }
+        ("apply-intent-", _) => false,
+        _ => false,
+    }
+}
+
+fn next_operation_id() -> String {
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|value| value.as_nanos())
+        .unwrap_or(0);
+    let counter = BATCH_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("pm13-batch-{timestamp:x}-{counter:x}")
+}
+
+fn response(
+    status: &str,
+    action_kind: &str,
+    operation_id: Option<String>,
+    direction: &str,
+    record: Option<&BatchRecord>,
+    approval_required: bool,
+    blockers: Vec<String>,
+) -> ManualPakBatchResponse {
+    let (selected_count, backup_verified_count, applied_count, targets) =
+        record.map_or((0, 0, 0, Vec::new()), |record| {
+            (
+                record.targets.len(),
+                record
+                    .targets
+                    .iter()
+                    .filter(|target| target.backup_verified)
+                    .count(),
+                record
+                    .targets
+                    .iter()
+                    .filter(|target| target.applied)
+                    .count(),
+                record
+                    .targets
+                    .iter()
+                    .map(|target| BatchTargetPreview {
+                        source_ref: target.source_ref.clone(),
+                        destination_ref: target.destination_ref.clone(),
+                    })
+                    .collect(),
+            )
+        });
+    ManualPakBatchResponse {
+        status: status.into(),
+        action_kind: action_kind.into(),
+        operation_id,
+        direction: direction.into(),
+        selected_count,
+        backup_verified_count,
+        applied_count,
+        targets,
+        approval_required,
+        approval_digest: record.and_then(|value| immutable_digest(value).ok()),
+        blockers,
+    }
+}
+
+fn batch_directory(state_directory: &Path) -> Result<PathBuf, String> {
+    let directory = state_directory.join(BATCH_DIRECTORY);
+    match fs::symlink_metadata(&directory) {
+        Ok(metadata) if metadata.is_dir() && !is_reparse(&metadata) => Ok(directory),
+        Ok(_) => Err("BATCH_STATE_UNSAFE".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir(&directory).map_err(|_| "BATCH_STATE_UNSAFE".to_string())?;
+            Ok(directory)
+        }
+        Err(_) => Err("BATCH_STATE_UNSAFE".into()),
+    }
+}
+
+fn is_reparse(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
+}
+
+fn journal_path(directory: &Path, operation_id: &str) -> PathBuf {
+    directory.join(format!("{operation_id}.jsonl"))
+}
+
+fn event_kind(
+    previous: Option<&BatchRecord>,
+    current: &BatchRecord,
+) -> Option<(String, Option<usize>)> {
+    let kind = match previous.map(|value| value.phase.as_str()) {
+        None if current.phase == "prepared" => ("Prepared", None),
+        Some("prepared") if current.phase == "backup-verified" => ("BackupVerified", None),
+        Some("backup-verified") if current.phase == "applying" => ("Applying", None),
+        Some("applying") => (
+            "Intent",
+            current.phase.strip_prefix("apply-intent-")?.parse().ok(),
+        ),
+        Some(previous)
+            if previous.starts_with("apply-intent-") && current.phase.starts_with("applied-") =>
+        {
+            (
+                "Applied",
+                current.phase.strip_prefix("applied-")?.parse().ok(),
+            )
+        }
+        Some(previous)
+            if previous.starts_with("applied-") && current.phase.starts_with("apply-intent-") =>
+        {
+            (
+                "Intent",
+                current.phase.strip_prefix("apply-intent-")?.parse().ok(),
+            )
+        }
+        Some(previous)
+            if previous.starts_with("applied-") && current.phase.starts_with("verified-") =>
+        {
+            (
+                "Verified",
+                current.phase.strip_prefix("verified-")?.parse().ok(),
+            )
+        }
+        Some(previous)
+            if previous.starts_with("verified-") && current.phase.starts_with("apply-intent-") =>
+        {
+            (
+                "Intent",
+                current.phase.strip_prefix("apply-intent-")?.parse().ok(),
+            )
+        }
+        Some(previous)
+            if (previous.starts_with("applied-") || previous.starts_with("verified-"))
+                && current.phase == "verify-all" =>
+        {
+            ("Verified", None)
+        }
+        Some("verify-all") if current.phase == "committed" => ("Committed", None),
+        Some(previous)
+            if current.phase == "rolling-back"
+                && previous != "committed"
+                && previous != "rolled-back" =>
+        {
+            ("RollingBack", None)
+        }
+        Some("rolling-back") if current.phase == "rolled-back" => ("RolledBack", None),
+        Some("rolling-back") => (
+            "RollbackIntent",
+            current.phase.strip_prefix("rollback-intent-")?.parse().ok(),
+        ),
+        Some(previous) if previous.starts_with("rollback-intent-") => (
+            "RollbackApplied",
+            current
+                .phase
+                .strip_prefix("rollback-applied-")?
+                .parse()
+                .ok(),
+        ),
+        Some(previous) if previous.starts_with("rollback-applied-") => {
+            if current.phase == "rolled-back" {
+                ("RolledBack", None)
+            } else {
+                (
+                    "RollbackIntent",
+                    current.phase.strip_prefix("rollback-intent-")?.parse().ok(),
+                )
+            }
+        }
+        _ => return None,
+    };
+    Some((kind.0.to_owned(), kind.1))
+}
+
+fn event_hash(event: &JournalEvent) -> Result<String, JournalError> {
+    #[derive(Serialize)]
+    struct HashInput<'a> {
+        journal_schema_version: u32,
+        identity_schema_version: u32,
+        threat_model_version: &'a str,
+        seq: u64,
+        operation_id: &'a str,
+        kind: &'a str,
+        index: Option<usize>,
+        prev_hash: &'a str,
+        state: &'a BatchRecord,
+    }
+    let bytes = serde_json::to_vec(&HashInput {
+        journal_schema_version: event.journal_schema_version,
+        identity_schema_version: event.identity_schema_version,
+        threat_model_version: &event.threat_model_version,
+        seq: event.seq,
+        operation_id: &event.operation_id,
+        kind: &event.kind,
+        index: event.index,
+        prev_hash: &event.prev_hash,
+        state: &event.state,
+    })
+    .map_err(|_| JournalError::Invalid("BATCH_JOURNAL_CORRUPT".into()))?;
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+/// The only journal reconstruction authority. Callers must use this folded
+/// state rather than trusting a raw event or snapshot field.
+fn fold(events: &[JournalEvent]) -> Result<BatchState, JournalError> {
+    if events.is_empty() {
+        return Err(JournalError::Invalid("BATCH_JOURNAL_CORRUPT".into()));
+    }
+    let mut previous: Option<&BatchRecord> = None;
+    let mut next_index = 0usize;
+    let mut last_hash = String::new();
+    for (position, event) in events.iter().enumerate() {
+        if event.journal_schema_version != JOURNAL_SCHEMA_VERSION
+            || event.identity_schema_version != IDENTITY_SCHEMA_VERSION
+            || event.threat_model_version != THREAT_MODEL_VERSION
+            || event.seq != position as u64
+            || !valid_operation_id(&event.operation_id)
+            || !valid_record(&event.state)
+            || event.state.operation_id != event.operation_id
+            || event.prev_hash != last_hash
+            || event_hash(event).map_err(|_| JournalError::RecoveryRequired)? != event.hash
+        {
+            return Err(JournalError::Invalid("RECOVERY_BLOCKED".into()));
+        }
+        let (expected_kind, expected_index) = event_kind(previous, &event.state)
+            .ok_or_else(|| JournalError::Invalid("RECOVERY_BLOCKED".into()))?;
+        if event.kind != expected_kind || event.index != expected_index {
+            return Err(JournalError::Invalid("RECOVERY_BLOCKED".into()));
+        }
+        if let Some(previous) = previous {
+            if !validate_record_semantics(Some(previous), &event.state) {
+                return Err(JournalError::Invalid("RECOVERY_BLOCKED".into()));
+            }
+        } else if !validate_record_semantics(None, &event.state) {
+            return Err(JournalError::Invalid("RECOVERY_BLOCKED".into()));
+        }
+        if event.kind == "Intent" {
+            next_index = event.index.unwrap_or(next_index);
+        } else if event.kind == "Applied" {
+            next_index = event.index.unwrap_or(next_index) + 1;
+        }
+        last_hash = event.hash.clone();
+        previous = Some(&event.state);
+    }
+    let record = previous
+        .cloned()
+        .ok_or_else(|| JournalError::Invalid("BATCH_JOURNAL_CORRUPT".into()))?;
+    Ok(BatchState { record, next_index })
+}
+
+fn read_events(path: &Path) -> Result<Vec<JournalEvent>, String> {
+    #[cfg(windows)]
+    let mut file = {
+        let directory = path
+            .parent()
+            .ok_or_else(|| "RECOVERY_BLOCKED".to_string())?;
+        let name = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .ok_or_else(|| "RECOVERY_BLOCKED".to_string())?;
+        let (directory_handle, _) = transaction::open_verified_directory(directory)
+            .map_err(|_| "BATCH_JOURNAL_CORRUPT".to_string())?;
+        transaction::open_relative_regular(&directory_handle, name, false, false)
+            .map_err(|_| "BATCH_JOURNAL_CORRUPT".to_string())?
+    };
+    #[cfg(not(windows))]
+    let mut file = File::open(path).map_err(|_| "BATCH_JOURNAL_CORRUPT".to_string())?;
+    let metadata = file
+        .metadata()
+        .map_err(|_| "BATCH_JOURNAL_CORRUPT".to_string())?;
+    if !metadata.is_file() || metadata.len() > MAX_JOURNAL_BYTES {
+        return Err("BATCH_JOURNAL_CORRUPT".into());
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|_| "BATCH_JOURNAL_CORRUPT".to_string())?;
+    let filename_operation = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| "RECOVERY_BLOCKED".to_string())?;
+    let mut events = Vec::new();
+    let mut lines = bytes.split(|byte| *byte == b'\n').peekable();
+    while let Some(line) = lines.next() {
+        if line.is_empty() {
+            if lines.peek().is_some() {
+                return Err(if events.is_empty() {
+                    "BATCH_JOURNAL_CORRUPT"
+                } else {
+                    "RECOVERY_REQUIRED"
+                }
+                .into());
+            }
+            continue;
+        }
+        match serde_json::from_slice::<JournalEvent>(line) {
+            Ok(event) if event.operation_id == filename_operation => events.push(event),
+            Ok(_) => return Err("RECOVERY_BLOCKED".into()),
+            Err(_) if lines.peek().is_none() && !events.is_empty() => {
+                return Err("RECOVERY_REQUIRED".into())
+            }
+            Err(_) => return Err("BATCH_JOURNAL_CORRUPT".into()),
+        }
+    }
+    let folded = match fold(&events) {
+        Ok(state) => state,
+        Err(error) => {
+            return Err(if events.is_empty() {
+                error.to_string()
+            } else {
+                "RECOVERY_REQUIRED".into()
+            });
+        }
+    };
+    if !folded.record.journal_identity.is_empty() {
+        if let Ok(identity) = transaction::query_ntfs_identity(&file) {
+            if transaction::identity_string(&identity) != folded.record.journal_identity {
+                return Err("RECOVERY_REQUIRED".into());
+            }
+        }
+    }
+    Ok(events)
+}
+
+fn append_record(directory: &Path, record: &BatchRecord, create: bool) -> Result<(), String> {
+    if !valid_record(record) {
+        return Err("BATCH_JOURNAL_WRITE_FAILED".into());
+    }
+    let path = journal_path(directory, &record.operation_id);
+    let existing = if create {
+        Vec::new()
+    } else {
+        read_events(&path)?
+    };
+    let previous = existing.last().map(|event| &event.state);
+    let (kind, index) =
+        event_kind(previous, record).ok_or_else(|| "BATCH_JOURNAL_WRITE_FAILED".to_string())?;
+    let mut event = JournalEvent {
+        journal_schema_version: JOURNAL_SCHEMA_VERSION,
+        identity_schema_version: IDENTITY_SCHEMA_VERSION,
+        threat_model_version: THREAT_MODEL_VERSION.into(),
+        seq: existing.len() as u64,
+        operation_id: record.operation_id.clone(),
+        kind,
+        index,
+        prev_hash: existing
+            .last()
+            .map(|event| event.hash.clone())
+            .unwrap_or_default(),
+        hash: String::new(),
+        state: record.clone(),
+    };
+    #[cfg(windows)]
+    let mut file = {
+        let (journal_directory, _) = transaction::open_verified_directory(directory)?;
+        let file = transaction::open_relative_regular(
+            &journal_directory,
+            &format!("{}.jsonl", record.operation_id),
+            true,
+            create,
+        )
+        .map_err(|_| "BATCH_JOURNAL_WRITE_FAILED".to_string())?;
+        if !create {
+            let mut file = file;
+            file.seek(SeekFrom::End(0))
+                .map_err(|_| "BATCH_JOURNAL_WRITE_FAILED".to_string())?;
+            file
+        } else {
+            file
+        }
+    };
+    #[cfg(not(windows))]
+    let mut file = {
+        let mut options = OpenOptions::new();
+        options.write(true).append(true).create(!create);
+        if create {
+            options.create_new(true);
+        }
+        options
+            .open(&path)
+            .map_err(|_| "BATCH_JOURNAL_WRITE_FAILED".to_string())?
+    };
+    if let Ok(identity) = transaction::query_ntfs_identity(&file) {
+        event.state.journal_identity = transaction::identity_string(&identity);
+    }
+    event.hash = event_hash(&event).map_err(|_| "BATCH_JOURNAL_WRITE_FAILED".to_string())?;
+    let bytes = serde_json::to_vec(&event).map_err(|_| "BATCH_JOURNAL_WRITE_FAILED".to_string())?;
+    if file
+        .metadata()
+        .map_err(|_| "BATCH_JOURNAL_WRITE_FAILED".to_string())?
+        .len()
+        + bytes.len() as u64
+        + 1
+        > MAX_JOURNAL_BYTES
+    {
+        return Err("BATCH_JOURNAL_LIMIT".into());
+    }
+    file.write_all(&bytes)
+        .map_err(|_| "BATCH_JOURNAL_WRITE_FAILED".to_string())?;
+    file.write_all(b"\n")
+        .map_err(|_| "BATCH_JOURNAL_WRITE_FAILED".to_string())?;
+    file.sync_all()
+        .map_err(|_| "BATCH_JOURNAL_WRITE_FAILED".to_string())
+}
+
+fn read_record(path: &Path) -> Result<BatchRecord, String> {
+    let events = read_events(path)?;
+    fold(&events)
+        .map(|state| state.record)
+        .map_err(|error| error.to_string())
+}
+
+fn incomplete_records(directory: &Path) -> Result<Vec<BatchRecord>, String> {
+    let mut records = Vec::new();
+    let entries = fs::read_dir(directory).map_err(|_| "BATCH_STATE_UNSAFE".to_string())?;
+    for (index, entry) in entries.enumerate() {
+        if index >= 64 {
+            return Err("BATCH_JOURNAL_LIMIT".into());
+        }
+        let entry = entry.map_err(|_| "BATCH_STATE_UNSAFE".to_string())?;
+        if entry.path().extension().and_then(|value| value.to_str()) != Some("jsonl") {
+            continue;
+        }
+        let record = read_record(&entry.path())?;
+        if record.phase != "rolled-back"
+            && (record.phase != "committed"
+                || record
+                    .targets
+                    .iter()
+                    .any(|target| !target.applied || !target.backup_verified))
+        {
+            records.push(record);
+        }
+    }
+    if records.len() > 1 {
+        return Err("MULTIPLE_INCOMPLETE_BATCHES".into());
+    }
+    Ok(records)
+}
+
+fn normalize_ref(value: &str) -> String {
+    value.replace('/', "\\")
+}
+
+fn is_direct_manual_pak_ref(value: &str, direction: &str) -> bool {
+    let normalized = normalize_ref(value);
+    let prefix = "Pal\\Content\\Paks\\";
+    if normalized.len() < prefix.len() {
+        return false;
+    }
+    let Some(head) = normalized.get(..prefix.len()) else {
+        return false;
+    };
+    if !head.eq_ignore_ascii_case(prefix) {
+        return false;
+    }
+    let Some(name) = normalized.get(prefix.len()..) else {
+        return false;
+    };
+    if name.is_empty()
+        || name.contains('\\')
+        || name.contains('/')
+        || name.eq_ignore_ascii_case("Pal-Windows.pak")
+        || name.eq_ignore_ascii_case("Pal-Windows.pak.disabled")
+    {
+        return false;
+    }
+    match direction {
+        "disable" => {
+            name.to_ascii_lowercase().ends_with(".pak")
+                && !name.to_ascii_lowercase().ends_with(".pak.disabled")
+        }
+        "enable" => {
+            name.to_ascii_lowercase().ends_with(".pak.disabled")
+                && !name
+                    .to_ascii_lowercase()
+                    .ends_with(".pak.disabled.disabled")
+        }
+        _ => false,
+    }
+}
+
+fn destination_for(source: &str, direction: &str) -> Option<String> {
+    if !is_direct_manual_pak_ref(source, direction) {
+        return None;
+    }
+    Some(if direction == "disable" {
+        format!("{source}.disabled")
+    } else {
+        source[..source.len() - ".disabled".len()].to_owned()
+    })
+}
+
+fn candidate_ids(
+    result: &crate::ScanResult,
+    request: &PrepareManualPakBatchRequest,
+) -> Result<Vec<String>, String> {
+    if request.selection_mode == "allEligible" {
+        if !request.selected_item_ids.is_empty() {
+            return Err("SELECTION_MODE_MISMATCH".into());
+        }
+        return Ok(result
+            .inventory
+            .items
+            .iter()
+            .filter(|item| {
+                item.technology_candidate == "manual-pak"
+                    && is_direct_manual_pak_ref(&item.relative_path, &request.requested_action)
+            })
+            .map(|item| item.id.clone())
+            .collect());
+    }
+    if request.selection_mode != "selected"
+        || request.selected_item_ids.is_empty()
+        || request.selected_item_ids.len() > MAX_SELECTED_ITEMS
+    {
+        return Err("INVALID_SELECTION".into());
+    }
+    let mut unique = HashSet::new();
+    for id in &request.selected_item_ids {
+        if !valid_text(id, 512) || !unique.insert(id) {
+            return Err("DUPLICATE_OR_INVALID_SELECTION".into());
+        }
+    }
+    Ok(request.selected_item_ids.clone())
+}
+
+fn fresh_targets(
+    root: &str,
+    request: &PrepareManualPakBatchRequest,
+) -> Result<BatchRecord, String> {
+    if request.requested_action != "disable" && request.requested_action != "enable" {
+        return Err("INVALID_ACTION".into());
+    }
+    if !valid_text(root, 32_768) {
+        return Err("INVALID_REQUEST".into());
+    }
+    let root_path = PathBuf::from(root);
+    let (_, root_identity) = transaction::open_verified_directory(&root_path)?;
+    let paks_path = root_path.join("Pal").join("Content").join("Paks");
+    let (_, paks_identity) = transaction::open_verified_directory(&paks_path)?;
+    let mut ancestor_identities = Vec::new();
+    for ancestor in root_path.ancestors() {
+        let (_, identity) = transaction::open_verified_directory(ancestor)?;
+        ancestor_identities.push(transaction::identity_string(&identity));
+    }
+    let result = scan_steam_client(ScanRequest {
+        candidate_root: root.into(),
+    })?;
+    if !result.complete || !result.inventory.complete {
+        return Err("BATCH_SCAN_INCOMPLETE".into());
+    }
+    let ids = candidate_ids(&result, request)?;
+    if ids.is_empty() || ids.len() > MAX_SELECTED_ITEMS {
+        return Err("INVALID_SELECTION".into());
+    }
+    let mut targets = Vec::with_capacity(ids.len());
+    let mut sources = HashSet::new();
+    let mut destinations = HashSet::new();
+    let mut observed_root_identity = None;
+    for id in ids {
+        let evidence = if request.requested_action == "enable" {
+            observe_manual_pak_enable_candidate(root, &id)?
+        } else {
+            observe_manual_pak_candidate(root, &id)?
+        };
+        let source = normalize_ref(&evidence.source_ref);
+        let destination = normalize_ref(&evidence.destination_ref);
+        if !is_direct_manual_pak_ref(&source, &request.requested_action)
+            || !sources.insert(source.clone())
+            || !destinations.insert(destination.clone())
+            || source.eq_ignore_ascii_case(&destination)
+        {
+            return Err("AMBIGUOUS_OR_COLLIDING_TARGET".into());
+        }
+        if let Some(identity) = &observed_root_identity {
+            if identity != &evidence.root_identity {
+                return Err("ROOT_IDENTITY_CHANGED".into());
+            }
+        } else {
+            observed_root_identity = Some(evidence.root_identity.clone());
+        }
+        let source_path = target_path(&root_path, &source)?;
+        let (source_handle, source_identity) = transaction::open_verified_regular(&source_path)?;
+        let mut source_for_digest = source_handle
+            .try_clone()
+            .map_err(|_| "SOURCE_IDENTITY_UNVERIFIED".to_string())?;
+        let source_digest = transaction::digest_handle(&mut source_for_digest)
+            .map_err(|_| "SOURCE_IDENTITY_UNVERIFIED".to_string())?;
+        targets.push(BatchTarget {
+            source_ref: source,
+            destination_ref: normalize_ref(
+                &destination_for(&evidence.source_ref, &request.requested_action)
+                    .ok_or_else(|| "UNSUPPORTED_SOURCE".to_string())?,
+            ),
+            source_identity: transaction::identity_string(&source_identity),
+            source_byte_size: evidence.source_byte_size,
+            source_last_write_time: evidence.source_last_write_time,
+            source_digest: hex_digest(&source_digest),
+            backup_digest: String::new(),
+            backup_verified: false,
+            applied: false,
+        });
+    }
+    Ok(BatchRecord {
+        version: "palguard.manual-pak-batch.v1".into(),
+        operation_id: next_operation_id(),
+        root_ref: root.into(),
+        direction: request.requested_action.clone(),
+        root_identity: transaction::identity_string(&root_identity),
+        paks_identity: transaction::identity_string(&paks_identity),
+        state_identity: String::new(),
+        backup_directory_identity: String::new(),
+        journal_identity: String::new(),
+        ancestor_identities,
+        targets,
+        phase: "prepared".into(),
+    })
+}
+
+fn target_path(root: &Path, reference: &str) -> Result<PathBuf, String> {
+    if !root.is_absolute()
+        || !is_direct_manual_pak_ref(reference, "disable")
+            && !is_direct_manual_pak_ref(reference, "enable")
+    {
+        return Err("PATH_UNSAFE".into());
+    }
+    let prefix = "Pal\\Content\\Paks\\";
+    if reference.len() < prefix.len() {
+        return Err("PATH_UNSAFE".into());
+    }
+    let head = reference
+        .get(..prefix.len())
+        .ok_or_else(|| "PATH_UNSAFE".to_string())?;
+    if !head.eq_ignore_ascii_case(prefix) {
+        return Err("PATH_UNSAFE".into());
+    }
+    let suffix = reference
+        .get(prefix.len()..)
+        .ok_or_else(|| "PATH_UNSAFE".to_string())?;
+    if suffix.contains(['\\', '/', ':']) || suffix.is_empty() {
+        return Err("PATH_UNSAFE".into());
+    }
+    let path = root.join("Pal").join("Content").join("Paks").join(suffix);
+    let parent = path.parent().ok_or_else(|| "PATH_UNSAFE".to_string())?;
+    if let Ok(metadata) = fs::symlink_metadata(parent) {
+        if is_reparse(&metadata) || !metadata.is_dir() {
+            return Err("PATH_UNSAFE".into());
+        }
+    }
+    Ok(path)
+}
+
+#[cfg(test)]
+fn digest(path: &Path) -> Result<[u8; 32], String> {
+    let mut file = File::open(path).map_err(|_| "BACKUP_VERIFY_FAILED".to_string())?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let count = file
+            .read(&mut buffer)
+            .map_err(|_| "BACKUP_VERIFY_FAILED".to_string())?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buffer[..count]);
+    }
+    Ok(hasher.finalize().into())
+}
+
+#[cfg(windows)]
+struct HeldBatchTarget {
+    source: File,
+    backup: File,
+    source_name: String,
+    destination_name: String,
+    identity: transaction::NtfsFileIdentity,
+}
+
+#[cfg(windows)]
+struct HeldBatch {
+    paks_directory: File,
+    backup_directory: File,
+    targets: Vec<HeldBatchTarget>,
+}
+
+#[cfg(windows)]
+fn leaf_name(reference: &str) -> Result<&str, String> {
+    reference
+        .rsplit_once('\\')
+        .map(|(_, name)| name)
+        .filter(|name| !name.is_empty() && !name.contains(['\\', '/', ':']))
+        .ok_or_else(|| "PATH_UNSAFE".to_string())
+}
+
+#[cfg(windows)]
+fn acquire_held_batch(record: &BatchRecord, directory: &Path) -> Result<HeldBatch, String> {
+    let root = PathBuf::from(&record.root_ref);
+    let paks_path = root.join("Pal").join("Content").join("Paks");
+    let (paks_directory, paks_identity) = transaction::open_verified_directory(&paks_path)?;
+    if transaction::identity_string(&paks_identity) != record.paks_identity {
+        return Err("PAKS_IDENTITY_CHANGED".into());
+    }
+    let (root_handle, root_identity) = transaction::open_verified_directory(&root)?;
+    if transaction::identity_string(&root_identity) != record.root_identity {
+        return Err("ROOT_IDENTITY_CHANGED".into());
+    }
+    drop(root_handle);
+
+    // This loop is intentionally completed before the backup directory is
+    // created or any target is written. One busy target therefore stops the
+    // complete batch before apply.
+    let mut targets = Vec::with_capacity(record.targets.len());
+    for target in &record.targets {
+        let source_name = leaf_name(&target.source_ref)?.to_owned();
+        let destination_name = leaf_name(&target.destination_ref)?.to_owned();
+        let source =
+            transaction::open_relative_regular(&paks_directory, &source_name, false, false)
+                .map_err(|_| format!("FILE_BUSY_OR_IN_USE:{}", target.source_ref))?;
+        let identity = transaction::query_ntfs_identity(&source)
+            .map_err(|_| "SOURCE_IDENTITY_UNVERIFIED".to_string())?;
+        let metadata = source
+            .metadata()
+            .map_err(|_| "SOURCE_IDENTITY_UNVERIFIED".to_string())?;
+        if transaction::identity_string(&identity) != target.source_identity
+            || metadata.len() != target.source_byte_size
+        {
+            return Err(format!(
+                "TARGET_CHANGED_SINCE_PREVIEW:{}",
+                target.source_ref
+            ));
+        }
+        let mut digest_source = source
+            .try_clone()
+            .map_err(|_| "SOURCE_IDENTITY_UNVERIFIED".to_string())?;
+        let digest = transaction::digest_handle(&mut digest_source)
+            .map_err(|_| "SOURCE_IDENTITY_UNVERIFIED".to_string())?;
+        if hex_digest(&digest) != target.source_digest {
+            return Err(format!(
+                "TARGET_CHANGED_SINCE_PREVIEW:{}",
+                target.source_ref
+            ));
+        }
+        targets.push((source, source_name, destination_name, identity));
+    }
+    let backup_directory_path = directory.join(format!("{}-backup", record.operation_id));
+    fs::create_dir(&backup_directory_path).map_err(|_| "BACKUP_CREATE_FAILED".to_string())?;
+    let (backup_directory, backup_identity) =
+        transaction::open_verified_directory(&backup_directory_path)?;
+    if !record.backup_directory_identity.is_empty()
+        && transaction::identity_string(&backup_identity) != record.backup_directory_identity
+    {
+        return Err("BACKUP_IDENTITY_CHANGED".into());
+    }
+    let mut held = Vec::with_capacity(targets.len());
+    for (index, (source, source_name, destination_name, identity)) in
+        targets.into_iter().enumerate()
+    {
+        let backup = transaction::open_relative_regular(
+            &backup_directory,
+            &format!("{index}.bin"),
+            true,
+            true,
+        )
+        .map_err(|_| "BACKUP_CREATE_FAILED".to_string())?;
+        held.push(HeldBatchTarget {
+            source,
+            backup,
+            source_name,
+            destination_name,
+            identity,
+        });
+    }
+    Ok(HeldBatch {
+        paks_directory,
+        backup_directory,
+        targets: held,
+    })
+}
+
+#[cfg(windows)]
+fn backup_all(
+    record: &mut BatchRecord,
+    directory: &Path,
+    held: &mut HeldBatch,
+) -> Result<(), String> {
+    let _backup_directory_authority = &held.backup_directory;
+    for (index, (target, held_target)) in
+        record.targets.iter_mut().zip(&mut held.targets).enumerate()
+    {
+        let mut source = held_target
+            .source
+            .try_clone()
+            .map_err(|_| "BACKUP_CREATE_FAILED".to_string())?;
+        let copied_digest = transaction::copy_handle(&mut source, &mut held_target.backup)
+            .map_err(|_| "BACKUP_CREATE_FAILED".to_string())?;
+        let backup_digest = transaction::digest_handle(&mut held_target.backup)
+            .map_err(|_| "BACKUP_VERIFY_FAILED".to_string())?;
+        let backup_identity = transaction::query_ntfs_identity(&held_target.backup)
+            .map_err(|_| "BACKUP_VERIFY_FAILED".to_string())?;
+        if copied_digest != backup_digest
+            || hex_digest(&backup_digest) != target.source_digest
+            || backup_identity.volume_serial != held_target.identity.volume_serial
+        {
+            return Err("BACKUP_VERIFY_FAILED".into());
+        }
+        target.backup_digest = hex_digest(&backup_digest);
+        target.backup_verified = true;
+        let _ = index;
+    }
+    let backup_path = directory.join(format!("{}-backup", record.operation_id));
+    let (_, identity) = transaction::open_verified_directory(&backup_path)?;
+    record.backup_directory_identity = transaction::identity_string(&identity);
+    record.phase = "backup-verified".into();
+    append_record(directory, record, false)
+}
+
+#[cfg(not(windows))]
+struct HeldBatch;
+
+#[cfg(not(windows))]
+fn acquire_held_batch(_record: &BatchRecord, _directory: &Path) -> Result<HeldBatch, String> {
+    Err("UNSUPPORTED_HOST".into())
+}
+
+#[cfg(not(windows))]
+fn backup_all(
+    _record: &mut BatchRecord,
+    _directory: &Path,
+    _held: &mut HeldBatch,
+) -> Result<(), String> {
+    Err("UNSUPPORTED_HOST".into())
+}
+
+#[cfg(windows)]
+fn rollback_held(
+    record: &mut BatchRecord,
+    directory: &Path,
+    held: &mut HeldBatch,
+) -> Result<(), String> {
+    record.phase = "rolling-back".into();
+    append_record(directory, record, false)?;
+    for index in (0..record.targets.len()).rev() {
+        if !record.targets[index].applied {
+            continue;
+        }
+        record.phase = format!("rollback-intent-{index}");
+        append_record(directory, record, false)?;
+        if let Some(blocker) = process_blocker() {
+            return Err(blocker);
+        }
+        let target = &record.targets[index];
+        let held_target = &held.targets[index];
+        let identity = transaction::query_ntfs_identity(&held_target.source)
+            .map_err(|_| "ROLLBACK_AUTHORITY_MISMATCH".to_string())?;
+        if identity != held_target.identity
+            || transaction::identity_string(&identity) != target.source_identity
+        {
+            return Err("ROLLBACK_AUTHORITY_MISMATCH".into());
+        }
+        if let Some(blocker) = process_blocker() {
+            return Err(blocker);
+        }
+        transaction::rename_held_source_no_replace(
+            &held_target.source,
+            &held.paks_directory,
+            &held_target.source_name,
+        )
+        .map_err(|_| "ROLLBACK_FAILED".to_string())?;
+        if transaction::query_ntfs_identity(&held_target.source)
+            .map_err(|_| "ROLLBACK_FAILED".to_string())?
+            != held_target.identity
+        {
+            return Err("ROLLBACK_FAILED".into());
+        }
+        let post_name = transaction::file_name_info(&held_target.source)
+            .map_err(|_| "ROLLBACK_FAILED".to_string())?;
+        if !post_name
+            .rsplit_once('\\')
+            .map(|(_, name)| name.eq_ignore_ascii_case(&held_target.source_name))
+            .unwrap_or(false)
+        {
+            return Err("ROLLBACK_FAILED".into());
+        }
+        record.targets[index].applied = false;
+        record.phase = format!("rollback-applied-{index}");
+        append_record(directory, record, false)?;
+    }
+    record.phase = "rolled-back".into();
+    #[cfg(test)]
+    if !journal_path(directory, &record.operation_id).exists() {
+        return Ok(());
+    }
+    append_record(directory, record, false)
+}
+
+#[cfg(not(windows))]
+fn rollback_held(
+    _record: &mut BatchRecord,
+    _directory: &Path,
+    _held: &mut HeldBatch,
+) -> Result<(), String> {
+    Err("UNSUPPORTED_HOST".into())
+}
+
+#[cfg(windows)]
+fn rollback_recovery_by_id(record: &mut BatchRecord, directory: &Path) -> Result<(), String> {
+    let root = PathBuf::from(&record.root_ref);
+    let paks_path = root.join("Pal").join("Content").join("Paks");
+    let (paks_directory, paks_identity) = transaction::open_verified_directory(&paks_path)
+        .map_err(|_| "RECOVERY_BLOCKED".to_string())?;
+    if transaction::identity_string(&paks_identity) != record.paks_identity {
+        return Err("RECOVERY_BLOCKED".into());
+    }
+    let (_, root_identity) =
+        transaction::open_verified_directory(&root).map_err(|_| "RECOVERY_BLOCKED".to_string())?;
+    if transaction::identity_string(&root_identity) != record.root_identity {
+        return Err("RECOVERY_BLOCKED".into());
+    }
+    let actual_ancestors = root
+        .ancestors()
+        .map(transaction::open_verified_directory)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "RECOVERY_BLOCKED".to_string())?;
+    if actual_ancestors.len() != record.ancestor_identities.len()
+        || actual_ancestors
+            .iter()
+            .zip(&record.ancestor_identities)
+            .any(|((_, identity), expected)| transaction::identity_string(identity) != *expected)
+    {
+        return Err("RECOVERY_BLOCKED".into());
+    }
+    let state_directory = directory
+        .parent()
+        .ok_or_else(|| "RECOVERY_BLOCKED".to_string())?;
+    let (_, state_identity) = transaction::open_verified_directory(state_directory)
+        .map_err(|_| "RECOVERY_BLOCKED".to_string())?;
+    if transaction::identity_string(&state_identity) != record.state_identity {
+        return Err("RECOVERY_BLOCKED".into());
+    }
+    let backup_path = directory.join(format!("{}-backup", record.operation_id));
+    if !record.backup_directory_identity.is_empty() {
+        let (_, backup_identity) = transaction::open_verified_directory(&backup_path)
+            .map_err(|_| "RECOVERY_BLOCKED".to_string())?;
+        if transaction::identity_string(&backup_identity) != record.backup_directory_identity {
+            return Err("RECOVERY_BLOCKED".into());
+        }
+    }
+    if !record.journal_identity.is_empty() {
+        let journal_path = journal_path(directory, &record.operation_id);
+        let journal_name = journal_path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .ok_or_else(|| "RECOVERY_BLOCKED".to_string())?;
+        let (journal_directory, _) = transaction::open_verified_directory(directory)
+            .map_err(|_| "RECOVERY_BLOCKED".to_string())?;
+        let journal_file =
+            transaction::open_relative_regular(&journal_directory, journal_name, false, false)
+                .map_err(|_| "RECOVERY_BLOCKED".to_string())?;
+        let journal_identity = transaction::query_ntfs_identity(&journal_file)
+            .map_err(|_| "RECOVERY_BLOCKED".to_string())?;
+        if transaction::identity_string(&journal_identity) != record.journal_identity {
+            return Err("RECOVERY_BLOCKED".into());
+        }
+    }
+
+    let pending_intent = record
+        .phase
+        .strip_prefix("apply-intent-")
+        .and_then(|value| value.parse::<usize>().ok());
+    if record.phase != "rolling-back"
+        && !record.phase.starts_with("rollback-")
+        && record.phase != "rolled-back"
+    {
+        record.phase = "rolling-back".into();
+        append_record(directory, record, false)?;
+    }
+
+    // Reacquire every applied object by its persisted identity before any
+    // rollback rename. A missing/reused FileId or wrong current name blocks
+    // the complete recovery batch without touching the filesystem.
+    let mut held = Vec::new();
+    for (index, target) in record.targets.iter().enumerate() {
+        if !target.applied && pending_intent != Some(index) {
+            continue;
+        }
+        let identity = transaction::identity_from_string(&target.source_identity)
+            .map_err(|_| "RECOVERY_BLOCKED".to_string())?;
+        let file = transaction::open_file_by_id(&root, &identity)
+            .map_err(|_| "RECOVERY_BLOCKED".to_string())?;
+        let metadata = file
+            .metadata()
+            .map_err(|_| "RECOVERY_BLOCKED".to_string())?;
+        let mut digest_file = file
+            .try_clone()
+            .map_err(|_| "RECOVERY_BLOCKED".to_string())?;
+        let digest = transaction::digest_handle(&mut digest_file)
+            .map_err(|_| "RECOVERY_BLOCKED".to_string())?;
+        if !valid_digest(&target.source_digest)
+            || metadata.len() != target.source_byte_size
+            || hex_digest(&digest) != target.source_digest
+        {
+            return Err("RECOVERY_BLOCKED".into());
+        }
+        let name =
+            transaction::file_name_info(&file).map_err(|_| "RECOVERY_BLOCKED".to_string())?;
+        let expected = leaf_name(&target.destination_ref)?;
+        let is_destination = name
+            .rsplit_once('\\')
+            .map(|(_, actual)| actual.eq_ignore_ascii_case(expected))
+            .unwrap_or(false);
+        let is_source = name
+            .rsplit_once('\\')
+            .map(|(_, actual)| {
+                actual.eq_ignore_ascii_case(leaf_name(&target.source_ref).unwrap_or_default())
+            })
+            .unwrap_or(false);
+        if target.applied && !is_destination || !target.applied && !is_destination && !is_source {
+            return Err("RECOVERY_BLOCKED".into());
+        }
+        if !is_destination {
+            continue;
+        }
+        held.push((
+            index,
+            file,
+            leaf_name(&target.source_ref)?.to_owned(),
+            identity,
+        ));
+    }
+    held.sort_by(|left, right| right.0.cmp(&left.0));
+    for (index, file, source_name, expected_identity) in held {
+        if record.phase == "rolling-back" || record.phase.starts_with("rollback-applied-") {
+            record.phase = format!("rollback-intent-{index}");
+            append_record(directory, record, false)?;
+        }
+        if let Some(blocker) = process_blocker() {
+            return Err(blocker);
+        }
+        transaction::rename_held_source_no_replace(&file, &paks_directory, &source_name)
+            .map_err(|_| "ROLLBACK_FAILED".to_string())?;
+        if transaction::query_ntfs_identity(&file).map_err(|_| "ROLLBACK_FAILED".to_string())?
+            != expected_identity
+        {
+            return Err("ROLLBACK_FAILED".into());
+        }
+        let post_name =
+            transaction::file_name_info(&file).map_err(|_| "ROLLBACK_FAILED".to_string())?;
+        if !post_name
+            .rsplit_once('\\')
+            .map(|(_, actual)| actual.eq_ignore_ascii_case(&source_name))
+            .unwrap_or(false)
+        {
+            return Err("ROLLBACK_FAILED".into());
+        }
+        record.targets[index].applied = false;
+        record.phase = format!("rollback-applied-{index}");
+        append_record(directory, record, false)?;
+    }
+    record.phase = "rolled-back".into();
+    #[cfg(test)]
+    if !journal_path(directory, &record.operation_id).exists() {
+        return Ok(());
+    }
+    append_record(directory, record, false)
+}
+
+#[cfg(not(windows))]
+fn rollback_recovery_by_id(_record: &mut BatchRecord, _directory: &Path) -> Result<(), String> {
+    Err("UNSUPPORTED_HOST".into())
+}
+
+fn mark_empty_rollback(record: &mut BatchRecord, directory: &Path) -> Result<(), String> {
+    record.phase = "rolling-back".into();
+    append_record(directory, record, false)?;
+    record.phase = "rolled-back".into();
+    append_record(directory, record, false)
+}
+
+#[cfg(test)]
+fn compare_target(
+    root: &str,
+    expected_root_identity: &str,
+    target: &BatchTarget,
+    direction: &str,
+) -> Result<(), String> {
+    let evidence = if direction == "enable" {
+        observe_manual_pak_enable_candidate(
+            root,
+            &format!("manual-pak:{}", target.source_ref.to_ascii_lowercase()),
+        )?
+    } else {
+        observe_manual_pak_candidate(
+            root,
+            &format!("manual-pak:{}", target.source_ref.to_ascii_lowercase()),
+        )?
+    };
+    if normalize_ref(&evidence.source_ref) != target.source_ref
+        || normalize_ref(&evidence.destination_ref) != target.destination_ref
+        || evidence.root_identity != expected_root_identity
+        || evidence.source_identity != target.source_identity
+        || evidence.source_byte_size != target.source_byte_size
+        || evidence.source_last_write_time != target.source_last_write_time
+    {
+        return Err("TARGET_CHANGED_SINCE_PREVIEW".into());
+    }
+    Ok(())
+}
+
+fn hex_digest(value: &[u8; 32]) -> String {
+    value.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(test)]
+fn rollback(root: &Path, record: &mut BatchRecord, directory: &Path) -> Result<(), String> {
+    for index in (0..record.targets.len()).rev() {
+        let target = &record.targets[index];
+        if !cfg!(test) {
+            if let Some(blocker) = process_blocker() {
+                return Err(blocker);
+            }
+        }
+        let source = target_path(root, &target.source_ref)?;
+        let destination = target_path(root, &target.destination_ref)?;
+        let source_present = fs::symlink_metadata(&source).is_ok();
+        let destination_present = fs::symlink_metadata(&destination).is_ok();
+        if !target.applied {
+            compare_target(
+                &record.root_ref,
+                &record.root_identity,
+                target,
+                &record.direction,
+            )?;
+        }
+        if target.applied && !source_present && destination_present {
+            let backup = directory
+                .join(format!("{}-backup", record.operation_id))
+                .join(format!("{index}.bin"));
+            if !target.backup_verified
+                || target.backup_digest.is_empty()
+                || hex_digest(&digest(&backup)?) != target.backup_digest
+                || hex_digest(&digest(&destination)?) != target.backup_digest
+            {
+                return Err("BACKUP_INTEGRITY_FAILED".into());
+            }
+            transaction::rename_bound_no_replace(
+                root,
+                &destination,
+                &source,
+                &backup,
+                &target.backup_digest,
+            )?;
+        } else if target.applied && (!source_present || destination_present) {
+            return Err("ROLLBACK_FAILED".into());
+        }
+        record.targets[index].applied = false;
+    }
+    record.phase = "rolled-back".into();
+    #[cfg(test)]
+    if !journal_path(directory, &record.operation_id).exists() {
+        return Ok(());
+    }
+    append_record(directory, record, false)
+}
+
+fn discover_recovery(directory: &Path) -> Result<Option<BatchRecord>, String> {
+    Ok(incomplete_records(directory)?.pop())
+}
+
+pub(crate) fn prepare_manual_pak_batch(
+    app: &AppHandle,
+    state: &ManualPakWriteState,
+    request: PrepareManualPakBatchRequest,
+) -> Result<ManualPakBatchResponse, String> {
+    let _operation_gate = state
+        .operation_gate
+        .lock()
+        .map_err(|_| "STATE_LOCK_FAILED".to_string())?;
+    if state.single_pending()?
+        || state
+            .batch_pending
+            .lock()
+            .map_err(|_| "STATE_LOCK_FAILED".to_string())?
+            .is_some()
+    {
+        return Ok(response(
+            "blocked",
+            "none",
+            None,
+            &request.requested_action,
+            None,
+            false,
+            vec!["PENDING_ACTION_EXISTS".into()],
+        ));
+    }
+    let state_directory = transaction_state_directory(app)?;
+    let _state_boundary = transaction::lock_directories(&[&state_directory])?;
+    let directory = batch_directory(&state_directory)?;
+    if let Some(blocker) = process_blocker() {
+        return Ok(response(
+            "blocked",
+            "none",
+            None,
+            &request.requested_action,
+            None,
+            false,
+            vec![blocker],
+        ));
+    }
+    let recovery_candidate = match discover_recovery(&directory) {
+        Ok(candidate) => candidate,
+        Err(error) => {
+            return Ok(response(
+                "recovery-required",
+                "batch-recovery",
+                None,
+                &request.requested_action,
+                None,
+                false,
+                vec![error, "RECOVERY_REQUIRED".into()],
+            ));
+        }
+    };
+    if let Some(recovery) = recovery_candidate {
+        let operation_id = next_operation_id();
+        *state
+            .batch_pending
+            .lock()
+            .map_err(|_| "STATE_LOCK_FAILED".to_string())? = Some(PendingManualPakBatch {
+            operation_id: operation_id.clone(),
+            state_directory,
+            recovery: true,
+            approval_digest: immutable_digest(&recovery)?,
+        });
+        return Ok(response(
+            "recovery-required",
+            "batch-recovery",
+            Some(operation_id),
+            &recovery.direction,
+            Some(&recovery),
+            true,
+            vec!["RECOVERY_REQUIRED".into()],
+        ));
+    }
+    let mut record = fresh_targets(&request.candidate_root, &request)?;
+    let (_, state_identity) = transaction::open_verified_directory(&state_directory)?;
+    record.state_identity = transaction::identity_string(&state_identity);
+    record.operation_id = next_operation_id();
+    append_record(&directory, &record, true)?;
+    let operation_id = record.operation_id.clone();
+    *state
+        .batch_pending
+        .lock()
+        .map_err(|_| "STATE_LOCK_FAILED".to_string())? = Some(PendingManualPakBatch {
+        operation_id: operation_id.clone(),
+        state_directory,
+        recovery: false,
+        approval_digest: immutable_digest(&record)?,
+    });
+    Ok(response(
+        "prepared",
+        "batch",
+        Some(operation_id),
+        &record.direction,
+        Some(&record),
+        true,
+        Vec::new(),
+    ))
+}
+
+pub(crate) fn execute_manual_pak_batch(
+    state: &ManualPakWriteState,
+    request: ExecuteManualPakBatchRequest,
+) -> Result<ManualPakBatchResponse, String> {
+    let _operation_gate = state
+        .operation_gate
+        .lock()
+        .map_err(|_| "STATE_LOCK_FAILED".to_string())?;
+    if !valid_text(&request.operation_id, 96) || !request.approved {
+        return Err("APPROVAL_REQUIRED".into());
+    }
+    let mut batch_pending = state
+        .batch_pending
+        .lock()
+        .map_err(|_| "STATE_LOCK_FAILED".to_string())?;
+    let pending = batch_pending
+        .as_ref()
+        .ok_or_else(|| "NO_PENDING_BATCH".to_string())?;
+    if pending.operation_id != request.operation_id {
+        return Err("APPROVAL_BINDING_MISMATCH".into());
+    }
+    let pending = pending.clone();
+    let _state_boundary = transaction::lock_directories(&[&pending.state_directory])?;
+    let directory = batch_directory(&pending.state_directory)?;
+    let path = if pending.recovery {
+        None
+    } else {
+        Some(journal_path(&directory, &pending.operation_id))
+    };
+    let mut record = if let Some(path) = path {
+        read_record(&path)?
+    } else {
+        discover_recovery(&directory)?.ok_or_else(|| "RECOVERY_JOURNAL_MISSING".to_string())?
+    };
+    if immutable_digest(&record)? != request.approval_digest
+        || pending.approval_digest != request.approval_digest
+    {
+        return Err("APPROVAL_BINDING_MISMATCH".into());
+    }
+    batch_pending.take();
+    if pending.recovery {
+        if let Some(blocker) = process_blocker() {
+            return Ok(response(
+                "recovery-required",
+                "batch-recovery",
+                Some(pending.operation_id),
+                &record.direction,
+                Some(&record),
+                true,
+                vec![blocker],
+            ));
+        }
+        return match rollback_recovery_by_id(&mut record, &directory) {
+            Ok(()) => Ok(response(
+                "recovery-completed",
+                "batch-recovery",
+                Some(pending.operation_id),
+                &record.direction,
+                Some(&record),
+                false,
+                vec!["RECOVERY_COMPLETED_RESCAN_REQUIRED".into()],
+            )),
+            Err(error) => Ok(response(
+                "recovery-required",
+                "batch-recovery",
+                Some(pending.operation_id),
+                &record.direction,
+                Some(&record),
+                false,
+                vec![error, "RECOVERY_REQUIRED".into()],
+            )),
+        };
+    }
+    if let Some(blocker) = process_blocker() {
+        return Ok(response(
+            "blocked",
+            "batch",
+            Some(pending.operation_id),
+            &record.direction,
+            Some(&record),
+            false,
+            vec![blocker],
+        ));
+    }
+    let mut held = match acquire_held_batch(&record, &directory) {
+        Ok(held) => held,
+        Err(error) => {
+            let blockers = if error.starts_with("FILE_BUSY_OR_IN_USE:") {
+                vec!["FILE_BUSY_OR_IN_USE".to_string(), error]
+            } else {
+                vec![error]
+            };
+            return Ok(response(
+                "blocked",
+                "batch",
+                Some(pending.operation_id),
+                &record.direction,
+                Some(&record),
+                false,
+                blockers,
+            ));
+        }
+    };
+    if let Err(error) = backup_all(&mut record, &directory, &mut held) {
+        let _ = mark_empty_rollback(&mut record, &directory);
+        return Ok(response(
+            "rolled-back",
+            "batch",
+            Some(pending.operation_id),
+            &record.direction,
+            Some(&record),
+            false,
+            vec![error, "ROLLED_BACK".into()],
+        ));
+    }
+    if let Some(blocker) = process_blocker() {
+        let _ = mark_empty_rollback(&mut record, &directory);
+        return Ok(response(
+            "rolled-back",
+            "batch",
+            Some(pending.operation_id),
+            &record.direction,
+            Some(&record),
+            false,
+            vec![blocker, "ROLLED_BACK".into()],
+        ));
+    }
+    record.phase = "applying".into();
+    append_record(&directory, &record, false)?;
+    for index in 0..record.targets.len() {
+        if let Some(blocker) = process_blocker() {
+            let rollback_result = rollback_held(&mut record, &directory, &mut held);
+            return Ok(if rollback_result.is_ok() {
+                response(
+                    "rolled-back",
+                    "batch",
+                    Some(pending.operation_id),
+                    &record.direction,
+                    Some(&record),
+                    false,
+                    vec![blocker, "ROLLED_BACK".into()],
+                )
+            } else {
+                response(
+                    "recovery-required",
+                    "batch",
+                    Some(pending.operation_id),
+                    &record.direction,
+                    Some(&record),
+                    false,
+                    vec![blocker, "RECOVERY_REQUIRED".into()],
+                )
+            });
+        }
+        let target = &record.targets[index];
+        #[cfg(windows)]
+        let held_target = &held.targets[index];
+        #[cfg(windows)]
+        {
+            let identity = transaction::query_ntfs_identity(&held_target.source)
+                .map_err(|_| "SOURCE_IDENTITY_UNVERIFIED".to_string())?;
+            if identity != held_target.identity
+                || transaction::identity_string(&identity) != target.source_identity
+            {
+                let rollback_result = rollback_held(&mut record, &directory, &mut held);
+                return Ok(if rollback_result.is_ok() {
+                    response(
+                        "rolled-back",
+                        "batch",
+                        Some(pending.operation_id),
+                        &record.direction,
+                        Some(&record),
+                        false,
+                        vec!["TARGET_CHANGED_SINCE_PREVIEW".into(), "ROLLED_BACK".into()],
+                    )
+                } else {
+                    response(
+                        "recovery-required",
+                        "batch",
+                        Some(pending.operation_id),
+                        &record.direction,
+                        Some(&record),
+                        false,
+                        vec![
+                            "TARGET_CHANGED_SINCE_PREVIEW".into(),
+                            "RECOVERY_REQUIRED".into(),
+                        ],
+                    )
+                });
+            }
+        }
+        record.phase = format!("apply-intent-{index}");
+        if append_record(&directory, &record, false).is_err() {
+            return Ok(response(
+                "recovery-required",
+                "batch",
+                Some(pending.operation_id),
+                &record.direction,
+                Some(&record),
+                false,
+                vec![
+                    "BATCH_JOURNAL_WRITE_FAILED".into(),
+                    "RECOVERY_REQUIRED".into(),
+                ],
+            ));
+        }
+        if let Some(blocker) = process_blocker() {
+            let rollback_result = rollback_held(&mut record, &directory, &mut held);
+            return Ok(if rollback_result.is_ok() {
+                response(
+                    "rolled-back",
+                    "batch",
+                    Some(pending.operation_id),
+                    &record.direction,
+                    Some(&record),
+                    false,
+                    vec![blocker, "ROLLED_BACK".into()],
+                )
+            } else {
+                response(
+                    "recovery-required",
+                    "batch",
+                    Some(pending.operation_id),
+                    &record.direction,
+                    Some(&record),
+                    false,
+                    vec![blocker, "RECOVERY_REQUIRED".into()],
+                )
+            });
+        }
+        #[cfg(windows)]
+        let rename_result = transaction::rename_held_source_no_replace(
+            &held_target.source,
+            &held.paks_directory,
+            &held_target.destination_name,
+        );
+        #[cfg(not(windows))]
+        let rename_result: Result<(), std::io::Error> = Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "Windows-only",
+        ));
+        if rename_result.is_err() {
+            let rollback_result = rollback_held(&mut record, &directory, &mut held);
+            return Ok(if rollback_result.is_ok() {
+                response(
+                    "rolled-back",
+                    "batch",
+                    Some(pending.operation_id),
+                    &record.direction,
+                    Some(&record),
+                    false,
+                    vec!["APPLY_FAILED".into(), "ROLLED_BACK".into()],
+                )
+            } else {
+                response(
+                    "recovery-required",
+                    "batch",
+                    Some(pending.operation_id),
+                    &record.direction,
+                    Some(&record),
+                    false,
+                    vec!["APPLY_FAILED".into(), "RECOVERY_REQUIRED".into()],
+                )
+            });
+        }
+        #[cfg(windows)]
+        {
+            let post_identity = transaction::query_ntfs_identity(&held_target.source)
+                .map_err(|_| "APPLY_IDENTITY_VERIFICATION_FAILED".to_string())?;
+            let post_name = transaction::file_name_info(&held_target.source)
+                .map_err(|_| "APPLY_NAME_VERIFICATION_FAILED".to_string())?;
+            if post_identity != held_target.identity
+                || !post_name
+                    .rsplit_once('\\')
+                    .map(|(_, name)| name.eq_ignore_ascii_case(&held_target.destination_name))
+                    .unwrap_or(false)
+            {
+                let rollback_result = rollback_held(&mut record, &directory, &mut held);
+                return Ok(if rollback_result.is_ok() {
+                    response(
+                        "rolled-back",
+                        "batch",
+                        Some(pending.operation_id),
+                        &record.direction,
+                        Some(&record),
+                        false,
+                        vec!["POST_RENAME_IDENTITY_MISMATCH".into(), "ROLLED_BACK".into()],
+                    )
+                } else {
+                    response(
+                        "recovery-required",
+                        "batch",
+                        Some(pending.operation_id),
+                        &record.direction,
+                        Some(&record),
+                        false,
+                        vec![
+                            "POST_RENAME_IDENTITY_MISMATCH".into(),
+                            "RECOVERY_REQUIRED".into(),
+                        ],
+                    )
+                });
+            }
+        }
+        record.targets[index].applied = true;
+        record.phase = format!("applied-{index}");
+        if append_record(&directory, &record, false).is_err() {
+            return Ok(response(
+                "recovery-required",
+                "batch",
+                Some(pending.operation_id),
+                &record.direction,
+                Some(&record),
+                false,
+                vec![
+                    "BATCH_JOURNAL_WRITE_FAILED".into(),
+                    "RECOVERY_REQUIRED".into(),
+                ],
+            ));
+        }
+        record.phase = format!("verified-{index}");
+        if append_record(&directory, &record, false).is_err() {
+            return Ok(response(
+                "recovery-required",
+                "batch",
+                Some(pending.operation_id),
+                &record.direction,
+                Some(&record),
+                false,
+                vec![
+                    "BATCH_JOURNAL_WRITE_FAILED".into(),
+                    "RECOVERY_REQUIRED".into(),
+                ],
+            ));
+        }
+    }
+    record.phase = "verify-all".into();
+    append_record(&directory, &record, false)?;
+    let post = scan_steam_client(ScanRequest {
+        candidate_root: record.root_ref.clone(),
+    });
+    let verified = post
+        .map(|result| {
+            result.complete
+                && result.inventory.complete
+                && record.targets.iter().all(|target| {
+                    !result.observations.iter().any(|observation| {
+                        observation
+                            .relative_path
+                            .eq_ignore_ascii_case(&target.source_ref)
+                    }) && result.observations.iter().any(|observation| {
+                        observation
+                            .relative_path
+                            .eq_ignore_ascii_case(&target.destination_ref)
+                    })
+                })
+        })
+        .unwrap_or(false);
+    if !verified {
+        let rollback_result = rollback_held(&mut record, &directory, &mut held);
+        return Ok(if rollback_result.is_ok() {
+            response(
+                "rolled-back",
+                "batch",
+                Some(pending.operation_id),
+                &record.direction,
+                Some(&record),
+                false,
+                vec!["POST_SCAN_MISMATCH".into(), "ROLLED_BACK".into()],
+            )
+        } else {
+            response(
+                "recovery-required",
+                "batch",
+                Some(pending.operation_id),
+                &record.direction,
+                Some(&record),
+                false,
+                vec!["POST_SCAN_MISMATCH".into(), "RECOVERY_REQUIRED".into()],
+            )
+        });
+    }
+    record.phase = "committed".into();
+    append_record(&directory, &record, false)?;
+    Ok(response(
+        "committed",
+        "batch",
+        Some(pending.operation_id),
+        &record.direction,
+        Some(&record),
+        false,
+        vec![RESIDUAL_PROCESS_START_MICRORACE.into()],
+    ))
+}
+
+#[tauri::command(rename = "prepare_manual_pak_batch")]
+pub(crate) fn prepare_manual_pak_batch_command(
+    app: AppHandle,
+    state: State<'_, ManualPakWriteState>,
+    request: PrepareManualPakBatchRequest,
+) -> Result<ManualPakBatchResponse, String> {
+    prepare_manual_pak_batch(&app, &state, request)
+}
+
+#[tauri::command(rename = "execute_manual_pak_batch")]
+pub(crate) fn execute_manual_pak_batch_command(
+    state: State<'_, ManualPakWriteState>,
+    request: ExecuteManualPakBatchRequest,
+) -> Result<ManualPakBatchResponse, String> {
+    execute_manual_pak_batch(&state, request)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn empty_result() -> crate::ScanResult {
+        crate::ScanResult {
+            version: "test",
+            target: "test",
+            complete: true,
+            observations: Vec::new(),
+            diagnostics: Vec::new(),
+            limits: crate::ScanLimits {
+                max_observations: 0,
+                observations_returned: 0,
+            },
+            inventory: crate::inventory::InventoryResult {
+                complete: true,
+                items: Vec::new(),
+                diagnostics: Vec::new(),
+                detectors: Vec::new(),
+                relationships: Vec::new(),
+            },
+        }
+    }
+
+    fn fold_fixture() -> BatchRecord {
+        BatchRecord {
+            version: "palguard.manual-pak-batch.v1".into(),
+            operation_id: "pm13-batch-deadbeef".into(),
+            root_ref: "C:\\Pal".into(),
+            direction: "disable".into(),
+            root_identity: "root".into(),
+            paks_identity: "paks".into(),
+            state_identity: "state".into(),
+            backup_directory_identity: String::new(),
+            journal_identity: String::new(),
+            ancestor_identities: Vec::new(),
+            targets: vec![BatchTarget {
+                source_ref: "Pal\\Content\\Paks\\A.pak".into(),
+                destination_ref: "Pal\\Content\\Paks\\A.pak.disabled".into(),
+                source_identity: "source".into(),
+                source_byte_size: 1,
+                source_last_write_time: 1,
+                source_digest: String::new(),
+                backup_digest: String::new(),
+                backup_verified: false,
+                applied: false,
+            }],
+            phase: "prepared".into(),
+        }
+    }
+
+    #[test]
+    fn fold_is_the_only_valid_journal_state_reconstruction() {
+        let directory =
+            std::env::temp_dir().join(format!("palguard-pm13-fold-{}", next_operation_id()));
+        fs::create_dir(&directory).expect("temporary fold directory");
+        let mut record = fold_fixture();
+        append_record(&directory, &record, true).expect("prepared event");
+        record.targets[0].backup_verified = true;
+        record.targets[0].backup_digest = "a".repeat(64);
+        record.phase = "backup-verified".into();
+        append_record(&directory, &record, false).expect("backup event");
+        record.phase = "applying".into();
+        append_record(&directory, &record, false).expect("applying event");
+        record.phase = "apply-intent-0".into();
+        append_record(&directory, &record, false).expect("intent event");
+        record.targets[0].applied = true;
+        record.phase = "applied-0".into();
+        append_record(&directory, &record, false).expect("applied event");
+        record.phase = "verified-0".into();
+        append_record(&directory, &record, false).expect("verified event");
+        record.phase = "verify-all".into();
+        append_record(&directory, &record, false).expect("verify-all event");
+        record.phase = "committed".into();
+        append_record(&directory, &record, false).expect("commit event");
+        let path = journal_path(&directory, &record.operation_id);
+        let events = read_events(&path).expect("valid event stream");
+        assert_eq!(
+            fold(&events).expect("folded state").record.phase,
+            "committed"
+        );
+
+        let mut index_skip = events.clone();
+        index_skip[3].index = Some(1);
+        assert!(fold(&index_skip).is_err());
+        let mut duplicate_terminal = events.clone();
+        duplicate_terminal.push(duplicate_terminal.last().expect("terminal").clone());
+        assert!(fold(&duplicate_terminal).is_err());
+        let mut hash_mismatch = events;
+        hash_mismatch[4].hash = "0".repeat(64);
+        assert!(fold(&hash_mismatch).is_err());
+        fs::remove_dir_all(directory).expect("remove fold directory");
+    }
+
+    #[test]
+    fn fold_accepts_pending_intent_to_rollback_without_marking_target_applied() {
+        let directory =
+            std::env::temp_dir().join(format!("palguard-pm13-rollback-{}", next_operation_id()));
+        fs::create_dir(&directory).expect("temporary rollback directory");
+        let mut record = fold_fixture();
+        append_record(&directory, &record, true).expect("prepared event");
+        record.targets[0].backup_verified = true;
+        record.targets[0].backup_digest = "a".repeat(64);
+        record.phase = "backup-verified".into();
+        append_record(&directory, &record, false).expect("backup event");
+        record.phase = "applying".into();
+        append_record(&directory, &record, false).expect("applying event");
+        record.phase = "apply-intent-0".into();
+        append_record(&directory, &record, false).expect("intent event");
+        record.phase = "rolling-back".into();
+        append_record(&directory, &record, false).expect("rollback event");
+        record.phase = "rolled-back".into();
+        append_record(&directory, &record, false).expect("rolled-back event");
+        let folded = read_record(&journal_path(&directory, &record.operation_id))
+            .expect("pending intent rollback folds");
+        assert_eq!(folded.phase, "rolled-back");
+        assert!(!folded.targets[0].applied);
+        fs::remove_dir_all(directory).expect("remove temporary rollback directory");
+    }
+
+    #[test]
+    fn direct_manual_pak_contract_is_closed() {
+        assert!(is_direct_manual_pak_ref(
+            "Pal\\Content\\Paks\\A.pak",
+            "disable"
+        ));
+        assert!(is_direct_manual_pak_ref(
+            "Pal\\Content\\Paks\\A.pak.disabled",
+            "enable"
+        ));
+        assert!(!is_direct_manual_pak_ref(
+            "Pal\\Content\\Paks\\Pal-Windows.pak",
+            "disable"
+        ));
+        assert!(!is_direct_manual_pak_ref(
+            "Pal\\Content\\Paks\\Nested\\A.pak",
+            "disable"
+        ));
+        assert!(!is_direct_manual_pak_ref("éééééééééééé.pak", "disable"));
+        assert_eq!(
+            destination_for("Pal\\Content\\Paks\\A.pak", "disable").as_deref(),
+            Some("Pal\\Content\\Paks\\A.pak.disabled")
+        );
+        assert_eq!(
+            destination_for("Pal\\Content\\Paks\\A.pak.disabled", "enable").as_deref(),
+            Some("Pal\\Content\\Paks\\A.pak")
+        );
+    }
+
+    #[test]
+    fn duplicate_and_empty_selection_are_rejected() {
+        let request = PrepareManualPakBatchRequest {
+            candidate_root: "C:\\Pal".into(),
+            selected_item_ids: Vec::new(),
+            requested_action: "disable".into(),
+            selection_mode: "selected".into(),
+        };
+        assert_eq!(
+            candidate_ids(&empty_result(), &request).unwrap_err(),
+            "INVALID_SELECTION"
+        );
+        let duplicate = PrepareManualPakBatchRequest {
+            selected_item_ids: vec!["same".into(), "same".into()],
+            ..request.clone()
+        };
+        assert_eq!(
+            candidate_ids(&empty_result(), &duplicate).unwrap_err(),
+            "DUPLICATE_OR_INVALID_SELECTION"
+        );
+        let too_many = PrepareManualPakBatchRequest {
+            selected_item_ids: (0..65).map(|index| format!("id-{index}")).collect(),
+            ..request
+        };
+        assert_eq!(
+            candidate_ids(&empty_result(), &too_many).unwrap_err(),
+            "INVALID_SELECTION"
+        );
+    }
+
+    #[test]
+    fn corrupt_and_multiple_incomplete_journals_fail_closed() {
+        let directory = std::env::temp_dir().join(format!("palguard-pm13-{}", next_operation_id()));
+        fs::create_dir(&directory).expect("temporary journal directory");
+        fs::write(directory.join("bad.jsonl"), b"not-json\n").expect("corrupt journal");
+        assert_eq!(
+            incomplete_records(&directory).unwrap_err(),
+            "BATCH_JOURNAL_CORRUPT"
+        );
+        fs::remove_file(directory.join("bad.jsonl")).expect("remove test journal");
+        let record = BatchRecord {
+            version: "palguard.manual-pak-batch.v1".into(),
+            operation_id: "pm13-batch-deadbeef".into(),
+            root_ref: "C:\\Pal".into(),
+            direction: "disable".into(),
+            root_identity: "root".into(),
+            paks_identity: "paks".into(),
+            state_identity: "state".into(),
+            backup_directory_identity: String::new(),
+            journal_identity: String::new(),
+            ancestor_identities: Vec::new(),
+            targets: vec![BatchTarget {
+                source_ref: "Pal\\Content\\Paks\\A.pak".into(),
+                destination_ref: "Pal\\Content\\Paks\\A.pak.disabled".into(),
+                source_identity: "source".into(),
+                source_byte_size: 1,
+                source_last_write_time: 1,
+                source_digest: String::new(),
+                backup_digest: String::new(),
+                backup_verified: false,
+                applied: false,
+            }],
+            phase: "prepared".into(),
+        };
+        let blank_operation = directory.join("pm13-batch-deadbeef.jsonl");
+        append_record(&directory, &record, true).expect("write prepared journal record");
+        let mut blank_bytes = fs::read(&blank_operation).expect("read journal fixture");
+        blank_bytes.extend_from_slice(b"\n");
+        fs::write(&blank_operation, blank_bytes).expect("write torn journal tail");
+        assert_eq!(
+            read_record(&blank_operation).unwrap_err(),
+            "RECOVERY_REQUIRED"
+        );
+        fs::remove_file(blank_operation).expect("remove blank-line journal");
+        for id in ["a1", "b2"] {
+            let mut copy = record.clone();
+            copy.operation_id = format!("pm13-batch-{id}");
+            append_record(&directory, &copy, true).expect("incomplete journal");
+        }
+        assert_eq!(
+            incomplete_records(&directory).unwrap_err(),
+            "MULTIPLE_INCOMPLETE_BATCHES"
+        );
+        fs::remove_dir_all(directory).expect("remove temporary journal directory");
+    }
+
+    #[test]
+    fn synthetic_rollback_is_reverse_safe_and_never_overwrites() {
+        let root = std::env::temp_dir().join(format!("palguard-pm13-{}", next_operation_id()));
+        let paks = root.join("Pal").join("Content").join("Paks");
+        let journal = root.join("journal");
+        fs::create_dir_all(&paks).expect("synthetic paks");
+        fs::create_dir(&journal).expect("synthetic journal");
+        let mut record = BatchRecord {
+            version: "palguard.manual-pak-batch.v1".into(),
+            operation_id: "pm13-batch-deadbeef".into(),
+            root_ref: root.to_string_lossy().into_owned(),
+            direction: "disable".into(),
+            root_identity: "root".into(),
+            paks_identity: "paks".into(),
+            state_identity: "state".into(),
+            backup_directory_identity: String::new(),
+            journal_identity: String::new(),
+            ancestor_identities: Vec::new(),
+            targets: vec![BatchTarget {
+                source_ref: "Pal\\Content\\Paks\\A.pak".into(),
+                destination_ref: "Pal\\Content\\Paks\\A.pak.disabled".into(),
+                source_identity: "source".into(),
+                source_byte_size: 1,
+                source_last_write_time: 1,
+                source_digest: String::new(),
+                backup_digest: "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb"
+                    .into(),
+                backup_verified: true,
+                applied: true,
+            }],
+            phase: "apply-intent-0".into(),
+        };
+        fs::write(paks.join("A.pak.disabled"), b"a").expect("applied destination");
+        let backup_directory = journal.join("pm13-batch-deadbeef-backup");
+        fs::create_dir(&backup_directory).expect("backup directory");
+        fs::write(backup_directory.join("0.bin"), b"a").expect("backup content");
+        assert!(rollback(&root, &mut record, &journal).is_ok());
+        assert!(paks.join("A.pak").is_file());
+        assert!(!paks.join("A.pak.disabled").exists());
+
+        record.phase = "apply-intent-0".into();
+        record.targets[0].applied = true;
+        fs::write(paks.join("A.pak.disabled"), b"new").expect("collision destination");
+        assert_eq!(
+            rollback(&root, &mut record, &journal).unwrap_err(),
+            "ROLLBACK_FAILED"
+        );
+        assert!(paks.join("A.pak").is_file());
+        assert!(paks.join("A.pak.disabled").is_file());
+        fs::remove_dir_all(root).expect("remove synthetic rollback root");
+    }
+
+    #[test]
+    fn verified_backup_closes_source_swap_and_backup_tamper_window() {
+        let root = std::env::temp_dir().join(format!("palguard-pm13-{}", next_operation_id()));
+        let paks = root.join("Pal").join("Content").join("Paks");
+        let journal = root.join("journal");
+        fs::create_dir_all(&paks).expect("synthetic paks");
+        fs::create_dir(&journal).expect("synthetic journal");
+        let source = paks.join("A.pak");
+        let destination = paks.join("A.pak.disabled");
+        let backup = journal.join("0.bin");
+        fs::write(&source, b"swapped").expect("swapped source");
+        fs::write(&backup, b"a").expect("verified backup");
+        assert_eq!(
+            transaction::rename_bound_no_replace(
+                &root,
+                &source,
+                &destination,
+                &backup,
+                "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb",
+            )
+            .unwrap_err(),
+            "SOURCE_CHANGED_BEFORE_APPLY"
+        );
+        assert!(source.is_file());
+        assert!(!destination.exists());
+
+        fs::write(&source, b"a").expect("original source");
+        fs::write(&backup, b"tampered").expect("tampered backup");
+        assert_eq!(
+            transaction::rename_bound_no_replace(
+                &root,
+                &source,
+                &destination,
+                &backup,
+                "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb",
+            )
+            .unwrap_err(),
+            "BACKUP_INTEGRITY_FAILED"
+        );
+        assert!(source.is_file());
+        assert!(!destination.exists());
+        fs::remove_dir_all(root).expect("remove synthetic source swap root");
+    }
+
+    #[test]
+    fn journal_record_rejects_protected_nested_and_wrong_pair_targets() {
+        let mut record = BatchRecord {
+            version: "palguard.manual-pak-batch.v1".into(),
+            operation_id: "pm13-batch-record".into(),
+            root_ref: "C:\\Pal".into(),
+            direction: "disable".into(),
+            root_identity: "root".into(),
+            paks_identity: "paks".into(),
+            state_identity: "state".into(),
+            backup_directory_identity: String::new(),
+            journal_identity: String::new(),
+            ancestor_identities: Vec::new(),
+            targets: vec![BatchTarget {
+                source_ref: "Pal\\Content\\Paks\\Pal-Windows.pak".into(),
+                destination_ref: "Pal\\Content\\Paks\\Pal-Windows.pak.disabled".into(),
+                source_identity: "source".into(),
+                source_byte_size: 1,
+                source_last_write_time: 1,
+                source_digest: String::new(),
+                backup_digest: String::new(),
+                backup_verified: false,
+                applied: false,
+            }],
+            phase: "prepared".into(),
+        };
+        assert!(!valid_record(&record));
+        record.targets[0].source_ref = "Pal\\Content\\Paks\\Nested\\A.pak".into();
+        record.targets[0].destination_ref = "Pal\\Content\\Paks\\Nested\\A.pak.disabled".into();
+        assert!(!valid_record(&record));
+        record.targets[0].source_ref = "Pal\\Content\\Paks\\A.pak".into();
+        record.targets[0].destination_ref = "Pal\\Content\\Paks\\Other.pak.disabled".into();
+        assert!(!valid_record(&record));
+    }
+
+    #[test]
+    fn cross_operation_id_does_not_consume_pending_batch() {
+        let state = ManualPakWriteState::default();
+        *state.batch_pending.lock().expect("batch state lock") = Some(PendingManualPakBatch {
+            operation_id: "expected-operation".into(),
+            state_directory: std::env::temp_dir(),
+            recovery: false,
+            approval_digest: "digest".into(),
+        });
+        let error = execute_manual_pak_batch(
+            &state,
+            ExecuteManualPakBatchRequest {
+                operation_id: "different-operation".into(),
+                approved: true,
+                approval_digest: "digest".into(),
+            },
+        )
+        .expect_err("cross-operation approval must be rejected");
+        assert_eq!(error, "APPROVAL_BINDING_MISMATCH");
+        assert!(state
+            .batch_pending
+            .lock()
+            .expect("batch state lock")
+            .is_some());
+    }
+}

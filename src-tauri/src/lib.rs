@@ -1,4 +1,5 @@
 mod inventory;
+mod manual_pak_batch;
 mod manual_pak_write;
 mod transaction;
 
@@ -1814,7 +1815,9 @@ pub fn run() {
             manual_pak_write::prepare_manual_pak_disable_command,
             manual_pak_write::execute_manual_pak_disable_command,
             manual_pak_write::prepare_manual_pak_enable_command,
-            manual_pak_write::execute_manual_pak_enable_command
+            manual_pak_write::execute_manual_pak_enable_command,
+            manual_pak_batch::prepare_manual_pak_batch_command,
+            manual_pak_batch::execute_manual_pak_batch_command
         ])
         .run(tauri::generate_context!())
         .expect("error while running PalGuard Tauri application");

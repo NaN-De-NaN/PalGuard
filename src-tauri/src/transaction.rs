@@ -16,6 +16,16 @@ const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 const PLAN_VERSION: &str = "PALGUARD_PM10_PLAN_V1";
 const COMMIT_SEAL_VERSION: &str = "PALGUARD_PM10_COMMIT_V1";
 
+/// The live authority used by PM-13.  FileId64 is intentionally the
+/// NTFS/Windows handle identity, not a path or a renderer-provided token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct NtfsFileIdentity {
+    pub(crate) volume_serial: u64,
+    pub(crate) file_id: u64,
+    pub(crate) creation_time: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SyntheticRenamePlan {
     transaction_id: String,
@@ -490,7 +500,7 @@ fn rename_locked_source_no_replace(source: &File, destination: &Path) -> io::Res
     Ok(())
 }
 
-struct BoundaryLock {
+pub(crate) struct BoundaryLock {
     resources: Vec<File>,
 }
 
@@ -515,7 +525,7 @@ fn open_locked_directory(path: &Path) -> io::Result<File> {
     File::open(path)
 }
 
-fn lock_directories(paths: &[&Path]) -> Result<BoundaryLock, String> {
+pub(crate) fn lock_directories(paths: &[&Path]) -> Result<BoundaryLock, String> {
     let mut unique = Vec::<PathBuf>::new();
     for path in paths {
         for ancestor in path.ancestors() {
@@ -593,6 +603,584 @@ fn open_locked_regular(path: &Path, _delete_access: bool) -> io::Result<File> {
 }
 
 #[cfg(windows)]
+pub(crate) fn query_ntfs_identity(file: &File) -> io::Result<NtfsFileIdentity> {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+
+    #[repr(C)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+    #[repr(C)]
+    struct ByHandleFileInformation {
+        file_attributes: u32,
+        creation_time: FileTime,
+        last_access_time: FileTime,
+        last_write_time: FileTime,
+        volume_serial_number: u32,
+        file_size_high: u32,
+        file_size_low: u32,
+        number_of_links: u32,
+        file_index_high: u32,
+        file_index_low: u32,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFileInformationByHandle(
+            file: *mut c_void,
+            information: *mut ByHandleFileInformation,
+        ) -> i32;
+        fn GetVolumeInformationByHandleW(
+            file: *mut c_void,
+            volume_name: *mut u16,
+            volume_name_size: u32,
+            volume_serial: *mut u32,
+            maximum_component_length: *mut u32,
+            file_system_flags: *mut u32,
+            file_system_name: *mut u16,
+            file_system_name_size: u32,
+        ) -> i32;
+    }
+
+    let mut info = std::mem::MaybeUninit::<ByHandleFileInformation>::zeroed();
+    let handle = file.as_raw_handle().cast();
+    // SAFETY: the output buffer is correctly sized and the handle is owned by
+    // `file` for the duration of this call.
+    let ok = unsafe { GetFileInformationByHandle(handle, info.as_mut_ptr()) } != 0;
+    if !ok {
+        return Err(io::Error::last_os_error());
+    }
+    let info = unsafe { info.assume_init() };
+    let mut fs_name = [0u16; 32];
+    let mut volume_serial = 0u32;
+    let mut maximum_component_length = 0u32;
+    let mut file_system_flags = 0u32;
+    // SAFETY: all buffers are writable and their lengths match the supplied
+    // element counts; the handle remains valid for this call.
+    let volume_ok = unsafe {
+        GetVolumeInformationByHandleW(
+            handle,
+            std::ptr::null_mut(),
+            0,
+            &mut volume_serial,
+            &mut maximum_component_length,
+            &mut file_system_flags,
+            fs_name.as_mut_ptr(),
+            fs_name.len() as u32,
+        )
+    } != 0;
+    if !volume_ok {
+        return Err(io::Error::last_os_error());
+    }
+    let name_len = fs_name
+        .iter()
+        .position(|value| *value == 0)
+        .unwrap_or(fs_name.len());
+    if !String::from_utf16_lossy(&fs_name[..name_len]).eq_ignore_ascii_case("NTFS") {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "PM-13 requires NTFS",
+        ));
+    }
+    if u64::from(info.volume_serial_number) != u64::from(volume_serial) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "volume identity mismatch",
+        ));
+    }
+    let _ = (maximum_component_length, file_system_flags);
+    let creation_time =
+        (u64::from(info.creation_time.high) << 32) | u64::from(info.creation_time.low);
+    let file_id = (u64::from(info.file_index_high) << 32) | u64::from(info.file_index_low);
+    if volume_serial == 0 || file_id == 0 || creation_time == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "incomplete NTFS identity",
+        ));
+    }
+    Ok(NtfsFileIdentity {
+        volume_serial: u64::from(volume_serial),
+        file_id,
+        creation_time,
+    })
+}
+
+#[cfg(not(windows))]
+pub(crate) fn query_ntfs_identity(_file: &File) -> io::Result<NtfsFileIdentity> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "PM-13 requires Windows NTFS",
+    ))
+}
+
+pub(crate) fn identity_string(identity: &NtfsFileIdentity) -> String {
+    serde_json::to_string(identity).unwrap_or_default()
+}
+
+pub(crate) fn identity_from_string(value: &str) -> Result<NtfsFileIdentity, String> {
+    serde_json::from_str(value).map_err(|_| "SOURCE_IDENTITY_UNVERIFIED".to_string())
+}
+
+pub(crate) fn open_verified_directory(path: &Path) -> Result<(File, NtfsFileIdentity), String> {
+    let file = open_locked_directory(path).map_err(|_| "PATH_LOCK_FAILED".to_string())?;
+    let metadata = file
+        .metadata()
+        .map_err(|_| "PATH_LOCK_FAILED".to_string())?;
+    if metadata_reparse(&metadata) || !metadata.is_dir() {
+        return Err("REPARSE_REJECTED".into());
+    }
+    let identity = query_ntfs_identity(&file).map_err(|_| "UNSUPPORTED_FILESYSTEM".to_string())?;
+    Ok((file, identity))
+}
+
+pub(crate) fn open_verified_regular(path: &Path) -> Result<(File, NtfsFileIdentity), String> {
+    let file =
+        open_locked_regular(path, false).map_err(|_| "SOURCE_IDENTITY_UNVERIFIED".to_string())?;
+    let identity = query_ntfs_identity(&file).map_err(|_| "UNSUPPORTED_FILESYSTEM".to_string())?;
+    Ok((file, identity))
+}
+
+pub(crate) fn digest_handle(file: &mut File) -> io::Result<[u8; 32]> {
+    file.seek(SeekFrom::Start(0))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            file.seek(SeekFrom::Start(0))?;
+            return Ok(hasher.finalize().into());
+        }
+        hasher.update(&buffer[..count]);
+    }
+}
+
+pub(crate) fn copy_handle(source: &mut File, destination: &mut File) -> io::Result<[u8; 32]> {
+    source.seek(SeekFrom::Start(0))?;
+    destination.seek(SeekFrom::Start(0))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let count = source.read(&mut buffer)?;
+        if count == 0 {
+            destination.flush()?;
+            destination.sync_all()?;
+            source.seek(SeekFrom::Start(0))?;
+            destination.seek(SeekFrom::Start(0))?;
+            return Ok(hasher.finalize().into());
+        }
+        destination.write_all(&buffer[..count])?;
+        hasher.update(&buffer[..count]);
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn open_exclusive_regular(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const DELETE: u32 = 0x0001_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let file = OpenOptions::new()
+        .read(true)
+        .access_mode(GENERIC_READ | DELETE)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if metadata_reparse(&metadata) || !metadata.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "unsafe file"));
+    }
+    let _ = query_ntfs_identity(&file)?;
+    Ok(file)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn open_exclusive_regular(path: &Path) -> io::Result<File> {
+    let file = File::open(path)?;
+    let metadata = file.metadata()?;
+    if metadata_reparse(&metadata) || !metadata.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "unsafe file"));
+    }
+    Ok(file)
+}
+
+#[cfg(windows)]
+pub(crate) fn open_relative_regular(
+    directory: &File,
+    relative_name: &str,
+    write: bool,
+    create_new: bool,
+) -> io::Result<File> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+
+    #[repr(C)]
+    struct UnicodeString {
+        length: u16,
+        maximum_length: u16,
+        buffer: *mut u16,
+    }
+    #[repr(C)]
+    struct ObjectAttributes {
+        length: u32,
+        root_directory: *mut c_void,
+        object_name: *mut UnicodeString,
+        attributes: u32,
+        security_descriptor: *mut c_void,
+        security_quality_of_service: *mut c_void,
+    }
+    #[repr(C)]
+    struct IoStatusBlock {
+        status: isize,
+        information: usize,
+    }
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtCreateFile(
+            file_handle: *mut *mut c_void,
+            desired_access: u32,
+            object_attributes: *mut ObjectAttributes,
+            io_status_block: *mut IoStatusBlock,
+            allocation_size: *mut i64,
+            file_attributes: u32,
+            share_access: u32,
+            create_disposition: u32,
+            create_options: u32,
+            ea_buffer: *mut c_void,
+            ea_length: u32,
+        ) -> isize;
+    }
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const DELETE: u32 = 0x0001_0000;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const FILE_NON_DIRECTORY_FILE: u32 = 0x0000_0040;
+    const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x0000_0020;
+    const FILE_SEQUENTIAL_ONLY: u32 = 0x0000_0004;
+    const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const OBJ_CASE_INSENSITIVE: u32 = 0x40;
+    const FILE_OPEN: u32 = 1;
+    const FILE_CREATE: u32 = 2;
+    if relative_name.is_empty()
+        || relative_name.contains(['\\', '/', ':'])
+        || relative_name.encode_utf16().any(|value| value == 0)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid relative name",
+        ));
+    }
+    let mut name: Vec<u16> = std::ffi::OsStr::new(relative_name).encode_wide().collect();
+    let length = name
+        .len()
+        .checked_mul(2)
+        .and_then(|value| u16::try_from(value).ok())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "name too long"))?;
+    let mut unicode = UnicodeString {
+        length,
+        maximum_length: length,
+        buffer: name.as_mut_ptr(),
+    };
+    let mut attributes = ObjectAttributes {
+        length: std::mem::size_of::<ObjectAttributes>() as u32,
+        root_directory: directory.as_raw_handle().cast(),
+        object_name: &mut unicode,
+        attributes: OBJ_CASE_INSENSITIVE,
+        security_descriptor: std::ptr::null_mut(),
+        security_quality_of_service: std::ptr::null_mut(),
+    };
+    let mut handle = std::ptr::null_mut();
+    let mut io_status = IoStatusBlock {
+        status: 0,
+        information: 0,
+    };
+    let mut allocation_size = 0i64;
+    let access = GENERIC_READ | SYNCHRONIZE | if write { GENERIC_WRITE } else { DELETE };
+    // SAFETY: all pointed-to structures and the UTF-16 name live through the
+    // syscall; RootDirectory is the caller-owned verified directory handle.
+    let status = unsafe {
+        NtCreateFile(
+            &mut handle,
+            access,
+            &mut attributes,
+            &mut io_status,
+            &mut allocation_size,
+            0,
+            0,
+            if create_new { FILE_CREATE } else { FILE_OPEN },
+            FILE_NON_DIRECTORY_FILE
+                | FILE_SYNCHRONOUS_IO_NONALERT
+                | FILE_SEQUENTIAL_ONLY
+                | FILE_OPEN_REPARSE_POINT,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if status < 0 || handle.is_null() {
+        return Err(io::Error::from_raw_os_error(status as i32));
+    }
+    // SAFETY: NtCreateFile returned a new owned handle on success.
+    let file = unsafe { File::from_raw_handle(handle) };
+    let metadata = file.metadata()?;
+    if metadata_reparse(&metadata) || !metadata.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "unsafe file"));
+    }
+    let _ = query_ntfs_identity(&file)?;
+    Ok(file)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn open_relative_regular(
+    directory: &File,
+    relative_name: &str,
+    write: bool,
+    create_new: bool,
+) -> io::Result<File> {
+    let _ = (directory, write, create_new);
+    if relative_name.contains(['\\', '/', ':']) || relative_name.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid relative name",
+        ));
+    }
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "relative NTFS open is Windows-only",
+    ))
+}
+
+#[cfg(windows)]
+pub(crate) fn rename_held_source_no_replace(
+    source: &File,
+    paks_directory: &File,
+    destination_name: &str,
+) -> io::Result<()> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::AsRawHandle;
+    #[repr(C)]
+    struct FileRenameInfo {
+        replace_if_exists_or_flags: u32,
+        replace_if_exists_legacy: u8,
+        _padding: [u8; 3],
+        root_directory: *mut c_void,
+        file_name_length: u32,
+        file_name: [u16; 1],
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetFileInformationByHandle(
+            file: *mut c_void,
+            information_class: u32,
+            information: *const c_void,
+            buffer_size: u32,
+        ) -> i32;
+    }
+    if destination_name.is_empty()
+        || destination_name.contains(['\\', '/', ':'])
+        || destination_name.encode_utf16().any(|value| value == 0)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid destination name",
+        ));
+    }
+    let name: Vec<u16> = std::ffi::OsStr::new(destination_name)
+        .encode_wide()
+        .collect();
+    let offset = std::mem::offset_of!(FileRenameInfo, file_name);
+    let byte_len = name
+        .len()
+        .checked_mul(2)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "name too long"))?;
+    let size = offset
+        .checked_add(byte_len)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "name too long"))?;
+    let mut buffer = vec![0u8; size];
+    let info = buffer.as_mut_ptr().cast::<FileRenameInfo>();
+    // SAFETY: the buffer has the exact variable-length layout required by the
+    // API and both handles remain valid for the syscall.
+    unsafe {
+        (*info).replace_if_exists_or_flags = 0;
+        (*info).replace_if_exists_legacy = 0;
+        (*info).root_directory = paks_directory.as_raw_handle().cast();
+        (*info).file_name_length = byte_len as u32;
+        std::ptr::copy_nonoverlapping(
+            name.as_ptr().cast::<u8>(),
+            buffer.as_mut_ptr().add(offset),
+            byte_len,
+        );
+        if SetFileInformationByHandle(
+            source.as_raw_handle().cast(),
+            3,
+            buffer.as_ptr().cast(),
+            size as u32,
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(crate) fn file_name_info(file: &File) -> io::Result<String> {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFileInformationByHandleEx(
+            file: *mut c_void,
+            information_class: u32,
+            buffer: *mut c_void,
+            buffer_size: u32,
+        ) -> i32;
+    }
+    let mut buffer = vec![0u8; 64 * 1024];
+    // FILE_NAME_INFO: DWORD FileNameLength followed by WCHAR FileName[].
+    // SAFETY: buffer is writable and large enough for the bounded query.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle().cast(),
+            9,
+            buffer.as_mut_ptr().cast(),
+            buffer.len() as u32,
+        )
+    } != 0;
+    if !ok {
+        return Err(io::Error::last_os_error());
+    }
+    let byte_len = u32::from_ne_bytes(buffer[..4].try_into().unwrap()) as usize;
+    if byte_len == 0 || byte_len > buffer.len() - 4 || byte_len % 2 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid file name info",
+        ));
+    }
+    let units =
+        unsafe { std::slice::from_raw_parts(buffer[4..].as_ptr().cast::<u16>(), byte_len / 2) };
+    Ok(String::from_utf16_lossy(units))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn file_name_info(file: &File) -> io::Result<String> {
+    file.metadata().map(|_| String::new())
+}
+
+#[cfg(windows)]
+pub(crate) fn open_file_by_id(root: &Path, identity: &NtfsFileIdentity) -> io::Result<File> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::{FromRawHandle, RawHandle};
+    #[repr(C)]
+    struct FileIdDescriptor {
+        size: u32,
+        id_type: u32,
+        file_id: u64,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateFileW(
+            name: *const u16,
+            desired_access: u32,
+            share_mode: u32,
+            security_attributes: *mut c_void,
+            creation_disposition: u32,
+            flags_and_attributes: u32,
+            template: RawHandle,
+        ) -> RawHandle;
+        fn OpenFileById(
+            volume: RawHandle,
+            file_id: *const FileIdDescriptor,
+            desired_access: u32,
+            share_mode: u32,
+            security_attributes: *mut c_void,
+            flags_and_attributes: u32,
+        ) -> RawHandle;
+        fn GetLastError() -> u32;
+    }
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const DELETE: u32 = 0x0001_0000;
+    const OPEN_EXISTING: u32 = 3;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const INVALID_HANDLE_VALUE: RawHandle = (-1isize) as RawHandle;
+    let mut components = root.components();
+    let drive = match components.next() {
+        Some(Component::Prefix(prefix)) => prefix.as_os_str().to_string_lossy().to_string(),
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "drive root required",
+            ))
+        }
+    };
+    let volume_path = format!(r"\\.\{}", drive);
+    let mut volume_name: Vec<u16> = std::ffi::OsStr::new(&volume_path)
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    // SAFETY: the volume path is NUL-terminated and all pointers remain alive
+    // for each call; returned handles are owned below.
+    let volume = unsafe {
+        CreateFileW(
+            volume_name.as_mut_ptr(),
+            GENERIC_READ,
+            0x1 | 0x2 | 0x4,
+            std::ptr::null_mut(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            std::ptr::null_mut(),
+        )
+    };
+    if volume == INVALID_HANDLE_VALUE {
+        return Err(io::Error::from_raw_os_error(
+            unsafe { GetLastError() } as i32
+        ));
+    }
+    let descriptor = FileIdDescriptor {
+        size: std::mem::size_of::<FileIdDescriptor>() as u32,
+        id_type: 0,
+        file_id: identity.file_id,
+    };
+    let file = unsafe {
+        OpenFileById(
+            volume,
+            &descriptor,
+            GENERIC_READ | DELETE,
+            0,
+            std::ptr::null_mut(),
+            FILE_FLAG_OPEN_REPARSE_POINT,
+        )
+    };
+    // SAFETY: the volume handle is a temporary authority handle and can be
+    // closed after OpenFileById returns.
+    unsafe { CloseHandle(volume) };
+    if file == INVALID_HANDLE_VALUE {
+        return Err(io::Error::from_raw_os_error(
+            unsafe { GetLastError() } as i32
+        ));
+    }
+    // SAFETY: OpenFileById returned a new owned file handle.
+    let file = unsafe { File::from_raw_handle(file) };
+    let actual = query_ntfs_identity(&file)?;
+    if actual != *identity {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "identity mismatch",
+        ));
+    }
+    Ok(file)
+}
+
+#[cfg(windows)]
+unsafe extern "system" {
+    fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+}
+
+#[cfg(windows)]
 fn delete_locked_file(path: &Path, expected: Option<&Path>) -> Result<(), String> {
     use std::ffi::c_void;
     use std::os::windows::io::AsRawHandle;
@@ -666,6 +1254,93 @@ fn rename_no_replace(source: &Path, destination: &Path) -> io::Result<()> {
     if let Err(error) = fs::remove_file(source) {
         let _ = fs::remove_file(destination);
         return Err(error);
+    }
+    Ok(())
+}
+
+/// Narrow shared primitive for operation-specific callers.  The caller must
+/// have independently validated the operation record and any authoritative
+/// object identity.  This function owns the final lexical containment,
+/// ancestor reparse checks, source regular-file check, and no-replace rename.
+pub(crate) fn rename_bound_no_replace(
+    root: &Path,
+    source: &Path,
+    destination: &Path,
+    verified_backup: &Path,
+    expected_backup_digest: &str,
+) -> Result<(), String> {
+    if !root.is_absolute()
+        || !source.starts_with(root)
+        || !destination.starts_with(root)
+        || source == destination
+    {
+        return Err("PATH_UNSAFE".into());
+    }
+    if expected_backup_digest.len() != 64
+        || !expected_backup_digest
+            .chars()
+            .all(|character| character.is_ascii_hexdigit())
+    {
+        return Err("BACKUP_INTEGRITY_FAILED".into());
+    }
+    let source_parent = source.parent().ok_or_else(|| "PATH_UNSAFE".to_string())?;
+    let destination_parent = destination
+        .parent()
+        .ok_or_else(|| "PATH_UNSAFE".to_string())?;
+    let backup_parent = verified_backup
+        .parent()
+        .ok_or_else(|| "PATH_UNSAFE".to_string())?;
+    let _boundary_lock =
+        lock_directories(&[root, source_parent, destination_parent, backup_parent])?;
+    let backup_lock = open_locked_regular(verified_backup, false)
+        .map_err(|_| "BACKUP_INTEGRITY_FAILED".to_string())?;
+    if digest_hex(&sha256_file(verified_backup).map_err(|_| "BACKUP_INTEGRITY_FAILED".to_string())?)
+        != expected_backup_digest.to_ascii_lowercase()
+    {
+        return Err("BACKUP_INTEGRITY_FAILED".into());
+    }
+    if optional_symlink_metadata(destination)
+        .map_err(|_| "PATH_UNSAFE".to_string())?
+        .is_some()
+    {
+        return Err("DESTINATION_ALREADY_EXISTS".into());
+    }
+    #[cfg(windows)]
+    {
+        let source_lock = open_locked_regular(source, true)
+            .map_err(|_| "SOURCE_IDENTITY_UNVERIFIED".to_string())?;
+        let mut source_for_compare = source_lock
+            .try_clone()
+            .map_err(|_| "SOURCE_CHANGED_BEFORE_APPLY".to_string())?;
+        let mut backup_for_compare = backup_lock
+            .try_clone()
+            .map_err(|_| "BACKUP_INTEGRITY_FAILED".to_string())?;
+        if !same_open_files(&mut source_for_compare, &mut backup_for_compare)
+            .map_err(|_| "SOURCE_CHANGED_BEFORE_APPLY".to_string())?
+        {
+            return Err("SOURCE_CHANGED_BEFORE_APPLY".into());
+        }
+        rename_locked_source_no_replace(&source_lock, destination)
+            .map_err(|_| "APPLY_FAILED".to_string())?;
+    }
+    #[cfg(not(windows))]
+    {
+        let source_metadata =
+            fs::symlink_metadata(source).map_err(|_| "SOURCE_IDENTITY_UNVERIFIED".to_string())?;
+        if metadata_reparse(&source_metadata) || !source_metadata.is_file() {
+            return Err("SOURCE_IDENTITY_UNVERIFIED".into());
+        }
+        if !same_open_files(
+            &mut File::open(source).map_err(|_| "SOURCE_CHANGED_BEFORE_APPLY".to_string())?,
+            &mut backup_lock
+                .try_clone()
+                .map_err(|_| "BACKUP_INTEGRITY_FAILED".to_string())?,
+        )
+        .map_err(|_| "SOURCE_CHANGED_BEFORE_APPLY".to_string())?
+        {
+            return Err("SOURCE_CHANGED_BEFORE_APPLY".into());
+        }
+        rename_no_replace(source, destination).map_err(|_| "APPLY_FAILED".to_string())?;
     }
     Ok(())
 }

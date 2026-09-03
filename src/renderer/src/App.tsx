@@ -24,6 +24,10 @@ import {
   parseManualPakWriteResponse,
   type ManualPakWriteResponse
 } from './manualPakWriteContract.ts'
+import {
+  parseManualPakBatchResponse,
+  type ManualPakBatchResponse
+} from './manualPakBatchContract.ts'
 
 type ScanViewState =
   | { readonly kind: 'idle' }
@@ -50,6 +54,28 @@ type ManualPakWriteUiState =
   | { readonly kind: 'failure'; readonly message: string }
 
 type ManualPakPlan = ManualPakDisablePlan | ManualPakEnablePlan
+
+type ManualPakBatchUiState =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'preparing' }
+  | { readonly kind: 'executing'; readonly response: ManualPakBatchResponse }
+  | { readonly kind: 'result'; readonly response: ManualPakBatchResponse }
+  | { readonly kind: 'failure'; readonly message: string }
+
+function isBatchEligible(item: InventoryItem, action: 'disable' | 'enable'): boolean {
+  if (item.technologyCandidate !== 'manual-pak') return false
+  const normalized = item.relativePath.replaceAll('/', '\\')
+  const prefix = 'Pal\\Content\\Paks\\'
+  if (!normalized.toLocaleLowerCase().startsWith(prefix.toLocaleLowerCase())) return false
+  const name = normalized.slice(prefix.length)
+  if (name.length === 0 || name.includes('\\')) return false
+  if (name.toLocaleLowerCase().startsWith('pal-windows.pak')) return false
+  return action === 'disable'
+    ? name.toLocaleLowerCase().endsWith('.pak') &&
+        !name.toLocaleLowerCase().endsWith('.pak.disabled')
+    : name.toLocaleLowerCase().endsWith('.pak.disabled') &&
+        !name.toLocaleLowerCase().endsWith('.pak.disabled.disabled')
+}
 
 function errorMessage(error: unknown): string {
   if (typeof error === 'string') return error
@@ -228,6 +254,25 @@ function ManualPakPlanPreview({
               <dd>実行前にPalGuardが作成・検証します</dd>
             </div>
           </dl>
+          {writeState.kind === 'result' && (
+            <div
+              className={`manual-pak-write-result manual-pak-write-result-${authoritative.status}`}
+            >
+              <strong>
+                {authoritative.status === 'committed'
+                  ? '✓ 変更をコミットしました'
+                  : authoritative.status === 'rolled-back'
+                    ? '変更をロールバックしました'
+                    : authoritative.status === 'recovery-required'
+                      ? '復旧が必要です'
+                      : authoritative.status === 'recovery-completed'
+                        ? '復旧が完了しました'
+                        : '変更できませんでした'}
+              </strong>
+              <p>Transaction: {authoritative.status.toUpperCase()}</p>
+              {authoritative.blockers.length > 0 && <p>{authoritative.blockers.join('、')}</p>}
+            </div>
+          )}
           {!recoveryCompleted &&
             authoritative.approvalRequired &&
             authoritative.operationId !== null && (
@@ -275,6 +320,9 @@ function ManualPakPlanPreview({
 
 function InventoryRow({
   item,
+  selectable,
+  selected,
+  onSelect,
   canPreview,
   previewPlan,
   onPreview,
@@ -283,6 +331,9 @@ function InventoryRow({
   onExecute
 }: {
   readonly item: InventoryItem
+  readonly selectable: boolean
+  readonly selected: boolean
+  readonly onSelect: () => void
   readonly canPreview: boolean
   readonly previewPlan: ManualPakPlan | undefined
   readonly onPreview: () => void
@@ -295,6 +346,14 @@ function InventoryRow({
     <li className="inventory-row">
       <div className="inventory-row-main">
         <div className="inventory-row-title">
+          {selectable && (
+            <input
+              type="checkbox"
+              aria-label={`${item.id}を選択`}
+              checked={selected}
+              onChange={onSelect}
+            />
+          )}
           <strong>{item.id}</strong>
           <span className="technology-pill">{presentTechnology(item.technologyCandidate)}</span>
         </div>
@@ -365,6 +424,169 @@ function InventoryRow({
         />
       )}
     </li>
+  )
+}
+
+function ManualPakBatchControls({
+  action,
+  selectedIds,
+  eligibleItems,
+  state,
+  onActionChange,
+  onSelectAll,
+  onClear,
+  onPrepare,
+  onExecute
+}: {
+  readonly action: 'disable' | 'enable'
+  readonly selectedIds: ReadonlySet<string>
+  readonly eligibleItems: readonly InventoryItem[]
+  readonly state: ManualPakBatchUiState
+  readonly onActionChange: (action: 'disable' | 'enable') => void
+  readonly onSelectAll: () => void
+  readonly onClear: () => void
+  readonly onPrepare: (selectionMode: 'selected' | 'allEligible') => void
+  readonly onExecute: (operationId: string) => void
+}): JSX.Element {
+  const response =
+    state.kind === 'preparing' || state.kind === 'executing' || state.kind === 'result'
+      ? state.kind === 'preparing'
+        ? undefined
+        : state.response
+      : undefined
+  const canPrepare = eligibleItems.length > 0 && selectedIds.size > 0 && state.kind === 'idle'
+  return (
+    <section className="manual-pak-batch" aria-labelledby="manual-pak-batch-title">
+      <div className="section-heading">
+        <div>
+          <p className="section-kicker">Manual PAK Batch V1</p>
+          <h3 id="manual-pak-batch-title">1件・複数件を安全に操作</h3>
+        </div>
+        <span className="inventory-result-count">対象 {eligibleItems.length}件</span>
+      </div>
+      <div className="manual-pak-batch-actions">
+        <button
+          className={`button ${action === 'disable' ? 'button-primary' : 'button-secondary'}`}
+          type="button"
+          onClick={() => onActionChange('disable')}
+        >
+          無効化するMODを選ぶ
+        </button>
+        <button
+          className={`button ${action === 'enable' ? 'button-primary' : 'button-secondary'}`}
+          type="button"
+          onClick={() => onActionChange('enable')}
+        >
+          有効化するMODを選ぶ
+        </button>
+        <button
+          className="button button-secondary"
+          type="button"
+          onClick={onSelectAll}
+          disabled={eligibleItems.length === 0 || state.kind !== 'idle'}
+        >
+          eligibleな全てを選択
+        </button>
+        <button
+          className="button button-secondary"
+          type="button"
+          onClick={onClear}
+          disabled={state.kind !== 'idle'}
+        >
+          選択解除
+        </button>
+      </div>
+      <p className="manual-pak-batch-count">
+        選択中: {selectedIds.size}件 · 方向: {action === 'disable' ? '無効化' : '有効化'}
+      </p>
+      {canPrepare && (
+        <button
+          className="button button-primary"
+          type="button"
+          onClick={() => onPrepare('selected')}
+        >
+          {selectedIds.size}件の{action === 'disable' ? '無効化' : '有効化'}プランを確認
+        </button>
+      )}
+      {eligibleItems.length > 0 &&
+        state.kind === 'idle' &&
+        selectedIds.size === eligibleItems.length && (
+          <button
+            className="button button-secondary"
+            type="button"
+            onClick={() => onPrepare('allEligible')}
+          >
+            eligibleな全件のプランを確認
+          </button>
+        )}
+      {state.kind === 'preparing' && (
+        <p className="manual-pak-plan-safety">backend authoritative previewを準備しています…</p>
+      )}
+      {response !== undefined && (
+        <div className="manual-pak-batch-preview" aria-live="polite">
+          <strong>
+            {response.status === 'recovery-required'
+              ? '復旧が必要です'
+              : 'backend authoritative batch preview'}
+          </strong>
+          <p>
+            {response.selectedCount}件 · {response.direction === 'disable' ? '無効化' : '有効化'} ·
+            適用済み {response.appliedCount}件
+          </p>
+          <ul>
+            {response.targets.map((target) => (
+              <li key={`${target.sourceRef}-${target.destinationRef}`}>
+                <code>
+                  {target.sourceRef} → {target.destinationRef}
+                </code>
+              </li>
+            ))}
+          </ul>
+          {response.approvalRequired && response.operationId !== null && (
+            <button
+              className="button button-primary"
+              type="button"
+              onClick={() => {
+                if (response.operationId !== null) onExecute(response.operationId)
+              }}
+              disabled={state.kind === 'executing'}
+            >
+              表示された{response.selectedCount}件だけを変更する
+            </button>
+          )}
+          {state.kind === 'executing' && (
+            <p className="manual-pak-plan-safety">Backup・適用・検証中です…</p>
+          )}
+          {state.kind === 'result' && response.status !== 'prepared' && (
+            <p className={`manual-pak-write-result manual-pak-write-result-${response.status}`}>
+              {response.status === 'committed'
+                ? `✓ ${response.selectedCount}件を${response.direction === 'disable' ? '無効化' : '有効化'}しました。Transaction: COMMITTED`
+                : response.status === 'rolled-back'
+                  ? '変更はロールバックされました。'
+                  : response.status === 'recovery-completed'
+                    ? '復旧が完了しました。再スキャンしてください。'
+                    : response.status === 'recovery-required'
+                      ? '復旧が必要です。成功として扱っていません。'
+                      : '変更は完了していません。'}
+            </p>
+          )}
+          {response.blockers.length > 0 && (
+            <div className="manual-pak-plan-blockers">
+              <ul>
+                {response.blockers.map((blocker) => (
+                  <li key={blocker}>{blocker}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+      {state.kind === 'failure' && (
+        <p className="manual-pak-write-result manual-pak-write-result-blocked">
+          実行に失敗しました: {state.message}
+        </p>
+      )}
+    </section>
   )
 }
 
@@ -469,6 +691,16 @@ function App(): JSX.Element {
   const [manualPakWriteStates, setManualPakWriteStates] = useState<
     ReadonlyMap<string, ManualPakWriteUiState>
   >(new Map())
+  const [manualPakBatchAction, setManualPakBatchAction] = useState<'disable' | 'enable'>('disable')
+  const [manualPakBatchSelectedIds, setManualPakBatchSelectedIds] = useState<ReadonlySet<string>>(
+    new Set()
+  )
+  const [manualPakBatchState, setManualPakBatchState] = useState<ManualPakBatchUiState>({
+    kind: 'idle'
+  })
+  const [recentManualPakOperations, setRecentManualPakOperations] = useState<
+    readonly { time: string; direction: string; count: number; status: string }[]
+  >([])
 
   const chooseRoot = async (): Promise<void> => {
     try {
@@ -483,6 +715,8 @@ function App(): JSX.Element {
         setReportExport({ kind: 'idle' })
         setPreviewItemId(null)
         setManualPakWriteStates(new Map())
+        setManualPakBatchSelectedIds(new Set())
+        setManualPakBatchState({ kind: 'idle' })
       }
     } catch (error: unknown) {
       setState({ kind: 'failure', rawMessage: errorMessage(error) })
@@ -500,6 +734,8 @@ function App(): JSX.Element {
       setReportExport({ kind: 'idle' })
       setPreviewItemId(null)
       setManualPakWriteStates(new Map())
+      setManualPakBatchSelectedIds(new Set())
+      setManualPakBatchState({ kind: 'idle' })
       setState({ kind: 'success', result })
     } catch (error: unknown) {
       setState({ kind: 'failure', rawMessage: errorMessage(error) })
@@ -553,6 +789,55 @@ function App(): JSX.Element {
       setManualPakWriteState(itemId, { kind: 'result', response })
     } catch (error: unknown) {
       setManualPakWriteState(itemId, { kind: 'failure', message: errorMessage(error) })
+    }
+  }
+
+  const prepareManualPakBatch = async (
+    selectionMode: 'selected' | 'allEligible'
+  ): Promise<void> => {
+    if (candidateRoot === null || state.kind !== 'success' || manualPakBatchState.kind !== 'idle')
+      return
+    setManualPakBatchState({ kind: 'preparing' })
+    try {
+      const raw = await invoke<unknown>('prepare_manual_pak_batch', {
+        request: {
+          candidateRoot,
+          selectedItemIds: selectionMode === 'allEligible' ? [] : [...manualPakBatchSelectedIds],
+          requestedAction: manualPakBatchAction,
+          selectionMode
+        }
+      })
+      setManualPakBatchState({ kind: 'result', response: parseManualPakBatchResponse(raw) })
+    } catch (error: unknown) {
+      setManualPakBatchState({ kind: 'failure', message: errorMessage(error) })
+    }
+  }
+
+  const executeManualPakBatch = async (operationId: string): Promise<void> => {
+    if (manualPakBatchState.kind !== 'result') return
+    const preview = manualPakBatchState.response
+    setManualPakBatchState({ kind: 'executing', response: preview })
+    try {
+      const raw = await invoke<unknown>('execute_manual_pak_batch', {
+        request: { operationId, approved: true, approvalDigest: preview.approvalDigest ?? '' }
+      })
+      const response = parseManualPakBatchResponse(raw)
+      setManualPakBatchState({ kind: 'result', response })
+      if (response.status !== 'prepared' && response.status !== 'blocked') {
+        setRecentManualPakOperations((current) =>
+          [
+            {
+              time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+              direction: response.direction === 'disable' ? '無効化' : '有効化',
+              count: response.selectedCount,
+              status: response.status
+            },
+            ...current
+          ].slice(0, 5)
+        )
+      }
+    } catch (error: unknown) {
+      setManualPakBatchState({ kind: 'failure', message: errorMessage(error) })
     }
   }
 
@@ -631,6 +916,26 @@ function App(): JSX.Element {
       })
     )
   }, [result])
+  const manualPakBatchEligibleItems = useMemo(
+    () =>
+      result === undefined
+        ? []
+        : result.inventory.items.filter((item) => isBatchEligible(item, manualPakBatchAction)),
+    [manualPakBatchAction, result]
+  )
+  const toggleManualPakBatchSelection = (itemId: string): void => {
+    setManualPakBatchSelectedIds((current) => {
+      const next = new Set(current)
+      if (next.has(itemId)) next.delete(itemId)
+      else if (next.size < 64) next.add(itemId)
+      return next
+    })
+  }
+  const selectAllManualPakBatchItems = (): void => {
+    setManualPakBatchSelectedIds(
+      new Set(manualPakBatchEligibleItems.slice(0, 64).map((item) => item.id))
+    )
+  }
 
   return (
     <main className="scan-app" aria-labelledby="scan-title">
@@ -1009,6 +1314,36 @@ function App(): JSX.Element {
                   注意のみ
                 </label>
               </div>
+              {result.complete && result.inventory.complete && (
+                <ManualPakBatchControls
+                  action={manualPakBatchAction}
+                  selectedIds={manualPakBatchSelectedIds}
+                  eligibleItems={manualPakBatchEligibleItems}
+                  state={manualPakBatchState}
+                  onActionChange={(action) => {
+                    setManualPakBatchAction(action)
+                    setManualPakBatchSelectedIds(new Set())
+                    setManualPakBatchState({ kind: 'idle' })
+                  }}
+                  onSelectAll={selectAllManualPakBatchItems}
+                  onClear={() => setManualPakBatchSelectedIds(new Set())}
+                  onPrepare={(selectionMode) => void prepareManualPakBatch(selectionMode)}
+                  onExecute={(operationId) => void executeManualPakBatch(operationId)}
+                />
+              )}
+              {recentManualPakOperations.length > 0 && (
+                <section className="recent-operations" aria-labelledby="recent-operations-title">
+                  <h3 id="recent-operations-title">最近の操作</h3>
+                  <ul>
+                    {recentManualPakOperations.map((operation, index) => (
+                      <li key={`${operation.time}-${operation.direction}-${index}`}>
+                        {operation.time} · {operation.direction} · {operation.count}件 ·{' '}
+                        {operation.status.toUpperCase()}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
               {filteredItems.length === 0 ? (
                 <p className="inventory-empty">
                   {inventoryEmptyMessage(result.inventory.items.length, filteredItems.length)}
@@ -1021,6 +1356,11 @@ function App(): JSX.Element {
                       <InventoryRow
                         key={item.id}
                         item={item}
+                        selectable={manualPakBatchEligibleItems.some(
+                          (eligible) => eligible.id === item.id
+                        )}
+                        selected={manualPakBatchSelectedIds.has(item.id)}
+                        onSelect={() => toggleManualPakBatchSelection(item.id)}
                         canPreview={plan?.currentState.sourceRef !== null && plan !== undefined}
                         previewPlan={previewItemId === item.id ? plan : undefined}
                         onPreview={() => setPreviewItemId(item.id)}

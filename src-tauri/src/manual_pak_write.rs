@@ -66,6 +66,18 @@ pub(crate) struct ManualPakWriteResponse {
 #[derive(Debug, Default)]
 pub(crate) struct ManualPakWriteState {
     pending: Mutex<Option<PendingManualPakAction>>,
+    pub(crate) batch_pending: Mutex<Option<crate::manual_pak_batch::PendingManualPakBatch>>,
+    pub(crate) operation_gate: Mutex<()>,
+}
+
+impl ManualPakWriteState {
+    pub(crate) fn single_pending(&self) -> Result<bool, String> {
+        Ok(self
+            .pending
+            .lock()
+            .map_err(|_| "STATE_LOCK_FAILED".to_string())?
+            .is_some())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -151,7 +163,7 @@ fn next_operation_id() -> String {
     format!("pm11-{timestamp:x}-{counter:x}")
 }
 
-fn transaction_state_directory(app: &AppHandle) -> Result<PathBuf, String> {
+pub(crate) fn transaction_state_directory(app: &AppHandle) -> Result<PathBuf, String> {
     let app_data = app
         .path()
         .app_data_dir()
@@ -284,7 +296,7 @@ fn process_state() -> ProcessState {
     }
 }
 
-fn process_blocker() -> Option<String> {
+pub(crate) fn process_blocker() -> Option<String> {
     match process_state() {
         ProcessState::Stopped => None,
         ProcessState::Running => Some("WRITE_BLOCKED_GAME_RUNNING".into()),
@@ -426,6 +438,10 @@ fn prepare_manual_pak_action(
     selected_item_id: String,
     enable: bool,
 ) -> Result<ManualPakWriteResponse, String> {
+    let _operation_gate = state
+        .operation_gate
+        .lock()
+        .map_err(|_| "STATE_LOCK_FAILED".to_string())?;
     if !valid_bounded_text(&candidate_root_text, 32_768)
         || !valid_bounded_text(&selected_item_id, 512)
     {
@@ -437,7 +453,13 @@ fn prepare_manual_pak_action(
         .pending
         .lock()
         .map_err(|_| "STATE_LOCK_FAILED".to_string())?;
-    if pending.is_some() {
+    if pending.is_some()
+        || state
+            .batch_pending
+            .lock()
+            .map_err(|_| "STATE_LOCK_FAILED".to_string())?
+            .is_some()
+    {
         return Ok(response(
             "blocked",
             "none",
@@ -608,6 +630,10 @@ fn execute_manual_pak_action(
     approved: bool,
     enable: bool,
 ) -> Result<ManualPakWriteResponse, String> {
+    let _operation_gate = state
+        .operation_gate
+        .lock()
+        .map_err(|_| "STATE_LOCK_FAILED".to_string())?;
     if !valid_bounded_text(&operation_id, 96) || !approved {
         return Err("APPROVAL_REQUIRED".into());
     }

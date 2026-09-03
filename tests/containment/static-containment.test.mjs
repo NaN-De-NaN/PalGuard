@@ -235,8 +235,11 @@ test('document language metadata is initialized and synchronized with the select
 
 test('renderer CSP denies network, frames, objects, and form submissions', () => {
   const html = readRepositoryFile('src/renderer/index.html')
+  const tauri = JSON.parse(readRepositoryFile('src-tauri/tauri.conf.json'))
+  assert.doesNotMatch(html, /Content-Security-Policy/)
   for (const directive of [
     "default-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
     "script-src 'self'",
     "object-src 'none'",
     "base-uri 'none'",
@@ -244,7 +247,7 @@ test('renderer CSP denies network, frames, objects, and form submissions', () =>
     "form-action 'none'",
     "connect-src 'none'"
   ]) {
-    assert.match(html, new RegExp(directive.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+    assert.match(tauri.app.security.csp, new RegExp(directive.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
   }
 })
 
