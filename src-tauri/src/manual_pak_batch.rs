@@ -821,10 +821,13 @@ fn validate_record_semantics(previous: Option<&BatchRecord>, current: &BatchReco
                 })
         }
         (phase, next) if phase.starts_with("verified-") && next.starts_with("apply-intent-") => {
-            phase[9..]
-                .parse::<usize>()
-                .ok()
-                .zip(next[12..].parse::<usize>().ok())
+            phase
+                .strip_prefix("verified-")
+                .and_then(|value| value.parse::<usize>().ok())
+                .zip(
+                    next.strip_prefix("apply-intent-")
+                        .and_then(|value| value.parse::<usize>().ok()),
+                )
                 .is_some_and(|(verified, next_index)| {
                     next_index == verified + 1
                         && current
@@ -854,7 +857,7 @@ fn validate_record_semantics(previous: Option<&BatchRecord>, current: &BatchReco
                 == next
                     .strip_prefix("rollback-intent-")
                     .and_then(|value| value.parse().ok())
-                && current.targets.iter().all(|target| target.applied)
+                && applied_is_prefix(current)
         }
         (phase, next)
             if phase.starts_with("rollback-intent-") && next.starts_with("rollback-applied-") =>
@@ -1913,29 +1916,56 @@ fn acquire_held_batch(record: &BatchRecord, directory: &Path) -> Result<HeldBatc
 }
 
 #[cfg(windows)]
+fn backup_verification_matches(
+    target: &BatchTarget,
+    copied: &transaction::CopyStats,
+    backup_size: u64,
+    backup_digest: &[u8; 32],
+    backup_identity: &transaction::NtfsFileIdentity,
+    backup_directory_identity: &transaction::NtfsFileIdentity,
+) -> bool {
+    copied.bytes_copied == target.source_byte_size
+        && backup_size == target.source_byte_size
+        && copied.digest == *backup_digest
+        && hex_digest(backup_digest) == target.source_digest
+        && backup_identity.volume_serial == backup_directory_identity.volume_serial
+}
+
+#[cfg(windows)]
 fn backup_all(
     record: &mut BatchRecord,
     directory: &Path,
     held: &mut HeldBatch,
 ) -> Result<(), String> {
     let _backup_directory_authority = &held.backup_directory;
+    let backup_directory_identity = transaction::query_ntfs_identity(&held.backup_directory)
+        .map_err(|_| "BACKUP_VERIFY_FAILED".to_string())?;
     for (index, (target, held_target)) in
         record.targets.iter_mut().zip(&mut held.targets).enumerate()
     {
-        let mut source = held_target
-            .source
-            .try_clone()
+        let copied = transaction::copy_handle(&mut held_target.source, &mut held_target.backup)
             .map_err(|_| "BACKUP_CREATE_FAILED".to_string())?;
-        let copied_digest = transaction::copy_handle(&mut source, &mut held_target.backup)
-            .map_err(|_| "BACKUP_CREATE_FAILED".to_string())?;
+        held_target
+            .backup
+            .sync_all()
+            .map_err(|_| "BACKUP_VERIFY_FAILED".to_string())?;
+        let backup_size = held_target
+            .backup
+            .metadata()
+            .map_err(|_| "BACKUP_VERIFY_FAILED".to_string())?
+            .len();
         let backup_digest = transaction::digest_handle(&mut held_target.backup)
             .map_err(|_| "BACKUP_VERIFY_FAILED".to_string())?;
         let backup_identity = transaction::query_ntfs_identity(&held_target.backup)
             .map_err(|_| "BACKUP_VERIFY_FAILED".to_string())?;
-        if copied_digest != backup_digest
-            || hex_digest(&backup_digest) != target.source_digest
-            || backup_identity.volume_serial != held_target.identity.volume_serial
-        {
+        if !backup_verification_matches(
+            target,
+            &copied,
+            backup_size,
+            &backup_digest,
+            &backup_identity,
+            &backup_directory_identity,
+        ) {
             return Err("BACKUP_VERIFY_FAILED".into());
         }
         target.backup_digest = hex_digest(&backup_digest);
@@ -2102,6 +2132,9 @@ fn rollback_recovery_by_id(record: &mut BatchRecord, directory: &Path) -> Result
         .phase
         .strip_prefix("apply-intent-")
         .and_then(|value| value.parse::<usize>().ok());
+    let rollback_started = record.phase == "rolling-back"
+        || record.phase.starts_with("rollback-intent-")
+        || record.phase.starts_with("rollback-applied-");
     if record.phase != "rolling-back"
         && !record.phase.starts_with("rollback-")
         && record.phase != "rolled-back"
@@ -2113,6 +2146,12 @@ fn rollback_recovery_by_id(record: &mut BatchRecord, directory: &Path) -> Result
     // Reacquire every applied object by its persisted identity before any
     // rollback rename. A missing/reused FileId or wrong current name blocks
     // the complete recovery batch without touching the filesystem.
+    let paks_directory_name =
+        transaction::file_name_info(&paks_directory).map_err(|_| "RECOVERY_BLOCKED".to_string())?;
+    if paks_directory_name.is_empty() {
+        return Err("RECOVERY_BLOCKED".into());
+    }
+    let paks_directory_name = paks_directory_name.trim_end_matches('\\');
     let mut held = Vec::new();
     for (index, target) in record.targets.iter().enumerate() {
         if !target.applied && pending_intent != Some(index) {
@@ -2138,32 +2177,51 @@ fn rollback_recovery_by_id(record: &mut BatchRecord, directory: &Path) -> Result
         }
         let name =
             transaction::file_name_info(&file).map_err(|_| "RECOVERY_BLOCKED".to_string())?;
-        let expected = leaf_name(&target.destination_ref)?;
-        let is_destination = name
-            .rsplit_once('\\')
-            .map(|(_, actual)| actual.eq_ignore_ascii_case(expected))
-            .unwrap_or(false);
-        let is_source = name
-            .rsplit_once('\\')
-            .map(|(_, actual)| {
-                actual.eq_ignore_ascii_case(leaf_name(&target.source_ref).unwrap_or_default())
-            })
-            .unwrap_or(false);
-        if target.applied && !is_destination || !target.applied && !is_destination && !is_source {
+        let expected_destination = format!(
+            r"{}\{}",
+            paks_directory_name,
+            leaf_name(&target.destination_ref)?
+        );
+        let expected_source = format!(
+            r"{}\{}",
+            paks_directory_name,
+            leaf_name(&target.source_ref)?
+        );
+        let is_destination = name.eq_ignore_ascii_case(&expected_destination);
+        let is_source = name.eq_ignore_ascii_case(&expected_source);
+        if !is_destination && !is_source {
             return Err("RECOVERY_BLOCKED".into());
         }
-        if !is_destination {
+        let needs_rename = if target.applied && is_source {
+            // A crash can occur after the held-handle reverse rename but
+            // before rollback-applied-{index} is durable. The identity,
+            // creation time, size, digest, and current source name still
+            // prove the same object; only this interrupted rollback state may
+            // close without another rename.
+            if !rollback_started {
+                return Err("RECOVERY_BLOCKED".into());
+            }
+            let destination = target_path(&root, &target.destination_ref)?;
+            match fs::symlink_metadata(destination) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                _ => return Err("RECOVERY_BLOCKED".into()),
+            }
+            false
+        } else if is_destination {
+            true
+        } else {
             continue;
-        }
+        };
         held.push((
             index,
             file,
             leaf_name(&target.source_ref)?.to_owned(),
             identity,
+            needs_rename,
         ));
     }
     held.sort_by(|left, right| right.0.cmp(&left.0));
-    for (index, file, source_name, expected_identity) in held {
+    for (index, file, source_name, expected_identity, needs_rename) in held {
         if record.phase == "rolling-back" || record.phase.starts_with("rollback-applied-") {
             record.phase = format!("rollback-intent-{index}");
             append_record(directory, record, false)?;
@@ -2171,8 +2229,10 @@ fn rollback_recovery_by_id(record: &mut BatchRecord, directory: &Path) -> Result
         if let Some(blocker) = process_blocker() {
             return Err(blocker);
         }
-        transaction::rename_held_source_no_replace(&file, &paks_directory, &source_name)
-            .map_err(|_| "ROLLBACK_FAILED".to_string())?;
+        if needs_rename {
+            transaction::rename_held_source_no_replace(&file, &paks_directory, &source_name)
+                .map_err(|_| "ROLLBACK_FAILED".to_string())?;
+        }
         if transaction::query_ntfs_identity(&file).map_err(|_| "ROLLBACK_FAILED".to_string())?
             != expected_identity
         {
@@ -2907,6 +2967,68 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    fn backup_fixture() -> (PathBuf, PathBuf, BatchRecord, Vec<Vec<u8>>) {
+        let base =
+            std::env::temp_dir().join(format!("palguard-pm13-backup-{}", next_operation_id()));
+        let root = base.join("root");
+        let paks = root.join("Pal").join("Content").join("Paks");
+        let state = base.join("state");
+        fs::create_dir_all(&paks).expect("fixture paks");
+        fs::create_dir_all(&state).expect("fixture state");
+        let contents = vec![vec![b'A'; 128 * 1024], b"small-second-target".to_vec()];
+        let names = ["A.pak", "B.pak"];
+        let mut targets = Vec::new();
+        for (name, bytes) in names.iter().zip(&contents) {
+            let path = paks.join(name);
+            fs::write(&path, bytes).expect("fixture source");
+            let (source, identity) =
+                transaction::open_verified_regular(&path).expect("fixture source handle");
+            let mut digest_source = source.try_clone().expect("fixture digest handle");
+            let source_digest =
+                transaction::digest_handle(&mut digest_source).expect("fixture source digest");
+            targets.push(BatchTarget {
+                source_ref: format!("Pal\\Content\\Paks\\{name}"),
+                destination_ref: format!("Pal\\Content\\Paks\\{name}.disabled"),
+                source_identity: transaction::identity_string(&identity),
+                source_byte_size: bytes.len() as u64,
+                source_last_write_time: 1,
+                source_digest: hex_digest(&source_digest),
+                backup_digest: String::new(),
+                backup_verified: false,
+                applied: false,
+            });
+        }
+        let (_, root_identity) =
+            transaction::open_verified_directory(&root).expect("fixture root handle");
+        let (_, paks_identity) =
+            transaction::open_verified_directory(&paks).expect("fixture paks handle");
+        let (_, state_identity) =
+            transaction::open_verified_directory(&state).expect("fixture state handle");
+        let ancestor_identities = root
+            .ancestors()
+            .map(|ancestor| {
+                transaction::open_verified_directory(ancestor).expect("fixture ancestor")
+            })
+            .map(|(_, identity)| transaction::identity_string(&identity))
+            .collect();
+        let record = BatchRecord {
+            version: "palguard.manual-pak-batch.v1".into(),
+            operation_id: next_operation_id(),
+            root_ref: root.to_string_lossy().into_owned(),
+            direction: "disable".into(),
+            root_identity: transaction::identity_string(&root_identity),
+            paks_identity: transaction::identity_string(&paks_identity),
+            state_identity: transaction::identity_string(&state_identity),
+            backup_directory_identity: String::new(),
+            journal_identity: String::new(),
+            ancestor_identities,
+            targets,
+            phase: "prepared".into(),
+        };
+        (base, state, record, contents)
+    }
+
     fn fold_fixture() -> BatchRecord {
         BatchRecord {
             version: "palguard.manual-pak-batch.v1".into(),
@@ -3212,6 +3334,364 @@ mod tests {
         assert!(source.is_file());
         assert!(!destination.exists());
         fs::remove_dir_all(root).expect("remove synthetic source swap root");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn multi_target_backup_copies_each_held_source_exactly() {
+        let (base, state, mut record, contents) = backup_fixture();
+        append_record(&state, &record, true).expect("prepared journal");
+        let mut held = acquire_held_batch(&record, &state).expect("acquire held batch");
+        backup_all(&mut record, &state, &mut held).expect("verify both backups");
+        drop(held);
+
+        let backup_directory = state.join(format!("{}-backup", record.operation_id));
+        for (index, (target, expected)) in record.targets.iter().zip(&contents).enumerate() {
+            let backup = backup_directory.join(format!("{index}.bin"));
+            assert_eq!(
+                fs::metadata(&backup).expect("backup metadata").len(),
+                expected.len() as u64
+            );
+            assert_eq!(fs::read(&backup).expect("backup bytes"), *expected);
+            assert!(target.backup_verified);
+            assert_eq!(target.backup_digest, sha256_bytes(expected));
+        }
+        assert_eq!(
+            read_record(&journal_path(&state, &record.operation_id))
+                .expect("backup journal")
+                .phase,
+            "backup-verified"
+        );
+        fs::remove_dir_all(base).expect("remove backup fixture");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn backup_verification_accepts_backup_volume_different_from_source_volume() {
+        let bytes = b"cross-volume backup proof";
+        let digest: [u8; 32] = Sha256::digest(bytes).into();
+        let target = BatchTarget {
+            source_ref: "Pal\\Content\\Paks\\A.pak".into(),
+            destination_ref: "Pal\\Content\\Paks\\A.pak.disabled".into(),
+            source_identity: transaction::identity_string(&transaction::NtfsFileIdentity {
+                volume_serial: 0xD001,
+                file_id: 1,
+                creation_time: 1,
+            }),
+            source_byte_size: bytes.len() as u64,
+            source_last_write_time: 1,
+            source_digest: hex_digest(&digest),
+            backup_digest: String::new(),
+            backup_verified: false,
+            applied: false,
+        };
+        let source_identity = transaction::NtfsFileIdentity {
+            volume_serial: 0xD001,
+            file_id: 1,
+            creation_time: 1,
+        };
+        let backup_directory_identity = transaction::NtfsFileIdentity {
+            volume_serial: 0xC001,
+            file_id: 2,
+            creation_time: 2,
+        };
+        let backup_identity = transaction::NtfsFileIdentity {
+            volume_serial: 0xC001,
+            file_id: 3,
+            creation_time: 3,
+        };
+        assert_ne!(source_identity.volume_serial, backup_identity.volume_serial);
+        assert!(backup_verification_matches(
+            &target,
+            &transaction::CopyStats {
+                digest,
+                bytes_copied: bytes.len() as u64,
+            },
+            bytes.len() as u64,
+            &digest,
+            &backup_identity,
+            &backup_directory_identity,
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn backup_verification_failure_rolls_back_before_any_apply() {
+        let (base, state, mut record, contents) = backup_fixture();
+        let paks = PathBuf::from(&record.root_ref)
+            .join("Pal")
+            .join("Content")
+            .join("Paks");
+        append_record(&state, &record, true).expect("prepared journal");
+        let mut held = acquire_held_batch(&record, &state).expect("acquire held batch");
+        let second_size = record.targets[1].source_byte_size;
+        record.targets[1].source_byte_size += 1;
+        assert_eq!(
+            backup_all(&mut record, &state, &mut held).unwrap_err(),
+            "BACKUP_VERIFY_FAILED"
+        );
+        assert!(paks.join("A.pak").is_file());
+        assert!(paks.join("B.pak").is_file());
+        assert!(!paks.join("A.pak.disabled").exists());
+        assert!(!paks.join("B.pak.disabled").exists());
+        record.targets[1].source_byte_size = second_size;
+        mark_empty_rollback(&mut record, &state).expect("rollback journal");
+        drop(held);
+
+        let folded =
+            read_record(&journal_path(&state, &record.operation_id)).expect("rolled-back journal");
+        assert_eq!(folded.phase, "rolled-back");
+        assert!(folded.targets.iter().all(|target| !target.applied));
+        assert_eq!(
+            fs::read(
+                state
+                    .join(format!("{}-backup", record.operation_id))
+                    .join("0.bin")
+            )
+            .expect("partial first backup"),
+            contents[0]
+        );
+        assert_eq!(
+            fs::read(
+                state
+                    .join(format!("{}-backup", record.operation_id))
+                    .join("1.bin")
+            )
+            .expect("partial second backup"),
+            contents[1]
+        );
+        fs::remove_dir_all(base).expect("remove backup failure fixture");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn backup_digest_mismatch_fails_before_any_apply() {
+        let (base, state, mut record, contents) = backup_fixture();
+        let paks = PathBuf::from(&record.root_ref)
+            .join("Pal")
+            .join("Content")
+            .join("Paks");
+        append_record(&state, &record, true).expect("prepared journal");
+        let mut held = acquire_held_batch(&record, &state).expect("acquire held batch");
+        let second_digest = record.targets[1].source_digest.clone();
+        record.targets[1].source_digest = "00".repeat(32);
+        assert_eq!(
+            backup_all(&mut record, &state, &mut held).unwrap_err(),
+            "BACKUP_VERIFY_FAILED"
+        );
+        assert!(paks.join("A.pak").is_file());
+        assert!(paks.join("B.pak").is_file());
+        assert!(!paks.join("A.pak.disabled").exists());
+        assert!(!paks.join("B.pak.disabled").exists());
+        record.targets[1].source_digest = second_digest;
+        mark_empty_rollback(&mut record, &state).expect("rollback journal");
+        drop(held);
+
+        let folded =
+            read_record(&journal_path(&state, &record.operation_id)).expect("rolled-back journal");
+        assert_eq!(folded.phase, "rolled-back");
+        assert!(folded.targets.iter().all(|target| !target.applied));
+        assert_eq!(
+            fs::read(
+                state
+                    .join(format!("{}-backup", record.operation_id))
+                    .join("0.bin")
+            )
+            .expect("partial first backup"),
+            contents[0]
+        );
+        fs::remove_dir_all(base).expect("remove digest mismatch fixture");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn partial_apply_failure_rolls_back_through_held_authority() {
+        let (base, state, mut record, contents) = backup_fixture();
+        let paks = PathBuf::from(&record.root_ref)
+            .join("Pal")
+            .join("Content")
+            .join("Paks");
+        append_record(&state, &record, true).expect("prepared journal");
+        let mut held = acquire_held_batch(&record, &state).expect("acquire held batch");
+        backup_all(&mut record, &state, &mut held).expect("verify backups");
+        record.phase = "applying".into();
+        append_record(&state, &record, false).expect("applying journal");
+        record.phase = "apply-intent-0".into();
+        append_record(&state, &record, false).expect("first apply intent");
+        transaction::rename_held_source_no_replace(
+            &held.targets[0].source,
+            &held.paks_directory,
+            &held.targets[0].destination_name,
+        )
+        .expect("first apply rename");
+        record.targets[0].applied = true;
+        record.phase = "applied-0".into();
+        append_record(&state, &record, false).expect("first applied journal");
+        record.phase = "verified-0".into();
+        append_record(&state, &record, false).expect("first verified journal");
+        record.phase = "apply-intent-1".into();
+        append_record(&state, &record, false).expect("second apply intent");
+        let persisted = read_events(&journal_path(&state, &record.operation_id))
+            .expect("events before rollback");
+        let previous = &persisted.last().expect("last event").state;
+        let mut rollback_record = record.clone();
+        rollback_record.phase = "rolling-back".into();
+        assert!(validate_record_semantics(Some(previous), &rollback_record));
+
+        rollback_held(&mut record, &state, &mut held).expect("held rollback");
+        drop(held);
+
+        let folded =
+            read_record(&journal_path(&state, &record.operation_id)).expect("rolled-back journal");
+        assert_eq!(folded.phase, "rolled-back");
+        assert!(folded.targets.iter().all(|target| !target.applied));
+        assert_eq!(
+            fs::read(paks.join("A.pak")).expect("first source"),
+            contents[0]
+        );
+        assert_eq!(
+            fs::read(paks.join("B.pak")).expect("second source"),
+            contents[1]
+        );
+        assert!(!paks.join("A.pak.disabled").exists());
+        assert!(!paks.join("B.pak.disabled").exists());
+        let events = read_events(&journal_path(&state, &record.operation_id)).expect("events");
+        assert_eq!(events.last().expect("terminal event").kind, "RolledBack");
+        assert!(events.iter().any(|event| event.kind == "RollbackIntent"));
+        assert!(events.iter().any(|event| event.kind == "RollbackApplied"));
+        fs::remove_dir_all(base).expect("remove held rollback fixture");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn recovery_reopens_renamed_target_and_closes_interrupted_rollback() {
+        let (base, state_root, mut record, contents) = backup_fixture();
+        let directory = state_root.join(BATCH_DIRECTORY);
+        fs::create_dir(&directory).expect("batch directory");
+        let paks = PathBuf::from(&record.root_ref)
+            .join("Pal")
+            .join("Content")
+            .join("Paks");
+        append_record(&directory, &record, true).expect("prepared journal");
+        let mut held = acquire_held_batch(&record, &directory).expect("acquire held batch");
+        backup_all(&mut record, &directory, &mut held).expect("verify backups");
+        record.phase = "applying".into();
+        append_record(&directory, &record, false).expect("applying journal");
+        record.phase = "apply-intent-0".into();
+        append_record(&directory, &record, false).expect("first apply intent");
+        transaction::rename_held_source_no_replace(
+            &held.targets[0].source,
+            &held.paks_directory,
+            &held.targets[0].destination_name,
+        )
+        .expect("first apply rename");
+        record.targets[0].applied = true;
+        record.phase = "applied-0".into();
+        append_record(&directory, &record, false).expect("first applied journal");
+        record.phase = "verified-0".into();
+        append_record(&directory, &record, false).expect("first verified journal");
+        record.phase = "apply-intent-1".into();
+        append_record(&directory, &record, false).expect("second apply intent");
+        record.phase = "rolling-back".into();
+        append_record(&directory, &record, false)
+            .unwrap_or_else(|error| panic!("rollback journal: {error}"));
+
+        // Simulate the crash window after the identity-bound reverse rename
+        // but before rollback-applied-0 was persisted.
+        transaction::rename_held_source_no_replace(
+            &held.targets[0].source,
+            &held.paks_directory,
+            &held.targets[0].source_name,
+        )
+        .unwrap_or_else(|error| panic!("interrupted reverse rename: {error:?}"));
+        drop(held);
+
+        let mut recovered = read_record(&journal_path(&directory, &record.operation_id))
+            .expect("persisted rolling-back journal");
+        assert_eq!(recovered.phase, "rolling-back");
+        assert!(recovered.targets[0].applied);
+        let recovery_identity =
+            transaction::identity_from_string(&recovered.targets[0].source_identity)
+                .expect("recovery identity");
+        let recovery_file =
+            transaction::open_file_by_id(&PathBuf::from(&recovered.root_ref), &recovery_identity)
+                .unwrap_or_else(|error| panic!("OpenFileById fixture reopen: {error:?}"));
+        assert!(transaction::file_name_info(&recovery_file)
+            .expect("reopened name")
+            .ends_with(r"\root\Pal\Content\Paks\A.pak"));
+        drop(recovery_file);
+        rollback_recovery_by_id(&mut recovered, &directory).expect("identity recovery");
+
+        assert_eq!(recovered.phase, "rolled-back");
+        assert!(recovered.targets.iter().all(|target| !target.applied));
+        assert_eq!(
+            fs::read(paks.join("A.pak")).expect("first source"),
+            contents[0]
+        );
+        assert_eq!(
+            fs::read(paks.join("B.pak")).expect("second source"),
+            contents[1]
+        );
+        assert!(!paks.join("A.pak.disabled").exists());
+        let folded = read_record(&journal_path(&directory, &record.operation_id))
+            .expect("closed recovery journal");
+        assert_eq!(folded.phase, "rolled-back");
+        assert!(folded.targets.iter().all(|target| !target.applied));
+        fs::remove_dir_all(base).expect("remove recovery fixture");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn recovery_blocks_identity_in_wrong_parent_even_with_same_leaf() {
+        let (base, state_root, mut record, _contents) = backup_fixture();
+        let directory = state_root.join(BATCH_DIRECTORY);
+        fs::create_dir(&directory).expect("batch directory");
+        let root = PathBuf::from(&record.root_ref);
+        let paks = root.join("Pal").join("Content").join("Paks");
+        let other = root.join("Other");
+        fs::create_dir(&other).expect("wrong parent");
+        append_record(&directory, &record, true).expect("prepared journal");
+        let mut held = acquire_held_batch(&record, &directory).expect("acquire held batch");
+        backup_all(&mut record, &directory, &mut held).expect("verify backups");
+        record.phase = "applying".into();
+        append_record(&directory, &record, false).expect("applying journal");
+        record.phase = "apply-intent-0".into();
+        append_record(&directory, &record, false).expect("first apply intent");
+        transaction::rename_held_source_no_replace(
+            &held.targets[0].source,
+            &held.paks_directory,
+            &held.targets[0].destination_name,
+        )
+        .expect("first apply rename");
+        record.targets[0].applied = true;
+        record.phase = "applied-0".into();
+        append_record(&directory, &record, false).expect("first applied journal");
+        record.phase = "verified-0".into();
+        append_record(&directory, &record, false).expect("first verified journal");
+        record.phase = "apply-intent-1".into();
+        append_record(&directory, &record, false).expect("second apply intent");
+        record.phase = "rolling-back".into();
+        append_record(&directory, &record, false).expect("rollback journal");
+        transaction::rename_held_source_no_replace(
+            &held.targets[0].source,
+            &held.paks_directory,
+            &held.targets[0].source_name,
+        )
+        .expect("interrupted reverse rename");
+        drop(held);
+
+        fs::rename(paks.join("A.pak"), other.join("A.pak")).expect("move to wrong parent");
+        let mut recovered = read_record(&journal_path(&directory, &record.operation_id))
+            .expect("persisted rolling-back journal");
+        assert_eq!(
+            rollback_recovery_by_id(&mut recovered, &directory).unwrap_err(),
+            "RECOVERY_BLOCKED"
+        );
+        assert_eq!(recovered.phase, "rolling-back");
+        assert!(other.join("A.pak").is_file());
+        assert!(!paks.join("A.pak").exists());
+        assert!(!paks.join("A.pak.disabled").exists());
+        fs::remove_dir_all(base).expect("remove wrong parent fixture");
     }
 
     #[test]

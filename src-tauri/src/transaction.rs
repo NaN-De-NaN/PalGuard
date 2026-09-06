@@ -26,6 +26,21 @@ pub(crate) struct NtfsFileIdentity {
     pub(crate) creation_time: u64,
 }
 
+#[cfg(windows)]
+#[repr(C)]
+struct FileIdDescriptor {
+    size: u32,
+    id_type: u32,
+    // FILE_ID_DESCRIPTOR.DUMMYUNIONNAME is 16 bytes because it also carries
+    // FILE_ID_128. FileIdType selects the first eight bytes as LARGE_INTEGER
+    // FileId; the existing journal stores that same NTFS low-64 value.
+    file_id: u64,
+    _extended_file_id_padding: [u8; 8],
+}
+
+#[cfg(windows)]
+const _: () = assert!(std::mem::size_of::<FileIdDescriptor>() == 24);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SyntheticRenamePlan {
     transaction_id: String,
@@ -663,7 +678,7 @@ pub(crate) fn query_ntfs_identity(file: &File) -> io::Result<NtfsFileIdentity> {
         GetVolumeInformationByHandleW(
             handle,
             std::ptr::null_mut(),
-            0,
+            0x1 | 0x2 | 0x4,
             &mut volume_serial,
             &mut maximum_component_length,
             &mut file_system_flags,
@@ -756,11 +771,19 @@ pub(crate) fn digest_handle(file: &mut File) -> io::Result<[u8; 32]> {
     }
 }
 
-pub(crate) fn copy_handle(source: &mut File, destination: &mut File) -> io::Result<[u8; 32]> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CopyStats {
+    pub(crate) digest: [u8; 32],
+    pub(crate) bytes_copied: u64,
+}
+
+pub(crate) fn copy_handle(source: &mut File, destination: &mut File) -> io::Result<CopyStats> {
     source.seek(SeekFrom::Start(0))?;
     destination.seek(SeekFrom::Start(0))?;
+    destination.set_len(0)?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
+    let mut bytes_copied = 0u64;
     loop {
         let count = source.read(&mut buffer)?;
         if count == 0 {
@@ -768,10 +791,16 @@ pub(crate) fn copy_handle(source: &mut File, destination: &mut File) -> io::Resu
             destination.sync_all()?;
             source.seek(SeekFrom::Start(0))?;
             destination.seek(SeekFrom::Start(0))?;
-            return Ok(hasher.finalize().into());
+            return Ok(CopyStats {
+                digest: hasher.finalize().into(),
+                bytes_copied,
+            });
         }
         destination.write_all(&buffer[..count])?;
         hasher.update(&buffer[..count]);
+        bytes_copied = bytes_copied
+            .checked_add(count as u64)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "copy size overflow"))?;
     }
 }
 
@@ -969,14 +998,20 @@ pub(crate) fn rename_held_source_no_replace(
         file_name_length: u32,
         file_name: [u16; 1],
     }
-    #[link(name = "kernel32")]
+    #[repr(C)]
+    struct IoStatusBlock {
+        status: isize,
+        information: usize,
+    }
+    #[link(name = "ntdll")]
     unsafe extern "system" {
-        fn SetFileInformationByHandle(
+        fn NtSetInformationFile(
             file: *mut c_void,
-            information_class: u32,
+            io_status_block: *mut IoStatusBlock,
             information: *const c_void,
-            buffer_size: u32,
-        ) -> i32;
+            length: u32,
+            information_class: u32,
+        ) -> isize;
     }
     if destination_name.is_empty()
         || destination_name.contains(['\\', '/', ':'])
@@ -993,10 +1028,11 @@ pub(crate) fn rename_held_source_no_replace(
     let offset = std::mem::offset_of!(FileRenameInfo, file_name);
     let byte_len = name
         .len()
-        .checked_mul(2)
+        .checked_mul(std::mem::size_of::<u16>())
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "name too long"))?;
     let size = offset
         .checked_add(byte_len)
+        .and_then(|size| size.checked_add(std::mem::size_of::<u16>()))
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "name too long"))?;
     let mut buffer = vec![0u8; size];
     let info = buffer.as_mut_ptr().cast::<FileRenameInfo>();
@@ -1005,6 +1041,8 @@ pub(crate) fn rename_held_source_no_replace(
     unsafe {
         (*info).replace_if_exists_or_flags = 0;
         (*info).replace_if_exists_legacy = 0;
+        // The retained verified PAKS directory is the NT relative-name
+        // authority. This avoids reopening the parent by path during rollback.
         (*info).root_directory = paks_directory.as_raw_handle().cast();
         (*info).file_name_length = byte_len as u32;
         std::ptr::copy_nonoverlapping(
@@ -1012,14 +1050,20 @@ pub(crate) fn rename_held_source_no_replace(
             buffer.as_mut_ptr().add(offset),
             byte_len,
         );
-        if SetFileInformationByHandle(
+        let mut io_status = IoStatusBlock {
+            status: 0,
+            information: 0,
+        };
+        let status = NtSetInformationFile(
             source.as_raw_handle().cast(),
-            3,
+            &mut io_status,
             buffer.as_ptr().cast(),
-            size as u32,
-        ) == 0
-        {
-            return Err(io::Error::last_os_error());
+            u32::try_from(size)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "name too long"))?,
+            10, // FileRenameInformation
+        );
+        if status < 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
         }
     }
     Ok(())
@@ -1044,7 +1088,7 @@ pub(crate) fn file_name_info(file: &File) -> io::Result<String> {
     let ok = unsafe {
         GetFileInformationByHandleEx(
             file.as_raw_handle().cast(),
-            9,
+            2, // FileNameInfo
             buffer.as_mut_ptr().cast(),
             buffer.len() as u32,
         )
@@ -1074,12 +1118,6 @@ pub(crate) fn open_file_by_id(root: &Path, identity: &NtfsFileIdentity) -> io::R
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::{FromRawHandle, RawHandle};
-    #[repr(C)]
-    struct FileIdDescriptor {
-        size: u32,
-        id_type: u32,
-        file_id: u64,
-    }
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn CreateFileW(
@@ -1104,7 +1142,6 @@ pub(crate) fn open_file_by_id(root: &Path, identity: &NtfsFileIdentity) -> io::R
     const GENERIC_READ: u32 = 0x8000_0000;
     const DELETE: u32 = 0x0001_0000;
     const OPEN_EXISTING: u32 = 3;
-    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const INVALID_HANDLE_VALUE: RawHandle = (-1isize) as RawHandle;
     let mut components = root.components();
@@ -1127,11 +1164,11 @@ pub(crate) fn open_file_by_id(root: &Path, identity: &NtfsFileIdentity) -> io::R
     let volume = unsafe {
         CreateFileW(
             volume_name.as_mut_ptr(),
-            GENERIC_READ,
-            0x1 | 0x2 | 0x4,
+            0,
+            0x1 | 0x2,
             std::ptr::null_mut(),
             OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            0,
             std::ptr::null_mut(),
         )
     };
@@ -1144,6 +1181,7 @@ pub(crate) fn open_file_by_id(root: &Path, identity: &NtfsFileIdentity) -> io::R
         size: std::mem::size_of::<FileIdDescriptor>() as u32,
         id_type: 0,
         file_id: identity.file_id,
+        _extended_file_id_padding: [0; 8],
     };
     let file = unsafe {
         OpenFileById(
@@ -1165,6 +1203,10 @@ pub(crate) fn open_file_by_id(root: &Path, identity: &NtfsFileIdentity) -> io::R
     }
     // SAFETY: OpenFileById returned a new owned file handle.
     let file = unsafe { File::from_raw_handle(file) };
+    let metadata = file.metadata()?;
+    if metadata_reparse(&metadata) || !metadata.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "unsafe file"));
+    }
     let actual = query_ntfs_identity(&file)?;
     if actual != *identity {
         return Err(io::Error::new(
@@ -3829,6 +3871,28 @@ mod tests {
         assert!(rename_no_replace(&source, &destination).is_err());
         assert_eq!(fs::read(source).unwrap(), b"source");
         assert_eq!(fs::read(destination).unwrap(), b"destination");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn file_id_descriptor_matches_windows_abi_and_little_endian_file_id() {
+        let file_id = 0x0003_0000_0004_7c1e_u64;
+        let descriptor = FileIdDescriptor {
+            size: std::mem::size_of::<FileIdDescriptor>() as u32,
+            id_type: 0,
+            file_id,
+            _extended_file_id_padding: [0; 8],
+        };
+        assert_eq!(std::mem::size_of::<FileIdDescriptor>(), 24);
+        assert_eq!(std::mem::offset_of!(FileIdDescriptor, file_id), 8);
+        let bytes = unsafe {
+            std::slice::from_raw_parts(
+                (&descriptor as *const FileIdDescriptor).cast::<u8>(),
+                std::mem::size_of::<FileIdDescriptor>(),
+            )
+        };
+        assert_eq!(&bytes[8..16], &file_id.to_le_bytes());
+        assert!(bytes[16..].iter().all(|byte| *byte == 0));
     }
 
     #[test]

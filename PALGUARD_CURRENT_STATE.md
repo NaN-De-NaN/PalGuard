@@ -2,7 +2,7 @@
 
 - Repository: `NaN-De-NaN/PalGuard`
 - State type: Dynamic repository source of truth
-- Updated: 2026-08-30 (Asia/Tokyo)
+- Updated: 2026-09-06 (Asia/Tokyo)
 - Live Git verification required: Yes
 
 > This file intentionally summarizes the current actionable state. Historical Stage detail belongs in `docs/audits/` and Git history rather than accumulating indefinitely here.
@@ -10,13 +10,13 @@
 ## 1. Current Decision
 
 ```text
-Current Track: PM-11_FIRST_SUPPORTED_WRITE_PROVEN
+Current Track: PM-13_MANUAL_PAK_BATCH_ENABLE_DISABLE_PASS / CLOSED
 Desktop Shell Decision: TAURI_2
 MVP Support Strategy: CURRENT_MAINTAINER_PC_FIRST
-Static Containment: ACTIVE_WITH_PM11_BOUNDED_WRITE
+Static Containment: ACTIVE_WITH_PM11_PM13_BOUNDED_WRITE
 Real Palworld Writes: OPERATION-SPECIFIC_ONLY
 Save/User-data Writes: PROHIBITED
-Next Candidate: PM-12_MANUAL_PAK_ENABLE
+Next Candidate: PM-12_SAFE_MOD_LIFECYCLE_EXPANSION
 ```
 
 The project has proven its first bounded real write operation. Further write expansion remains operation-specific, explicitly authorized, backed up, verified, and fail-closed; save/user-data writes remain prohibited.
@@ -43,9 +43,57 @@ PM-11B Real Target Writes:
 Final Environment: RESTORED_TO_DISABLED_STATE
 ```
 
-PM-12 is `UNBLOCKED / NOT STARTED`. Its next candidate is manual PAK enable (`.pak.disabled` -> `.pak`).
+PM-12 is `UNBLOCKED / NOT STARTED`. PM-13 is the completed batch expansion recorded below.
 
-## 3. Latest Native Route Results
+## 3. PM-13 — Manual PAK Batch Enable/Disable
+
+```text
+Result: PM13_MANUAL_PAK_BATCH_ENABLE_DISABLE_PASS / CLOSED
+Manual PAK Batch Enable/Disable: PROVEN
+Real two-target DISABLE: COMMITTED
+Backup: 2/2 VERIFIED
+Apply: 2/2
+Unfinished journals: 0
+Save/user-data writes: NONE
+```
+
+Real proof:
+
+```text
+Operation: pm13-batch-18d2a7bf95883690-1
+Direction: DISABLE
+GliderRestoreV136_P.pak -> GliderRestoreV136_P.pak.disabled
+LEGENDARY CHIPS 6.1_P.pak -> LEGENDARY CHIPS 6.1_P.pak.disabled
+```
+
+Safety closure:
+
+```text
+Exact pair only
+2 verified backups
+2 authorized renames
+identity continuity 2/2
+digest continuity 2/2
+fresh post-scan complete=true
+save/user-data writes: NONE
+other MOD actions: NONE
+```
+
+Recovery exercised:
+
+```text
+Failed operation: pm13-batch-18d26d25a6814614-1
+Result: PM13_EXACT_FAILED_JOURNAL_RECOVERY_PASS
+rolling-back -> rolled-back / historical closed
+Recovery blocker: NONE
+```
+
+The exercised failure path fail-closed, never treated partial apply as committed,
+and succeeded after identity-bound recovery correction. The final proof had no
+unfinished journal. `RESIDUAL_PROCESS_START_MICRORACE` remains an explicit
+warning; in-game runtime effect and ownership are `UNVERIFIED`.
+
+## 4. Latest Native Route Results
 
 ### Stage 2-NR-B4
 
@@ -93,22 +141,22 @@ Confirmed capabilities include:
 
 These results are sufficient to stop extending synthetic native evidence by default.
 
-## 4. Git / Working Tree Snapshot
+## 5. Git / Working Tree Snapshot
 
-Last confirmed during B5/FIX1 review:
+Last confirmed during PM-13 closure:
 
 ```text
-Branch: feature/stage2cne-k-p2-handle-enumeration-e2e
-HEAD: 250c79b977121577e79148bf44eac24983353bee
-Branch state: ahead of origin by 2 commits
-B5A/B5/FIX1 changes: uncommitted
-.beeds/interactions.jsonl: modified / preserve until explicitly staged
+Branch: main
+HEAD: 34bd3a782d2485a625c4f6c065a826285b871497
+Branch state: ahead of origin by 4 commits
+PM-13 implementation changes: uncommitted
+.beads/interactions.jsonl: modified / preserve until explicitly staged
 Commit/Push: NOT AUTHORIZED
 ```
 
 Always re-check live Git before acting; this snapshot is not a substitute for `git status`.
 
-## 5. Product Direction Change
+## 6. Product Direction Change
 
 Effective 2026-08-25:
 
@@ -119,7 +167,7 @@ Effective 2026-08-25:
 - Non-destructive bugs are normal post-MVP fixes and do not justify broad pre-emptive audits.
 - Architecture should remain modular enough for local replacement/extension, but speculative frameworks are rejected.
 
-## 6. MVP Boundary
+## 7. MVP Boundary
 
 MVP means:
 
@@ -144,7 +192,7 @@ Not required for MVP:
 - install/enable/disable/uninstall;
 - backup/rollback transaction implementation.
 
-## 7. MVP Close
+## 8. MVP Close
 
 ```text
 MVP-1: PASS / CLOSED
@@ -159,7 +207,7 @@ PALGUARD_READ_ONLY_MVP_COMPLETE
 
 The read-only MVP is complete on the maintainer's current PC. Packaging, broader compatibility, and other post-MVP work are not started automatically.
 
-## 8. Permanent Safety
+## 9. Permanent Safety
 
 ```text
 Palworld save-data modification: NEVER

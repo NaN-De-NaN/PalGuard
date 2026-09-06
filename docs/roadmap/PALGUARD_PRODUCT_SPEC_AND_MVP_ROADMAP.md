@@ -1,12 +1,12 @@
 # PalGuard OSS MVP Specification and Roadmap
 
 - Repository: `NaN-De-NaN/PalGuard`
-- Updated: 2026-08-27 (Asia/Tokyo)
+- Updated: 2026-09-06 (Asia/Tokyo)
 - Document role: Current product specification, completed MVP boundary, implementation roadmap, and post-MVP direction
 - Status: **Read-only MVP COMPLETE / Post-MVP planning source of truth**
 - Desktop shell: Tauri 2
 - Initial support target: maintainer's current Windows PC
-- Default containment: read-only / no real Palworld target mutation
+- Default containment: read-only / explicitly authorized operation-specific mutation only
 
 > This document defines what PalGuard is trying to become and the shortest safe path from the completed read-only MVP to useful diagnostics and, later, safe MOD management.
 >
@@ -591,7 +591,7 @@ Validation is a tool for shipping a safe useful program. It is not the product.
 The completed read-only MVP does **not** authorize:
 
 - install/deploy;
-- MOD enable/disable;
+- MOD enable/disable outside an explicitly authorized operation-specific Stage;
 - delete/move/rename/quarantine;
 - residual cleanup;
 - load-order mutation;
@@ -1095,7 +1095,7 @@ PM-11B Real Target Writes:
 Final Environment: RESTORED_TO_DISABLED_STATE
 ```
 
-The supported operation is manual PAK disable by rename. Ownership and runtime effect remain unverified. PM-12 is **UNBLOCKED / NOT STARTED**; its next candidate is manual PAK enable (`.pak.disabled` -> `.pak`).
+The supported operation is manual PAK disable by rename. Ownership and runtime effect remain unverified. PM-13 below extends this bounded path to an exact two-target batch. PM-12 remains **UNBLOCKED / NOT STARTED** as the next broader lifecycle-expansion candidate.
 
 Historical candidate examples and the original selection constraints remain below for future bounded write stages.
 
@@ -1135,6 +1135,73 @@ all at once.
 Real target execution requires explicit Stage authorization and user approval.
 
 Exit is operation-specific.
+
+---
+
+## PM-13 — Manual PAK Batch Enable/Disable
+
+**PASS / CLOSED**
+
+PM-13 proved the identity-bound transactional path for an exact two-target
+Manual PAK batch. The real proof was a two-target `DISABLE` batch and did not
+modify save or user data.
+
+```text
+Result: PM13_MANUAL_PAK_BATCH_ENABLE_DISABLE_PASS / CLOSED
+Real Proof: PM13_REAL_BATCH_PROOF_COMMITTED
+Operation: pm13-batch-18d2a7bf95883690-1
+Direction: DISABLE
+selectedCount: 2
+backupVerifiedCount: 2
+appliedCount: 2
+final phase: committed
+unfinished journals: 0
+recovery blocker: NONE
+```
+
+Exact pair:
+
+```text
+GliderRestoreV136_P.pak -> GliderRestoreV136_P.pak.disabled
+LEGENDARY CHIPS 6.1_P.pak -> LEGENDARY CHIPS 6.1_P.pak.disabled
+```
+
+Safety closure:
+
+```text
+Exact pair only
+2 verified backups
+2 authorized renames
+identity continuity 2/2
+digest continuity 2/2
+fresh post-scan complete=true
+save/user-data writes: NONE
+other MOD actions: NONE
+```
+
+The exercised recovery proof was:
+
+```text
+Failed operation: pm13-batch-18d26d25a6814614-1
+Result: PM13_EXACT_FAILED_JOURNAL_RECOVERY_PASS
+rolling-back -> rolled-back / historical closed
+Recovery blocker: NONE
+```
+
+The partial-apply path was fail-closed and never treated as `COMMITTED`;
+identity-bound recovery succeeded after the correction, and the final proof
+had zero unfinished journals. `RESIDUAL_PROCESS_START_MICRORACE` remains a
+known warning. In-game runtime effect and ownership remain `UNVERIFIED` and
+are not PM-13 failures.
+
+PM-13 implementation retains cross-volume backup support, held-handle source
+authority, byte-count/size/digest verification, correct 24-byte
+`FILE_ID_DESCRIPTOR` handling, `FileNameInfo` validation, held-handle relative
+rollback rename, journal folding, `OpenFileById` recovery, wrong-parent
+rejection, and fail-closed state transitions.
+
+Real-environment writes were limited to the supplied exact pair proof. No
+additional batch, recovery, cleanup, or mutation is authorized by this closure.
 
 ---
 
@@ -1196,6 +1263,8 @@ PM-10 Transaction / backup / rollback foundation
   ↓
 PM-11 First narrowly supported real write
   ↓
+PM-13 Manual PAK batch enable/disable
+  ↓
 PM-12 Safe lifecycle expansion
 ```
 
@@ -1215,14 +1284,16 @@ PM-12 Safe lifecycle expansion
 | Minimum useful inventory | Real MOD-related artifacts are classified | None | Complete |
 | Usable diagnostic UI | Routine personal use is possible | None | Complete |
 | **Read-only OSS MVP** | First genuinely useful PalGuard | None | **COMPLETE** |
-| Diagnostic explainability | Real findings explain why they were diagnosed | None | **Next** |
+| Diagnostic explainability | Real findings explain why they were diagnosed | None | Planned |
 | External Workshop correlation | Workshop real packages visible read-only | None | Planned |
 | Report export | Results can be saved/shared | Output file only | Planned |
 | Dependency/conflict evidence | Relationships and conflict candidates visible | None | Planned |
 | Load-order diagnostics | Evidence-backed order issues/recommendations visible | None | Planned |
 | Change-plan preview | Proposed changes visible before apply | None | Planned |
-| Transaction foundation | Backup/verify/rollback exists | Synthetic first | Planned |
-| First supported write | One bounded lifecycle operation available | Explicit/transactional | Planned |
+| Transaction foundation | Backup/verify/rollback exists | Supported path proven; broader expansion remains scoped | PASS / CLOSED |
+| First supported write | One bounded lifecycle operation available | Explicit/transactional | PASS / CLOSED |
+| Manual PAK batch enable/disable | Exact two-target transactional batch proven | Explicit/transactional | PASS / CLOSED |
+| Safe MOD lifecycle expansion | Additional supported lifecycle operations | Explicit/transactional | **Next** |
 | Safe MOD Manager | Supported lifecycle operations available | Explicit/transactional | Long-term |
 
 ---
@@ -1253,15 +1324,14 @@ PM-12 Safe lifecycle expansion
 The default next implementation Stage is:
 
 ```text
-PM-1 — DIAGNOSTIC EXPLAINABILITY AND REAL-USE ACCURACY
+PM-12 — SAFE MOD LIFECYCLE EXPANSION
 ```
 
 Initial target:
 
 ```text
-Explain the current real PalSchema MALFORMED_LAYOUT result
-and duplicate-loader/ambiguous diagnostics
-using bounded existing evidence.
+Select the next explicitly authorized Manual PAK lifecycle operation
+after the proven PM-13 exact-batch path.
 ```
 
 The Stage should stop when the user can understand:
@@ -1275,9 +1345,10 @@ what remains uncertain
 
 It must not auto-repair PalSchema or change the real Palworld environment.
 
-After PM-1, the default planned sequence is:
+After PM-12, the default planned sequence is:
 
 ```text
+PM-1 Diagnostic explainability and real-use accuracy
 PM-2 External Workshop read-only correlation
 PM-3 Report export
 ```
