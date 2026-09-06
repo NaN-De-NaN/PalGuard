@@ -10,16 +10,16 @@
 ## 1. Current Decision
 
 ```text
-Current Track: PM-13_MANUAL_PAK_BATCH_ENABLE_DISABLE_PASS / CLOSED
+Current Track: PM12A_SINGLE_MANUAL_PAK_INSTALL_PASS / CLOSED
 Desktop Shell Decision: TAURI_2
 MVP Support Strategy: CURRENT_MAINTAINER_PC_FIRST
-Static Containment: ACTIVE_WITH_PM11_PM13_BOUNDED_WRITE
+Static Containment: ACTIVE_WITH_PM11_PM12A_PM13_BOUNDED_WRITE
 Real Palworld Writes: OPERATION-SPECIFIC_ONLY
 Save/User-data Writes: PROHIBITED
-Next Candidate: PM-12_SAFE_MOD_LIFECYCLE_EXPANSION
+PM-12: ACTIVE / NEXT LIFECYCLE OPERATION NOT YET SELECTED
 ```
 
-The project has proven its first bounded real write operation. Further write expansion remains operation-specific, explicitly authorized, backed up, verified, and fail-closed; save/user-data writes remain prohibited.
+The project has proven bounded real write operations. Further write expansion remains operation-specific, explicitly authorized, backed up, verified, and fail-closed; save/user-data writes remain prohibited.
 
 ## 2. PM-11 — First Supported Write Operation
 
@@ -43,7 +43,8 @@ PM-11B Real Target Writes:
 Final Environment: RESTORED_TO_DISABLED_STATE
 ```
 
-PM-12 is `UNBLOCKED / NOT STARTED`. PM-13 is the completed batch expansion recorded below.
+PM-12 is `ACTIVE / NEXT LIFECYCLE OPERATION NOT YET SELECTED`.
+PM-13 is the completed batch expansion recorded below.
 
 ## 3. PM-13 — Manual PAK Batch Enable/Disable
 
@@ -92,6 +93,70 @@ The exercised failure path fail-closed, never treated partial apply as committed
 and succeeded after identity-bound recovery correction. The final proof had no
 unfinished journal. `RESIDUAL_PROCESS_START_MICRORACE` remains an explicit
 warning; in-game runtime effect and ownership are `UNVERIFIED`.
+
+## 3A. PM-12A — Single Manual PAK Install
+
+```text
+Result: PM12A_SINGLE_MANUAL_PAK_INSTALL_PASS / CLOSED
+Real Proof: PM12A_REAL_SINGLE_MANUAL_PAK_INSTALL_PROVEN
+Operation: pm12-install-18d2be77fae90914-0
+Exact Source: D:\Modding\PalGuardProof\plaguemaskandhat_P.pak
+Exact Destination: D:\Steam\steamapps\common\Palworld\Pal\Content\Paks\plaguemaskandhat_P.pak
+Final transaction: backup VERIFIED; staging VERIFIED; publication NO-REPLACE PASS; post-verification PASS; journal COMMITTED
+Unfinished recovery: 0
+Current real environment state: plaguemaskandhat_P.pak = INSTALLED / PRESENT
+Transaction provenance: PROVEN
+MOD ownership: UNVERIFIED
+Runtime effect: UNVERIFIED
+Compatibility: UNVERIFIED
+Save/user-data writes: NONE
+Other MOD operations: NONE
+```
+
+Real environment writes:
+
+```text
+1 transaction state/journal
+1 verified PalGuard-managed source backup
+1 operation-bound staging artifact
+1 exact destination publication
+Save/user-data: NONE
+Other MOD operations: NONE
+```
+
+Real proof safety closure:
+
+```text
+single exact source only
+destination no-replace
+verified source backup
+operation-bound staging
+staging -> destination identity continuity
+destination size/digest verification
+fresh backend scan complete
+inventory complete
+journal committed
+unfinished recovery 0
+```
+
+The proven claim is limited to: this exact source was installed by this
+PalGuard transaction to this exact destination. It does not prove MOD
+ownership, runtime effect, or compatibility. The installed target remains in
+place; no disable, delete, uninstall, cleanup, or rename was performed for
+closure.
+
+### PM-12A FIX1 — Recovery discovery compatibility
+
+```text
+Result: PM12A_FIX1_RECOVERY_DISCOVERY_COMPATIBILITY_PASS
+Root cause: transaction::discover_real_recovery misclassified manual-pak-batch-v1 as a rename transaction and required a nonexistent plan.json
+Known batch namespace: classified by batch contract
+Valid committed / rolled-back / legacy closed: non-blocking
+Unfinished / corrupt / ambiguous state: fail-closed blocking
+```
+
+FIX1 is part of PM-12A closure and is not an independent Stage. PM-12 remains
+active; the next lifecycle operation has not been selected.
 
 ## 4. Latest Native Route Results
 

@@ -16,6 +16,12 @@ const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 const PLAN_VERSION: &str = "PALGUARD_PM10_PLAN_V1";
 const COMMIT_SEAL_VERSION: &str = "PALGUARD_PM10_COMMIT_V1";
 
+// These directories share the PM-11 state root but are owned by their own
+// operation-specific discovery code. They are not rename transaction IDs and
+// must not be parsed as though they contain plan.json. Their contents remain
+// fail-closed through manual_pak_batch::has_unfinished_batch.
+const NON_RENAME_STATE_DIRECTORIES: &[&str] = &["manual-pak-batch-v1"];
+
 /// The live authority used by PM-13.  FileId64 is intentionally the
 /// NTFS/Windows handle identity, not a path or a renderer-provided token.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -926,7 +932,15 @@ pub(crate) fn open_relative_regular(
         information: 0,
     };
     let mut allocation_size = 0i64;
-    let access = GENERIC_READ | SYNCHRONIZE | if write { GENERIC_WRITE } else { DELETE };
+    // A newly created staging file must retain DELETE access so rollback can
+    // dispose of that exact held identity without reopening by pathname.
+    let access = GENERIC_READ
+        | SYNCHRONIZE
+        | if write {
+            GENERIC_WRITE | DELETE
+        } else {
+            DELETE
+        };
     // SAFETY: all pointed-to structures and the UTF-16 name live through the
     // syscall; RootDirectory is the caller-owned verified directory handle.
     let status = unsafe {
@@ -1067,6 +1081,100 @@ pub(crate) fn rename_held_source_no_replace(
         }
     }
     Ok(())
+}
+
+/// Delete authority for the install operation.  The caller must provide the
+/// already persisted identity and the held verified parent.  A filename or
+/// digest match by itself is intentionally insufficient.
+#[cfg(windows)]
+pub(crate) fn delete_held_file_if_identity(
+    file: &File,
+    parent: &File,
+    expected_name: &str,
+    expected_identity: &NtfsFileIdentity,
+    expected_size: u64,
+    expected_digest: &[u8; 32],
+) -> Result<(), String> {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+
+    if expected_name.is_empty()
+        || expected_name.contains(['\\', '/', ':'])
+        || expected_name.encode_utf16().any(|value| value == 0)
+    {
+        return Err("RECOVERY_REQUIRED".into());
+    }
+    if query_ntfs_identity(file).map_err(|_| "RECOVERY_REQUIRED".to_string())? != *expected_identity
+    {
+        return Err("RECOVERY_REQUIRED".into());
+    }
+    let metadata = file
+        .metadata()
+        .map_err(|_| "RECOVERY_REQUIRED".to_string())?;
+    if !metadata.is_file()
+        || metadata.len() != expected_size
+        || digest_handle(
+            &mut file
+                .try_clone()
+                .map_err(|_| "RECOVERY_REQUIRED".to_string())?,
+        )
+        .map_err(|_| "RECOVERY_REQUIRED".to_string())?
+            != *expected_digest
+    {
+        return Err("RECOVERY_REQUIRED".into());
+    }
+    let parent_name = file_name_info(parent).map_err(|_| "RECOVERY_REQUIRED".to_string())?;
+    let file_name = file_name_info(file).map_err(|_| "RECOVERY_REQUIRED".to_string())?;
+    let expected_path = format!(r"{}\{}", parent_name.trim_end_matches('\\'), expected_name);
+    if !file_name.eq_ignore_ascii_case(&expected_path)
+        || query_ntfs_identity(parent)
+            .map_err(|_| "RECOVERY_REQUIRED".to_string())?
+            .volume_serial
+            != expected_identity.volume_serial
+    {
+        return Err("RECOVERY_REQUIRED".into());
+    }
+
+    #[repr(C)]
+    struct FileDispositionInfo {
+        delete_file: i32,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetFileInformationByHandle(
+            file: *mut c_void,
+            information_class: u32,
+            information: *const c_void,
+            buffer_size: u32,
+        ) -> i32;
+    }
+    let disposition = FileDispositionInfo { delete_file: 1 };
+    // SAFETY: `file` is a caller-owned verified handle and the disposition
+    // buffer has the exact documented layout.
+    let deleted = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle().cast(),
+            4,
+            (&disposition as *const FileDispositionInfo).cast(),
+            std::mem::size_of::<FileDispositionInfo>() as u32,
+        )
+    } != 0;
+    if !deleted {
+        return Err("RECOVERY_REQUIRED".into());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn delete_held_file_if_identity(
+    _file: &File,
+    _parent: &File,
+    _expected_name: &str,
+    _expected_identity: &NtfsFileIdentity,
+    _expected_size: u64,
+    _expected_digest: &[u8; 32],
+) -> Result<(), String> {
+    Err("UNSUPPORTED_HOST".into())
 }
 
 #[cfg(windows)]
@@ -2953,6 +3061,14 @@ pub(crate) fn discover_real_recovery(state: &Path) -> Result<Option<RecoveryCand
         }
         let entry = entry.map_err(|_| "RECOVERY_BLOCKED".to_string())?;
         let id = entry.file_name().to_string_lossy().into_owned();
+        if NON_RENAME_STATE_DIRECTORIES.contains(&id.as_str()) {
+            let namespace_metadata =
+                fs::symlink_metadata(entry.path()).map_err(|_| "RECOVERY_BLOCKED".to_string())?;
+            if metadata_reparse(&namespace_metadata) || !namespace_metadata.is_dir() {
+                return Err("RECOVERY_BLOCKED".into());
+            }
+            continue;
+        }
         if !valid_id(&id) {
             return Err("RECOVERY_BLOCKED".into());
         }
@@ -3325,6 +3441,26 @@ mod tests {
             discover_real_recovery(&state).unwrap_err(),
             "RECOVERY_BLOCKED"
         );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn operation_namespaces_are_not_parsed_as_rename_plans() {
+        let (root, state) = real_lab();
+        for namespace in NON_RENAME_STATE_DIRECTORIES {
+            fs::create_dir(state.join(namespace)).unwrap();
+        }
+
+        assert_eq!(discover_real_recovery(&state).unwrap(), None);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn unknown_planless_state_still_fails_closed() {
+        let (root, state) = real_lab();
+        fs::create_dir(state.join("unknown-state")).unwrap();
+
+        assert_eq!(discover_real_recovery(&state).unwrap_err(), "PLAN_INVALID");
         let _ = fs::remove_dir_all(root);
     }
 

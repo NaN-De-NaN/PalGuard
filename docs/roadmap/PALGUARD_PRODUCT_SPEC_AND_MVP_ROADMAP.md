@@ -1095,7 +1095,7 @@ PM-11B Real Target Writes:
 Final Environment: RESTORED_TO_DISABLED_STATE
 ```
 
-The supported operation is manual PAK disable by rename. Ownership and runtime effect remain unverified. PM-13 below extends this bounded path to an exact two-target batch. PM-12 remains **UNBLOCKED / NOT STARTED** as the next broader lifecycle-expansion candidate.
+The supported operation is manual PAK disable by rename. Ownership and runtime effect remain unverified. PM-13 below extends this bounded path to an exact two-target batch. PM-12 is the active lifecycle-expansion Stage; its next operation is not yet selected.
 
 Historical candidate examples and the original selection constraints remain below for future bounded write stages.
 
@@ -1207,6 +1207,76 @@ additional batch, recovery, cleanup, or mutation is authorized by this closure.
 
 ## PM-12 — Safe MOD Lifecycle Expansion
 
+### PM-12A — Single Manual PAK Install
+
+**PM12A_SINGLE_MANUAL_PAK_INSTALL_PASS / CLOSED**
+
+PM-12A is the first closed operation unit inside the still-active PM-12 Stage.
+It proves one explicitly selected regular `.pak` source into its derived
+`Pal\Content\Paks\<name>.pak` destination. It is not a general installer and
+does not infer ownership or compatibility.
+
+```text
+Result: PM12A_SINGLE_MANUAL_PAK_INSTALL_PASS / CLOSED
+Real Proof: PM12A_REAL_SINGLE_MANUAL_PAK_INSTALL_PROVEN
+Operation: pm12-install-18d2be77fae90914-0
+Exact Source: D:\Modding\PalGuardProof\plaguemaskandhat_P.pak
+Exact Destination: D:\Steam\steamapps\common\Palworld\Pal\Content\Paks\plaguemaskandhat_P.pak
+Final transaction: backup VERIFIED; staging VERIFIED; publication NO-REPLACE PASS; post-verification PASS; journal COMMITTED
+Unfinished recovery: 0
+Current real environment state: INSTALLED / PRESENT
+Transaction provenance: PROVEN
+MOD ownership: UNVERIFIED
+Runtime effect: UNVERIFIED
+Compatibility: UNVERIFIED
+Save/user-data writes: NONE
+Other MOD operations: NONE
+```
+
+Real environment writes:
+
+```text
+1 transaction state/journal
+1 verified PalGuard-managed source backup
+1 operation-bound staging artifact
+1 exact destination publication
+Save/user-data: NONE
+Other MOD operations: NONE
+```
+
+Real proof safety closure:
+
+```text
+single exact source only
+destination no-replace
+verified source backup
+operation-bound staging
+staging -> destination identity continuity
+destination size/digest verification
+fresh backend scan complete
+inventory complete
+journal committed
+unfinished recovery 0
+```
+
+The proven claim is limited to the transaction provenance of this exact source
+and exact destination. It does not prove MOD ownership, runtime effect, or
+compatibility. The proof target remains installed/present; closure performed
+no disable, delete, uninstall, cleanup, or rename.
+
+PM-12A includes the integrated FIX1 recovery-discovery compatibility result:
+
+```text
+PM12A_FIX1_RECOVERY_DISCOVERY_COMPATIBILITY_PASS
+Root cause: transaction::discover_real_recovery misclassified manual-pak-batch-v1 as a rename transaction and required a nonexistent plan.json
+Known batch namespace -> batch contract classification
+Valid committed / rolled-back / legacy closed -> non-blocking
+Unfinished / corrupt / ambiguous state -> fail-closed blocking
+```
+
+PM-12 remains **ACTIVE / NEXT LIFECYCLE OPERATION NOT YET SELECTED**. FIX1 is
+not an independent Stage.
+
 After the first write operation is proven, expand one operation/artifact class at a time toward:
 
 - install/deploy;
@@ -1293,7 +1363,7 @@ PM-12 Safe lifecycle expansion
 | Transaction foundation | Backup/verify/rollback exists | Supported path proven; broader expansion remains scoped | PASS / CLOSED |
 | First supported write | One bounded lifecycle operation available | Explicit/transactional | PASS / CLOSED |
 | Manual PAK batch enable/disable | Exact two-target transactional batch proven | Explicit/transactional | PASS / CLOSED |
-| Safe MOD lifecycle expansion | Additional supported lifecycle operations | Explicit/transactional | **Next** |
+| Safe MOD lifecycle expansion | Additional supported lifecycle operations | Explicit/transactional | **ACTIVE; PM-12A PASS / CLOSED; next operation not selected** |
 | Safe MOD Manager | Supported lifecycle operations available | Explicit/transactional | Long-term |
 
 ---
@@ -1321,17 +1391,11 @@ PM-12 Safe lifecycle expansion
 
 ## 18. Immediate Next Action
 
-The default next implementation Stage is:
+The current PM-12 Stage remains active, but no next lifecycle operation is
+selected by this closure:
 
 ```text
-PM-12 — SAFE MOD LIFECYCLE EXPANSION
-```
-
-Initial target:
-
-```text
-Select the next explicitly authorized Manual PAK lifecycle operation
-after the proven PM-13 exact-batch path.
+NEXT LIFECYCLE OPERATION NOT YET SELECTED
 ```
 
 The Stage should stop when the user can understand:

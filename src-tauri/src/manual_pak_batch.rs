@@ -999,6 +999,19 @@ fn batch_directory(state_directory: &Path) -> Result<PathBuf, String> {
     }
 }
 
+/// Cross-operation gate used by the install operation.  A valid committed or
+/// rolled-back batch is historical; every other journal, including legacy
+/// prepared state, blocks a new mutation until the batch is resolved.
+pub(crate) fn has_unfinished_batch(state_directory: &Path) -> Result<bool, String> {
+    let directory = batch_directory(state_directory)?;
+    if discover_recovery(&directory)?.is_some() {
+        return Ok(true);
+    }
+    // A legacy prepared journal remains a blocker until its exact close
+    // marker is validated.  A valid historical marker is not a blocker.
+    Ok(discover_legacy_close_candidate(&directory, false)?.is_some())
+}
+
 fn is_reparse(metadata: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {
@@ -2376,6 +2389,11 @@ pub(crate) fn prepare_manual_pak_batch(
             .lock()
             .map_err(|_| "STATE_LOCK_FAILED".to_string())?
             .is_some()
+        || state
+            .install_pending
+            .lock()
+            .map_err(|_| "STATE_LOCK_FAILED".to_string())?
+            .is_some()
     {
         return Ok(response(
             "blocked",
@@ -2390,6 +2408,17 @@ pub(crate) fn prepare_manual_pak_batch(
     let state_directory = transaction_state_directory(app)?;
     let _state_boundary = transaction::lock_directories(&[&state_directory])?;
     let directory = batch_directory(&state_directory)?;
+    if crate::manual_pak_install::has_unfinished_install(&state_directory)? {
+        return Ok(response(
+            "blocked",
+            "none",
+            None,
+            &request.requested_action,
+            None,
+            false,
+            vec!["RECOVERY_BLOCKED".into()],
+        ));
+    }
     if let Some(blocker) = process_blocker() {
         return Ok(response(
             "blocked",
@@ -3238,6 +3267,125 @@ mod tests {
             "MULTIPLE_INCOMPLETE_BATCHES"
         );
         fs::remove_dir_all(directory).expect("remove temporary journal directory");
+    }
+
+    #[test]
+    fn corrupt_batch_namespace_is_not_ignored_by_cross_operation_gate() {
+        let state =
+            std::env::temp_dir().join(format!("palguard-pm13-gate-{}", next_operation_id()));
+        let directory = state.join(BATCH_DIRECTORY);
+        fs::create_dir_all(&directory).expect("batch namespace");
+        fs::write(directory.join("corrupt.jsonl"), b"not-json\n").expect("corrupt journal");
+
+        assert_eq!(transaction::discover_real_recovery(&state).unwrap(), None);
+        assert_eq!(
+            has_unfinished_batch(&state).unwrap_err(),
+            "BATCH_JOURNAL_CORRUPT"
+        );
+        fs::remove_dir_all(state).expect("remove cross-operation fixture");
+    }
+
+    #[test]
+    fn terminal_batch_journals_are_historical_for_cross_operation_gate() {
+        for terminal_phase in ["committed", "rolled-back"] {
+            let state = std::env::temp_dir()
+                .join(format!("palguard-pm13-terminal-{}", next_operation_id()));
+            let directory = state.join(BATCH_DIRECTORY);
+            fs::create_dir_all(&directory).expect("batch namespace");
+            let mut record = fold_fixture();
+            append_record(&directory, &record, true).expect("prepared event");
+            record.targets[0].backup_verified = true;
+            record.targets[0].backup_digest = "a".repeat(64);
+            record.phase = "backup-verified".into();
+            append_record(&directory, &record, false).expect("backup event");
+            record.phase = "applying".into();
+            append_record(&directory, &record, false).expect("applying event");
+            record.phase = "apply-intent-0".into();
+            append_record(&directory, &record, false).expect("intent event");
+            if terminal_phase == "committed" {
+                record.targets[0].applied = true;
+                record.phase = "applied-0".into();
+                append_record(&directory, &record, false).expect("applied event");
+                record.phase = "verified-0".into();
+                append_record(&directory, &record, false).expect("verified event");
+                record.phase = "verify-all".into();
+            } else {
+                record.phase = "rolling-back".into();
+            }
+            append_record(&directory, &record, false).expect("pre-terminal event");
+            if terminal_phase == "rolled-back" {
+                record.targets[0].applied = false;
+            }
+            record.phase = terminal_phase.into();
+            append_record(&directory, &record, false).expect("terminal event");
+
+            assert!(!has_unfinished_batch(&state).expect("historical batch discovery"));
+            fs::remove_dir_all(state).expect("remove terminal fixture");
+        }
+    }
+
+    #[test]
+    fn valid_legacy_close_is_ignored_but_marker_tampering_blocks() {
+        let state_root =
+            std::env::temp_dir().join(format!("palguard-pm13-close-{}", next_operation_id()));
+        let state = state_root.join(BATCH_DIRECTORY);
+        fs::create_dir_all(&state).expect("legacy state");
+        let record = legacy_fixture();
+        let journal = state.join(format!("{}.jsonl", record.operation_id));
+        fs::write(
+            &journal,
+            serde_json::to_vec(&record).expect("legacy record"),
+        )
+        .expect("write legacy record");
+        let artifact = legacy_artifact(&journal, record.clone()).expect("legacy artifact");
+        let marker = LegacyCloseMarker {
+            schema_version: LEGACY_CLOSE_SCHEMA_VERSION,
+            operation_id: record.operation_id.clone(),
+            classification: LEGACY_CLOSE_CLASSIFICATION.into(),
+            legacy_journal_sha256: artifact.sha256.clone(),
+            legacy_journal_filesystem_identity: artifact.filesystem_identity.clone(),
+            legacy_journal_size: artifact.size,
+            root_identity: record.root_identity.clone(),
+            target_evidence_digest: "b".repeat(64),
+            identity_schema_version: IDENTITY_SCHEMA_VERSION,
+            threat_model_version: LEGACY_CLOSE_THREAT_MODEL_VERSION.into(),
+        };
+        let marker_path = legacy_marker_path(&state, &record.operation_id);
+        fs::write(
+            &marker_path,
+            serde_json::to_vec(&marker).expect("legacy close marker"),
+        )
+        .expect("write legacy close marker");
+        let mut permissions = fs::metadata(&marker_path)
+            .expect("marker metadata")
+            .permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&marker_path, permissions).expect("protect marker");
+
+        assert!(!has_unfinished_batch(&state_root).expect("valid historical close"));
+
+        let mut tampered = marker;
+        tampered.legacy_journal_sha256 = "c".repeat(64);
+        let mut permissions = fs::metadata(&marker_path)
+            .expect("marker metadata")
+            .permissions();
+        permissions.set_readonly(false);
+        fs::set_permissions(&marker_path, permissions).expect("unprotect marker");
+        fs::write(
+            &marker_path,
+            serde_json::to_vec(&tampered).expect("tampered marker"),
+        )
+        .expect("tamper marker");
+        permissions = fs::metadata(&marker_path)
+            .expect("marker metadata")
+            .permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&marker_path, permissions).expect("reprotect marker");
+        assert_eq!(
+            has_unfinished_batch(&state_root).unwrap_err(),
+            "RECOVERY_BLOCKED"
+        );
+        fs::remove_dir_all(state_root).expect("remove legacy close fixture");
     }
 
     #[test]

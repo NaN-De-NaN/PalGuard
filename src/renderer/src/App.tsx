@@ -28,6 +28,10 @@ import {
   parseManualPakBatchResponse,
   type ManualPakBatchResponse
 } from './manualPakBatchContract.ts'
+import {
+  parseManualPakInstallResponse,
+  type ManualPakInstallResponse
+} from './manualPakInstallContract.ts'
 
 type ScanViewState =
   | { readonly kind: 'idle' }
@@ -60,6 +64,13 @@ type ManualPakBatchUiState =
   | { readonly kind: 'preparing' }
   | { readonly kind: 'executing'; readonly response: ManualPakBatchResponse }
   | { readonly kind: 'result'; readonly response: ManualPakBatchResponse }
+  | { readonly kind: 'failure'; readonly message: string }
+
+type ManualPakInstallUiState =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'preparing' }
+  | { readonly kind: 'executing'; readonly response: ManualPakInstallResponse }
+  | { readonly kind: 'result'; readonly response: ManualPakInstallResponse }
   | { readonly kind: 'failure'; readonly message: string }
 
 function isBatchEligible(item: InventoryItem, action: 'disable' | 'enable'): boolean {
@@ -710,6 +721,10 @@ function App(): JSX.Element {
   const [manualPakBatchState, setManualPakBatchState] = useState<ManualPakBatchUiState>({
     kind: 'idle'
   })
+  const [manualPakInstallSource, setManualPakInstallSource] = useState<string | null>(null)
+  const [manualPakInstallState, setManualPakInstallState] = useState<ManualPakInstallUiState>({
+    kind: 'idle'
+  })
   const [recentManualPakOperations, setRecentManualPakOperations] = useState<
     readonly { time: string; direction: string; count: number; status: string }[]
   >([])
@@ -729,6 +744,8 @@ function App(): JSX.Element {
         setManualPakWriteStates(new Map())
         setManualPakBatchSelectedIds(new Set())
         setManualPakBatchState({ kind: 'idle' })
+        setManualPakInstallSource(null)
+        setManualPakInstallState({ kind: 'idle' })
       }
     } catch (error: unknown) {
       setState({ kind: 'failure', rawMessage: errorMessage(error) })
@@ -748,6 +765,8 @@ function App(): JSX.Element {
       setManualPakWriteStates(new Map())
       setManualPakBatchSelectedIds(new Set())
       setManualPakBatchState({ kind: 'idle' })
+      setManualPakInstallSource(null)
+      setManualPakInstallState({ kind: 'idle' })
       setState({ kind: 'success', result })
     } catch (error: unknown) {
       setState({ kind: 'failure', rawMessage: errorMessage(error) })
@@ -850,6 +869,50 @@ function App(): JSX.Element {
       }
     } catch (error: unknown) {
       setManualPakBatchState({ kind: 'failure', message: errorMessage(error) })
+    }
+  }
+
+  const chooseManualPakInstallSource = async (): Promise<void> => {
+    try {
+      const selected = await open({
+        directory: false,
+        multiple: false,
+        title: 'インストールするManual PAKを選択',
+        filters: [{ name: 'PAK', extensions: ['pak'] }]
+      })
+      if (typeof selected === 'string') {
+        setManualPakInstallSource(selected)
+        setManualPakInstallState({ kind: 'idle' })
+      }
+    } catch (error: unknown) {
+      setManualPakInstallState({ kind: 'failure', message: errorMessage(error) })
+    }
+  }
+
+  const prepareManualPakInstall = async (): Promise<void> => {
+    if (candidateRoot === null || manualPakInstallSource === null) return
+    setManualPakInstallState({ kind: 'preparing' })
+    try {
+      const raw = await invoke<unknown>('prepare_manual_pak_install', {
+        request: { candidateRoot, sourcePath: manualPakInstallSource }
+      })
+      setManualPakInstallState({ kind: 'result', response: parseManualPakInstallResponse(raw) })
+    } catch (error: unknown) {
+      setManualPakInstallState({ kind: 'failure', message: errorMessage(error) })
+    }
+  }
+
+  const executeManualPakInstall = async (operationId: string): Promise<void> => {
+    if (manualPakInstallState.kind !== 'result') return
+    const preview = manualPakInstallState.response
+    setManualPakInstallState({ kind: 'executing', response: preview })
+    try {
+      const raw = await invoke<unknown>('execute_manual_pak_install', {
+        request: { operationId, approved: true }
+      })
+      setManualPakInstallState({ kind: 'result', response: parseManualPakInstallResponse(raw) })
+    } catch (error: unknown) {
+      setManualPakInstallState({ kind: 'failure', message: errorMessage(error) })
     }
   }
 
@@ -1326,6 +1389,49 @@ function App(): JSX.Element {
                   注意のみ
                 </label>
               </div>
+              <section className="manual-pak-install" aria-labelledby="manual-pak-install-title">
+                <p className="section-kicker">Single Manual PAK Install</p>
+                <h3 id="manual-pak-install-title">Manual PAKを選択してインストール</h3>
+                <div className="manual-pak-install-actions">
+                  <button type="button" onClick={() => void chooseManualPakInstallSource()}>
+                    Manual PAKを選択
+                  </button>
+                  {manualPakInstallSource !== null && <code>{manualPakInstallSource}</code>}
+                  <button
+                    type="button"
+                    disabled={manualPakInstallSource === null || manualPakInstallState.kind === 'preparing'}
+                    onClick={() => void prepareManualPakInstall()}
+                  >
+                    Preview
+                  </button>
+                </div>
+                {manualPakInstallState.kind === 'preparing' && <p>検証中…</p>}
+                {manualPakInstallState.kind === 'failure' && <p>{manualPakInstallState.message}</p>}
+                {(manualPakInstallState.kind === 'result' || manualPakInstallState.kind === 'executing') && (
+                  <div className="manual-pak-install-preview">
+                    <p>Destination: <code>{manualPakInstallState.response.destinationRef ?? '—'}</code></p>
+                    <p>Size: {manualPakInstallState.response.sourceSize ?? '—'} bytes</p>
+                    <p>SHA-256: <code>{manualPakInstallState.response.sourceSha256 ?? '—'}</code></p>
+                    {manualPakInstallState.response.blockers.length > 0 && (
+                      <p>Blockers: {manualPakInstallState.response.blockers.join(', ')}</p>
+                    )}
+                    {manualPakInstallState.response.approvalRequired &&
+                      manualPakInstallState.response.operationId !== null && (
+                        <button
+                          type="button"
+                          disabled={manualPakInstallState.kind === 'executing'}
+                          onClick={() => void executeManualPakInstall(manualPakInstallState.response.operationId ?? '')}
+                        >
+                          明示Approvalして実行
+                        </button>
+                      )}
+                    {manualPakInstallState.response.status === 'committed' && (
+                      <p>Installed by this PalGuard transaction（package ownership / runtime effect / compatibility: UNVERIFIED）</p>
+                    )}
+                    <p>Status: {manualPakInstallState.response.status}</p>
+                  </div>
+                )}
+              </section>
               {result.complete && result.inventory.complete && (
                 <ManualPakBatchControls
                   action={manualPakBatchAction}
