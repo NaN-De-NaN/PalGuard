@@ -1,7 +1,7 @@
 # PalGuard OSS MVP Specification and Roadmap
 
 - Repository: `NaN-De-NaN/PalGuard`
-- Updated: 2026-09-06 (Asia/Tokyo)
+- Updated: 2026-09-08 (Asia/Tokyo)
 - Document role: Current product specification, completed MVP boundary, implementation roadmap, and post-MVP direction
 - Status: **Read-only MVP COMPLETE / Post-MVP planning source of truth**
 - Desktop shell: Tauri 2
@@ -1095,7 +1095,7 @@ PM-11B Real Target Writes:
 Final Environment: RESTORED_TO_DISABLED_STATE
 ```
 
-The supported operation is manual PAK disable by rename. Ownership and runtime effect remain unverified. PM-13 below extends this bounded path to an exact two-target batch. PM-12 is the active lifecycle-expansion Stage; its next operation is not yet selected.
+The supported operation is manual PAK disable by rename. Ownership and runtime effect remain unverified. PM-13 below extends this bounded path to an exact two-target batch. PM-12 is the active lifecycle-expansion Stage; PM-12B is now closed on its supplied exact real proof.
 
 Historical candidate examples and the original selection constraints remain below for future bounded write stages.
 
@@ -1274,8 +1274,86 @@ Valid committed / rolled-back / legacy closed -> non-blocking
 Unfinished / corrupt / ambiguous state -> fail-closed blocking
 ```
 
-PM-12 remains **ACTIVE / NEXT LIFECYCLE OPERATION NOT YET SELECTED**. FIX1 is
-not an independent Stage.
+PM-12 remains **ACTIVE**. FIX1 is not an independent Stage.
+
+### PM-12B — Single Manual PAK Uninstall
+
+**PM12B_SINGLE_MANUAL_PAK_UNINSTALL_PASS / CLOSED**
+
+PM-12B closes the single manual PAK uninstall operation. Its authority is
+limited to the exact destination recorded by a valid committed PM-12A
+transaction created by PalGuard. Filename, path, hash, inventory
+classification, or Manual PAK status alone are never sufficient.
+
+```text
+PM-12B PASS / CLOSED
+
+Real Proof:
+PM12B_REAL_UNINSTALL_PROOF_PASS
+
+Operation:
+pm12b-uninstall-18d35ae2e3893020-0
+
+Authority:
+valid committed PM-12A transaction-created exact target only
+
+Backup:
+VERIFIED / RETAINED
+
+Target:
+plaguemaskandhat_P.pak = ABSENT
+
+Journal:
+COMMITTED / 6 records
+
+Recovery:
+unfinished transactions = 0
+
+Save/User-data writes:
+NONE
+
+PM-12B: CLOSED
+PM-12: ACTIVE
+```
+
+The proven chain is limited to PM-12A exact committed provenance, fresh exact
+identity validation, verified backup, exact identity-bound delete, target
+absence, transaction `COMMITTED`, and unfinished recovery `0`. PM-12A
+provenance remains historical evidence; it is not generalized into MOD
+ownership or arbitrary uninstall authority.
+
+Integrated PM-12B fixes:
+
+```text
+PM12B_RECOVERY_FIX_PASS
+PM12B_PATH_RECOVERY_ALIGNMENT_FIX_PASS
+PM12B_JOURNAL_LOCATOR_FIX_PASS
+```
+
+These fixes preserve this contract:
+
+```text
+semantic-invalid journal -> fail-closed
+valid unfinished history -> recovery candidate
+canonical nested PM-12A transaction path
+corrupt/ambiguous state -> blocking
+relative/traversal/unsupported persisted locator -> rejected
+identity-bound uninstall authority
+backup-before-delete
+no-replace rollback
+```
+
+The renderer supplies only an untrusted PM-12A install operation selector. The
+Rust backend resolves the committed journal, derives the exact target, and
+owns all identity and mutation decisions. Backup and uninstall journal
+artifacts remain retained after commit. PM-12B does not prove general MOD
+ownership, arbitrary uninstall authority, runtime MOD effect, compatibility,
+residual cleanup, batch uninstall, update, or load-order apply. Closure real
+Palworld access and writes: `NONE`.
+
+```text
+NEXT LIFECYCLE OPERATION NOT YET SELECTED
+```
 
 After the first write operation is proven, expand one operation/artifact class at a time toward:
 
@@ -1363,7 +1441,7 @@ PM-12 Safe lifecycle expansion
 | Transaction foundation | Backup/verify/rollback exists | Supported path proven; broader expansion remains scoped | PASS / CLOSED |
 | First supported write | One bounded lifecycle operation available | Explicit/transactional | PASS / CLOSED |
 | Manual PAK batch enable/disable | Exact two-target transactional batch proven | Explicit/transactional | PASS / CLOSED |
-| Safe MOD lifecycle expansion | Additional supported lifecycle operations | Explicit/transactional | **ACTIVE; PM-12A PASS / CLOSED; next operation not selected** |
+| Safe MOD lifecycle expansion | Additional supported lifecycle operations | Explicit/transactional | **ACTIVE; PM-12A PASS / CLOSED; PM-12B PASS / CLOSED; next lifecycle operation not selected** |
 | Safe MOD Manager | Supported lifecycle operations available | Explicit/transactional | Long-term |
 
 ---
@@ -1391,8 +1469,9 @@ PM-12 Safe lifecycle expansion
 
 ## 18. Immediate Next Action
 
-The current PM-12 Stage remains active, but no next lifecycle operation is
-selected by this closure:
+The current PM-12 Stage remains active. PM-12B is closed on its exact,
+transaction-created target proof, and the next lifecycle operation is not
+selected:
 
 ```text
 NEXT LIFECYCLE OPERATION NOT YET SELECTED

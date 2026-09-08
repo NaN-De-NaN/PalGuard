@@ -2,7 +2,7 @@
 
 - Repository: `NaN-De-NaN/PalGuard`
 - State type: Dynamic repository source of truth
-- Updated: 2026-09-06 (Asia/Tokyo)
+- Updated: 2026-09-08 (Asia/Tokyo)
 - Live Git verification required: Yes
 
 > This file intentionally summarizes the current actionable state. Historical Stage detail belongs in `docs/audits/` and Git history rather than accumulating indefinitely here.
@@ -10,16 +10,16 @@
 ## 1. Current Decision
 
 ```text
-Current Track: PM12A_SINGLE_MANUAL_PAK_INSTALL_PASS / CLOSED
+Current Track: PM12B_SINGLE_MANUAL_PAK_UNINSTALL_PASS / CLOSED
 Desktop Shell Decision: TAURI_2
 MVP Support Strategy: CURRENT_MAINTAINER_PC_FIRST
-Static Containment: ACTIVE_WITH_PM11_PM12A_PM13_BOUNDED_WRITE
+Static Containment: ACTIVE_WITH_PM11_PM12A_PM12B_PM13_BOUNDED_WRITE
 Real Palworld Writes: OPERATION-SPECIFIC_ONLY
 Save/User-data Writes: PROHIBITED
-PM-12: ACTIVE / NEXT LIFECYCLE OPERATION NOT YET SELECTED
+PM-12: ACTIVE
 ```
 
-The project has proven bounded real write operations. Further write expansion remains operation-specific, explicitly authorized, backed up, verified, and fail-closed; save/user-data writes remain prohibited.
+PM-12B is closed on the supplied exact real proof. Further lifecycle expansion remains operation-specific, explicitly authorized, backed up, verified, and fail-closed; save/user-data writes remain prohibited. The next PM-12 lifecycle operation has not been selected.
 
 ## 2. PM-11 — First Supported Write Operation
 
@@ -43,7 +43,9 @@ PM-11B Real Target Writes:
 Final Environment: RESTORED_TO_DISABLED_STATE
 ```
 
-PM-12 is `ACTIVE / NEXT LIFECYCLE OPERATION NOT YET SELECTED`.
+PM-12 is `ACTIVE`; PM-12B is closed on its supplied exact real proof. The
+closure did not access the real Palworld environment or perform any additional
+mutation.
 PM-13 is the completed batch expansion recorded below.
 
 ## 3. PM-13 — Manual PAK Batch Enable/Disable
@@ -155,8 +157,78 @@ Valid committed / rolled-back / legacy closed: non-blocking
 Unfinished / corrupt / ambiguous state: fail-closed blocking
 ```
 
-FIX1 is part of PM-12A closure and is not an independent Stage. PM-12 remains
-active; the next lifecycle operation has not been selected.
+FIX1 is part of PM-12A closure and is not an independent Stage. PM-12A
+provenance remains historical evidence for the PM-12B authority boundary.
+
+## 3B. PM-12B — Single Manual PAK Uninstall
+
+```text
+PM-12B PASS / CLOSED
+
+Real Proof:
+PM12B_REAL_UNINSTALL_PROOF_PASS
+
+Operation:
+pm12b-uninstall-18d35ae2e3893020-0
+
+Authority:
+valid committed PM-12A transaction-created exact target only
+
+Backup:
+VERIFIED / RETAINED
+
+Target:
+plaguemaskandhat_P.pak = ABSENT
+
+Journal:
+COMMITTED / 6 records
+
+Recovery:
+unfinished transactions = 0
+
+Save/User-data writes:
+NONE
+
+PM-12B: CLOSED
+PM-12: ACTIVE
+```
+
+The proven chain is limited to PM-12A exact committed provenance, fresh exact
+identity validation, verified backup, exact identity-bound delete, target
+absence, transaction `COMMITTED`, and unfinished recovery `0`. PM-12A
+provenance remains historical evidence; it is not generalized into MOD
+ownership or arbitrary uninstall authority.
+
+Integrated PM-12B fixes:
+
+```text
+PM12B_RECOVERY_FIX_PASS
+PM12B_PATH_RECOVERY_ALIGNMENT_FIX_PASS
+PM12B_JOURNAL_LOCATOR_FIX_PASS
+```
+
+These fixes preserve this contract:
+
+```text
+semantic-invalid journal -> fail-closed
+valid unfinished history -> recovery candidate
+canonical nested PM-12A transaction path
+corrupt/ambiguous state -> blocking
+relative/traversal/unsupported persisted locator -> rejected
+identity-bound uninstall authority
+backup-before-delete
+no-replace rollback
+```
+
+PM-12B does not authorize general MOD ownership, arbitrary uninstall,
+runtime MOD effect, compatibility, residual cleanup, batch operations,
+`.pak.disabled`, source cleanup, or save/user-data operations. Backup and
+journal artifacts remain retained. Closure real-environment access and writes:
+`NONE`.
+
+```text
+NEXT LIFECYCLE OPERATION NOT YET SELECTED
+```
 
 ## 4. Latest Native Route Results
 

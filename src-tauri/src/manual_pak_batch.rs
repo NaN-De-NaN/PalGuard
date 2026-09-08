@@ -2394,6 +2394,11 @@ pub(crate) fn prepare_manual_pak_batch(
             .lock()
             .map_err(|_| "STATE_LOCK_FAILED".to_string())?
             .is_some()
+        || state
+            .uninstall_pending
+            .lock()
+            .map_err(|_| "STATE_LOCK_FAILED".to_string())?
+            .is_some()
     {
         return Ok(response(
             "blocked",
@@ -2409,6 +2414,17 @@ pub(crate) fn prepare_manual_pak_batch(
     let _state_boundary = transaction::lock_directories(&[&state_directory])?;
     let directory = batch_directory(&state_directory)?;
     if crate::manual_pak_install::has_unfinished_install(&state_directory)? {
+        return Ok(response(
+            "blocked",
+            "none",
+            None,
+            &request.requested_action,
+            None,
+            false,
+            vec!["RECOVERY_BLOCKED".into()],
+        ));
+    }
+    if crate::manual_pak_uninstall::has_unfinished_uninstall(&state_directory)? {
         return Ok(response(
             "blocked",
             "none",

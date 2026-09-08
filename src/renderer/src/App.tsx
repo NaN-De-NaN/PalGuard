@@ -32,6 +32,10 @@ import {
   parseManualPakInstallResponse,
   type ManualPakInstallResponse
 } from './manualPakInstallContract.ts'
+import {
+  parseManualPakUninstallResponse,
+  type ManualPakUninstallResponse
+} from './manualPakUninstallContract.ts'
 
 type ScanViewState =
   | { readonly kind: 'idle' }
@@ -71,6 +75,13 @@ type ManualPakInstallUiState =
   | { readonly kind: 'preparing' }
   | { readonly kind: 'executing'; readonly response: ManualPakInstallResponse }
   | { readonly kind: 'result'; readonly response: ManualPakInstallResponse }
+  | { readonly kind: 'failure'; readonly message: string }
+
+type ManualPakUninstallUiState =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'preparing' }
+  | { readonly kind: 'executing'; readonly response: ManualPakUninstallResponse }
+  | { readonly kind: 'result'; readonly response: ManualPakUninstallResponse }
   | { readonly kind: 'failure'; readonly message: string }
 
 function isBatchEligible(item: InventoryItem, action: 'disable' | 'enable'): boolean {
@@ -725,6 +736,8 @@ function App(): JSX.Element {
   const [manualPakInstallState, setManualPakInstallState] = useState<ManualPakInstallUiState>({
     kind: 'idle'
   })
+  const [manualPakUninstallState, setManualPakUninstallState] =
+    useState<ManualPakUninstallUiState>({ kind: 'idle' })
   const [recentManualPakOperations, setRecentManualPakOperations] = useState<
     readonly { time: string; direction: string; count: number; status: string }[]
   >([])
@@ -746,6 +759,7 @@ function App(): JSX.Element {
         setManualPakBatchState({ kind: 'idle' })
         setManualPakInstallSource(null)
         setManualPakInstallState({ kind: 'idle' })
+        setManualPakUninstallState({ kind: 'idle' })
       }
     } catch (error: unknown) {
       setState({ kind: 'failure', rawMessage: errorMessage(error) })
@@ -767,6 +781,7 @@ function App(): JSX.Element {
       setManualPakBatchState({ kind: 'idle' })
       setManualPakInstallSource(null)
       setManualPakInstallState({ kind: 'idle' })
+      setManualPakUninstallState({ kind: 'idle' })
       setState({ kind: 'success', result })
     } catch (error: unknown) {
       setState({ kind: 'failure', rawMessage: errorMessage(error) })
@@ -913,6 +928,49 @@ function App(): JSX.Element {
       setManualPakInstallState({ kind: 'result', response: parseManualPakInstallResponse(raw) })
     } catch (error: unknown) {
       setManualPakInstallState({ kind: 'failure', message: errorMessage(error) })
+    }
+  }
+
+  const prepareManualPakUninstall = async (): Promise<void> => {
+    if (
+      manualPakInstallState.kind !== 'result' ||
+      manualPakInstallState.response.status !== 'committed' ||
+      manualPakInstallState.response.operationId === null
+    ) {
+      return
+    }
+    setManualPakUninstallState({ kind: 'preparing' })
+    try {
+      const raw = await invoke<unknown>('prepare_manual_pak_uninstall', {
+        request: { installOperationId: manualPakInstallState.response.operationId }
+      })
+      setManualPakUninstallState({
+        kind: 'result',
+        response: parseManualPakUninstallResponse(raw)
+      })
+    } catch (error: unknown) {
+      setManualPakUninstallState({ kind: 'failure', message: errorMessage(error) })
+    }
+  }
+
+  const executeManualPakUninstall = async (operationId: string): Promise<void> => {
+    if (manualPakUninstallState.kind !== 'result') return
+    const preview = manualPakUninstallState.response
+    setManualPakUninstallState({ kind: 'executing', response: preview })
+    try {
+      const raw = await invoke<unknown>('execute_manual_pak_uninstall', {
+        request: {
+          operationId,
+          approved: true,
+          approvalDigest: preview.approvalDigest ?? ''
+        }
+      })
+      setManualPakUninstallState({
+        kind: 'result',
+        response: parseManualPakUninstallResponse(raw)
+      })
+    } catch (error: unknown) {
+      setManualPakUninstallState({ kind: 'failure', message: errorMessage(error) })
     }
   }
 
@@ -1426,9 +1484,63 @@ function App(): JSX.Element {
                         </button>
                       )}
                     {manualPakInstallState.response.status === 'committed' && (
-                      <p>Installed by this PalGuard transaction（package ownership / runtime effect / compatibility: UNVERIFIED）</p>
+                      <>
+                        <p>
+                          Installed by this PalGuard transaction（package ownership / runtime effect /
+                          compatibility: UNVERIFIED）
+                        </p>
+                        <button
+                          type="button"
+                          disabled={manualPakUninstallState.kind === 'preparing'}
+                          onClick={() => void prepareManualPakUninstall()}
+                        >
+                          Uninstall Preview
+                        </button>
+                      </>
                     )}
                     <p>Status: {manualPakInstallState.response.status}</p>
+                    {manualPakUninstallState.kind === 'preparing' && <p>Uninstall対象を再検証中…</p>}
+                    {manualPakUninstallState.kind === 'failure' && (
+                      <p>{manualPakUninstallState.message}</p>
+                    )}
+                    {(manualPakUninstallState.kind === 'result' ||
+                      manualPakUninstallState.kind === 'executing') && (
+                      <div className="manual-pak-uninstall-preview">
+                        <p>
+                          Operation: <strong>UNINSTALL</strong>
+                        </p>
+                        <p>
+                          対象: <code>{manualPakUninstallState.response.targetRef ?? '—'}</code>
+                        </p>
+                        <p>
+                          Backup: {manualPakUninstallState.response.backupPlanned ? 'あり' : '未確定'} ·
+                          Rollback: {manualPakUninstallState.response.rollbackPossible ? '可能' : '不可'}
+                        </p>
+                        {manualPakUninstallState.response.blockers.length > 0 && (
+                          <p>
+                            Blockers: {manualPakUninstallState.response.blockers.join(', ')}
+                          </p>
+                        )}
+                        {manualPakUninstallState.response.approvalRequired &&
+                          manualPakUninstallState.response.operationId !== null && (
+                            <button
+                              type="button"
+                              disabled={manualPakUninstallState.kind === 'executing'}
+                              onClick={() =>
+                                void executeManualPakUninstall(
+                                  manualPakUninstallState.response.operationId ?? ''
+                                )
+                              }
+                            >
+                              明示ApprovalしてUninstall
+                            </button>
+                          )}
+                        {manualPakUninstallState.response.status === 'committed' && (
+                          <p>Uninstall完了。rescan required（backup/journalは保持）</p>
+                        )}
+                        <p>Status: {manualPakUninstallState.response.status}</p>
+                      </div>
+                    )}
                   </div>
                 )}
               </section>

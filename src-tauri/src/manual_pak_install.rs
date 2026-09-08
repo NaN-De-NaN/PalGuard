@@ -100,6 +100,18 @@ struct InstallRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CommittedManualPakInstall {
+    pub(crate) operation_id: String,
+    pub(crate) candidate_root: String,
+    pub(crate) root_identity: String,
+    pub(crate) paks_identity: String,
+    pub(crate) destination_ref: String,
+    pub(crate) published_identity: String,
+    pub(crate) source_size: u64,
+    pub(crate) source_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct FreshEvidence {
     root_identity: String,
     paks_identity: String,
@@ -189,6 +201,66 @@ fn source_name(source_path: &Path) -> Result<String, String> {
     Ok(name.into())
 }
 
+fn valid_pak_leaf(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    !name.is_empty()
+        && name.len() <= 240
+        && !name.contains(['\\', '/', ':'])
+        && lower.ends_with(".pak")
+        && !lower.ends_with(".pak.disabled")
+        && !name.eq_ignore_ascii_case("Pal-Windows.pak")
+}
+
+/// Validate the locator representation that PM-12A writes into its journal.
+///
+/// The writer persists the caller's ordinary Win32 drive-rooted path string;
+/// it does not persist a normalized or canonicalized replacement. Keep this
+/// check lexical and strict so a durable locator cannot be repaired into
+/// authority by resolving it against the current filesystem or working
+/// directory. Only drive-letter paths are supported by this operation; UNC,
+/// device, and verbatim namespaces are not writer-produced authority.
+fn valid_writer_absolute_locator(value: &str, require_pak_leaf: bool) -> bool {
+    if !valid_text(value, 32_768) {
+        return false;
+    }
+    let bytes = value.as_bytes();
+    if bytes.len() < 3
+        || !bytes[0].is_ascii_alphabetic()
+        || bytes[1] != b':'
+        || !matches!(bytes[2], b'\\' | b'/')
+        || value[3..].contains(':')
+    {
+        return false;
+    }
+
+    let tail = &value[3..];
+    if tail.is_empty() {
+        return !require_pak_leaf;
+    }
+    if tail.ends_with('\\') || tail.ends_with('/') {
+        return false;
+    }
+    if tail.split(['\\', '/']).any(|component| {
+        component.is_empty()
+            || component == "."
+            || component == ".."
+            || component
+                .chars()
+                .any(|character| matches!(character, '*' | '?' | '"' | '<' | '>' | '|'))
+    }) {
+        return false;
+    }
+
+    !require_pak_leaf || source_leaf_from_locator(value).is_some_and(valid_pak_leaf)
+}
+
+fn source_leaf_from_locator(source_path: &str) -> Option<&str> {
+    source_path
+        .rsplit(['\\', '/'])
+        .next()
+        .filter(|leaf| !leaf.is_empty())
+}
+
 fn destination_ref(name: &str) -> String {
     format!(r"Pal\Content\Paks\{name}")
 }
@@ -209,11 +281,8 @@ fn metadata_is_reparse(metadata: &fs::Metadata) -> bool {
 }
 
 fn install_state_directory(app: &AppHandle) -> Result<PathBuf, String> {
-    let existing = transaction_state_directory(app)?;
-    let parent = existing
-        .parent()
-        .ok_or_else(|| "TRANSACTION_STATE_UNSAFE".to_string())?;
-    let directory = parent.join(INSTALL_DIRECTORY);
+    let rename_state = transaction_state_directory(app)?;
+    let directory = install_state_path(&rename_state);
     match fs::symlink_metadata(&directory) {
         Ok(metadata) if metadata.is_dir() && !metadata_is_reparse(&metadata) => Ok(directory),
         Ok(_) => Err("TRANSACTION_STATE_UNSAFE".into()),
@@ -223,6 +292,10 @@ fn install_state_directory(app: &AppHandle) -> Result<PathBuf, String> {
         }
         Err(_) => Err("TRANSACTION_STATE_UNSAFE".into()),
     }
+}
+
+fn install_state_path(rename_state: &Path) -> PathBuf {
+    rename_state.join(INSTALL_DIRECTORY)
 }
 
 fn operation_directory(state: &Path, operation_id: &str) -> Result<PathBuf, String> {
@@ -339,18 +412,20 @@ fn record_directory_matches(directory: &Path, record: &InstallRecord) -> bool {
 }
 
 fn valid_record_shape(record: &InstallRecord) -> bool {
+    let source_leaf = source_leaf_from_locator(&record.source_path).unwrap_or_default();
     let destination_suffix = record
         .destination_ref
         .strip_prefix(r"Pal\Content\Paks\")
         .unwrap_or_default();
     record.version == "palguard.manual-pak-install.v1"
         && valid_operation_id(&record.operation_id)
-        && valid_text(&record.candidate_root, 32_768)
-        && valid_text(&record.source_path, 32_768)
+        && valid_writer_absolute_locator(&record.candidate_root, false)
+        && valid_writer_absolute_locator(&record.source_path, true)
         && record.source_size > 0
         && parse_digest(&record.source_sha256).is_ok()
-        && !destination_suffix.is_empty()
-        && !destination_suffix.contains(['\\', '/', ':'])
+        && valid_pak_leaf(source_leaf)
+        && valid_pak_leaf(destination_suffix)
+        && source_leaf == destination_suffix
         && !record.staging_name.is_empty()
         && record.staging_name.starts_with('.')
         && record.staging_name.contains(&record.operation_id)
@@ -370,14 +445,225 @@ fn valid_record_shape(record: &InstallRecord) -> bool {
         )
 }
 
+fn install_record_evidence_is_valid(record: &InstallRecord) -> bool {
+    valid_record_shape(record)
+        && transaction::identity_from_string(&record.root_identity).is_ok()
+        && transaction::identity_from_string(&record.paks_identity).is_ok()
+        && transaction::identity_from_string(&record.source_identity).is_ok()
+        && transaction::identity_from_string(&record.backup_root_identity).is_ok()
+        && parse_digest(&record.source_sha256).is_ok()
+        && record
+            .staging_identity
+            .as_deref()
+            .is_none_or(|value| transaction::identity_from_string(value).is_ok())
+        && record
+            .published_identity
+            .as_deref()
+            .is_none_or(|value| transaction::identity_from_string(value).is_ok())
+        && record
+            .backup_identity
+            .as_deref()
+            .is_none_or(|value| transaction::identity_from_string(value).is_ok())
+}
+
+fn immutable_record_fields_match(first: &InstallRecord, current: &InstallRecord) -> bool {
+    first.version == current.version
+        && first.operation_id == current.operation_id
+        && first.candidate_root == current.candidate_root
+        && first.source_path == current.source_path
+        && first.root_identity == current.root_identity
+        && first.paks_identity == current.paks_identity
+        && first.source_identity == current.source_identity
+        && first.source_size == current.source_size
+        && first.source_sha256 == current.source_sha256
+        && first.backup_root_identity == current.backup_root_identity
+        && first.destination_ref == current.destination_ref
+        && first.staging_name == current.staging_name
+}
+
+fn phase_fields_are_valid(record: &InstallRecord) -> bool {
+    let backup = record.backup_identity.is_some();
+    let staging = record.staging_identity.is_some();
+    let published = record.published_identity.is_some();
+    match record.phase.as_str() {
+        "prepared" => !backup && !staging && !published,
+        "backup-verified" => backup && !staging && !published,
+        "staging-created" | "staging-verified" => backup && staging && !published,
+        "published" | "verified" | "committed" => backup && staging && published,
+        "rolled-back" => true,
+        _ => false,
+    }
+}
+
+fn optional_identities_are_stable(previous: &InstallRecord, current: &InstallRecord) -> bool {
+    (previous.staging_identity.is_none() || previous.staging_identity == current.staging_identity)
+        && (previous.published_identity.is_none()
+            || previous.published_identity == current.published_identity)
+        && (previous.backup_identity.is_none()
+            || previous.backup_identity == current.backup_identity)
+}
+
+/// Validate the complete persisted PM-12A history before classifying the
+/// current record. A terminal phase name alone is not historical evidence, and
+/// an unfinished phase name alone is not recovery evidence.
+fn valid_install_history(records: &[InstallRecord]) -> bool {
+    let Some(first) = records.first() else {
+        return false;
+    };
+    if first.phase != "prepared"
+        || records
+            .iter()
+            .any(|record| !install_record_evidence_is_valid(record))
+        || records
+            .iter()
+            .any(|record| !immutable_record_fields_match(first, record))
+    {
+        return false;
+    }
+
+    let committed_phases = [
+        "prepared",
+        "backup-verified",
+        "staging-created",
+        "staging-verified",
+        "published",
+        "verified",
+        "committed",
+    ];
+    let phases: Vec<&str> = records.iter().map(|record| record.phase.as_str()).collect();
+    let valid_prefix = |prefix: &[&str]| {
+        prefix.len() <= committed_phases.len()
+            && prefix == &committed_phases[..prefix.len()]
+            && records
+                .iter()
+                .take(prefix.len())
+                .all(phase_fields_are_valid)
+    };
+
+    if phases.last() == Some(&"committed") {
+        if phases.as_slice() != committed_phases || !records.iter().all(phase_fields_are_valid) {
+            return false;
+        }
+    } else if phases.last() == Some(&"rolled-back") {
+        if phases.len() < 2 || !valid_prefix(&phases[..phases.len() - 1]) {
+            return false;
+        }
+        let previous = &records[records.len() - 2];
+        let terminal = records.last().expect("records has at least two entries");
+        if !matches!(
+            previous.phase.as_str(),
+            "prepared"
+                | "backup-verified"
+                | "staging-created"
+                | "staging-verified"
+                | "published"
+                | "verified"
+        ) {
+            return false;
+        }
+        if terminal.staging_identity != previous.staging_identity
+            || terminal.published_identity != previous.published_identity
+            || terminal.backup_identity != previous.backup_identity
+        {
+            return false;
+        }
+    } else if !valid_prefix(&phases) {
+        return false;
+    }
+
+    records
+        .windows(2)
+        .all(|window| optional_identities_are_stable(&window[0], &window[1]))
+}
+
 fn current_record(directory: &Path) -> Result<InstallRecord, String> {
-    let record = read_records(directory)?
+    let mut records = read_records(directory)?;
+    if !valid_install_history(&records) {
+        return Err("RECOVERY_REQUIRED".into());
+    }
+    let record = records
         .pop()
         .ok_or_else(|| "RECOVERY_REQUIRED".to_string())?;
-    if !record_directory_matches(directory, &record) || !valid_record_shape(&record) {
+    if !record_directory_matches(directory, &record) {
         return Err("RECOVERY_REQUIRED".into());
     }
     Ok(record)
+}
+
+/// Resolve uninstall authority only from a valid committed PM-12A journal.
+/// Callers must never reconstruct this tuple from an inventory item or path.
+pub(crate) fn committed_install_provenance(
+    state: &Path,
+    operation_id: &str,
+) -> Result<CommittedManualPakInstall, String> {
+    if !valid_operation_id(operation_id) {
+        return Err("PROVENANCE_INVALID".into());
+    }
+    let directory = operation_directory(state, operation_id)?;
+    let records = read_records(&directory)?;
+    if records.first().map(|value| value.operation_id.as_str()) != Some(operation_id)
+        || records.last().map(|value| value.phase.as_str()) != Some("committed")
+        || !valid_install_history(&records)
+    {
+        return Err("PROVENANCE_INVALID".into());
+    }
+    let record = records
+        .last()
+        .cloned()
+        .ok_or_else(|| "PROVENANCE_INVALID".to_string())?;
+    if record.phase != "committed"
+        || record.published_identity.is_none()
+        || record.backup_identity.is_none()
+        || transaction::identity_from_string(&record.root_identity).is_err()
+        || transaction::identity_from_string(&record.paks_identity).is_err()
+        || transaction::identity_from_string(&record.source_identity).is_err()
+        || transaction::identity_from_string(
+            record.published_identity.as_deref().unwrap_or_default(),
+        )
+        .is_err()
+        || transaction::identity_from_string(record.backup_identity.as_deref().unwrap_or_default())
+            .is_err()
+        || parse_digest(&record.source_sha256).is_err()
+    {
+        return Err("PROVENANCE_INVALID".into());
+    }
+    let destination_suffix = record
+        .destination_ref
+        .strip_prefix(r"Pal\Content\Paks\")
+        .ok_or_else(|| "PROVENANCE_INVALID".to_string())?;
+    if destination_suffix.is_empty()
+        || destination_suffix.contains(['\\', '/', ':'])
+        || !destination_suffix.to_ascii_lowercase().ends_with(".pak")
+        || destination_suffix
+            .to_ascii_lowercase()
+            .ends_with(".pak.disabled")
+    {
+        return Err("PROVENANCE_INVALID".into());
+    }
+    Ok(CommittedManualPakInstall {
+        operation_id: record.operation_id,
+        candidate_root: record.candidate_root,
+        root_identity: record.root_identity,
+        paks_identity: record.paks_identity,
+        destination_ref: record.destination_ref,
+        published_identity: record
+            .published_identity
+            .ok_or_else(|| "PROVENANCE_INVALID".to_string())?,
+        source_size: record.source_size,
+        source_sha256: record.source_sha256,
+    })
+}
+
+pub(crate) fn install_state_directory_from_state(state: &Path) -> Result<PathBuf, String> {
+    let directory = install_state_path(state);
+    match fs::symlink_metadata(&directory) {
+        Ok(metadata) if metadata.is_dir() && !metadata_is_reparse(&metadata) => Ok(directory),
+        Ok(_) => Err("TRANSACTION_STATE_UNSAFE".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err("PROVENANCE_NOT_FOUND".into())
+        }
+        Err(_) => Err("TRANSACTION_STATE_UNSAFE".into()),
+    }
 }
 
 fn discover_recovery(state: &Path) -> Result<Option<InstallRecord>, String> {
@@ -399,6 +685,9 @@ fn discover_recovery(state: &Path) -> Result<Option<InstallRecord>, String> {
             Err(error) if error == "RECOVERY_REQUIRED" => return Err(error),
             Err(error) => return Err(error),
         };
+        if !valid_install_history(&records) {
+            return Err("RECOVERY_REQUIRED".into());
+        }
         let record = records
             .last()
             .cloned()
@@ -421,16 +710,11 @@ fn discover_recovery(state: &Path) -> Result<Option<InstallRecord>, String> {
 /// read-only and conservative: an unreadable or incomplete journal blocks all
 /// other mutations rather than being treated as absent.
 pub(crate) fn has_unfinished_install(rename_state: &Path) -> Result<bool, String> {
-    let install_state = rename_state
-        .parent()
-        .ok_or_else(|| "RECOVERY_BLOCKED".to_string())?
-        .join(INSTALL_DIRECTORY);
-    match fs::symlink_metadata(&install_state) {
-        Ok(metadata) if metadata.is_dir() && !metadata_is_reparse(&metadata) => {}
-        Ok(_) => return Err("RECOVERY_BLOCKED".into()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+    let install_state = match install_state_directory_from_state(rename_state) {
+        Ok(path) => path,
+        Err(error) if error == "PROVENANCE_NOT_FOUND" => return Ok(false),
         Err(_) => return Err("RECOVERY_BLOCKED".into()),
-    }
+    };
     Ok(discover_recovery(&install_state)?.is_some())
 }
 
@@ -874,7 +1158,9 @@ pub(crate) fn prepare_manual_pak_install(
         .operation_gate
         .lock()
         .map_err(|_| "STATE_LOCK_FAILED".to_string())?;
-    if !valid_text(&request.candidate_root, 32_768) || !valid_text(&request.source_path, 32_768) {
+    if !valid_writer_absolute_locator(&request.candidate_root, false)
+        || !valid_writer_absolute_locator(&request.source_path, true)
+    {
         return Err("INVALID_REQUEST".into());
     }
     if state.single_pending()?
@@ -885,6 +1171,11 @@ pub(crate) fn prepare_manual_pak_install(
             .is_some()
         || state
             .install_pending
+            .lock()
+            .map_err(|_| "STATE_LOCK_FAILED".to_string())?
+            .is_some()
+        || state
+            .uninstall_pending
             .lock()
             .map_err(|_| "STATE_LOCK_FAILED".to_string())?
             .is_some()
@@ -908,6 +1199,15 @@ pub(crate) fn prepare_manual_pak_install(
         ));
     }
     if manual_pak_batch::has_unfinished_batch(&rename_state)? {
+        return Ok(response(
+            "blocked",
+            None,
+            None,
+            false,
+            vec!["RECOVERY_BLOCKED".into()],
+        ));
+    }
+    if crate::manual_pak_uninstall::has_unfinished_uninstall(&rename_state)? {
         return Ok(response(
             "blocked",
             None,
@@ -1039,18 +1339,26 @@ pub(crate) fn execute_manual_pak_install_command(
 mod tests {
     use super::*;
 
+    fn test_identity(seed: u64) -> String {
+        transaction::identity_string(&transaction::NtfsFileIdentity {
+            volume_serial: 1,
+            file_id: seed,
+            creation_time: seed,
+        })
+    }
+
     fn install_record(operation_id: &str, phase: &str) -> InstallRecord {
         InstallRecord {
             version: "palguard.manual-pak-install.v1".into(),
             operation_id: operation_id.into(),
             candidate_root: r"C:\Palworld".into(),
             source_path: r"D:\Mods\Cool.pak".into(),
-            root_identity: "root".into(),
-            paks_identity: "paks".into(),
-            source_identity: "source".into(),
+            root_identity: test_identity(1),
+            paks_identity: test_identity(2),
+            source_identity: test_identity(3),
             source_size: 4,
             source_sha256: "aa".repeat(32),
-            backup_root_identity: "state".into(),
+            backup_root_identity: test_identity(4),
             destination_ref: r"Pal\Content\Paks\Cool.pak".into(),
             staging_name: format!(".Cool.pak.palguard-{operation_id}.staging"),
             staging_identity: None,
@@ -1064,6 +1372,73 @@ mod tests {
         let directory = state.join(&record.operation_id);
         fs::create_dir_all(&directory).unwrap();
         append_record(&directory, record, true).unwrap();
+    }
+
+    fn write_install_history(state: &Path, operation_id: &str, terminal: &str) {
+        write_install_history_with_locator(
+            state,
+            operation_id,
+            terminal,
+            r"D:\Mods\Cool.pak",
+            r"Pal\Content\Paks\Cool.pak",
+        );
+    }
+
+    fn write_install_history_with_locator(
+        state: &Path,
+        operation_id: &str,
+        terminal: &str,
+        source_path: &str,
+        destination_ref: &str,
+    ) {
+        let directory = state.join(operation_id);
+        fs::create_dir_all(&directory).unwrap();
+        let mut record = install_record(operation_id, "prepared");
+        record.source_path = source_path.into();
+        record.destination_ref = destination_ref.into();
+        append_record(&directory, &record, true).unwrap();
+        record.backup_identity = Some(test_identity(5));
+        record.phase = "backup-verified".into();
+        append_record(&directory, &record, false).unwrap();
+        record.staging_identity = Some(test_identity(6));
+        record.phase = "staging-created".into();
+        append_record(&directory, &record, false).unwrap();
+        record.phase = "staging-verified".into();
+        append_record(&directory, &record, false).unwrap();
+        if terminal == "rolled-back" {
+            record.phase = terminal.into();
+            append_record(&directory, &record, false).unwrap();
+            return;
+        }
+        record.published_identity = Some(test_identity(6));
+        record.phase = "published".into();
+        append_record(&directory, &record, false).unwrap();
+        record.phase = "verified".into();
+        append_record(&directory, &record, false).unwrap();
+        record.phase = terminal.into();
+        append_record(&directory, &record, false).unwrap();
+    }
+
+    fn write_install_recovery_rollback_after_verified(state: &Path, operation_id: &str) {
+        let directory = state.join(operation_id);
+        fs::create_dir_all(&directory).unwrap();
+        let mut record = install_record(operation_id, "prepared");
+        append_record(&directory, &record, true).unwrap();
+        record.backup_identity = Some(test_identity(5));
+        record.phase = "backup-verified".into();
+        append_record(&directory, &record, false).unwrap();
+        record.staging_identity = Some(test_identity(6));
+        record.phase = "staging-created".into();
+        append_record(&directory, &record, false).unwrap();
+        record.phase = "staging-verified".into();
+        append_record(&directory, &record, false).unwrap();
+        record.published_identity = Some(test_identity(6));
+        record.phase = "published".into();
+        append_record(&directory, &record, false).unwrap();
+        record.phase = "verified".into();
+        append_record(&directory, &record, false).unwrap();
+        record.phase = "rolled-back".into();
+        append_record(&directory, &record, false).unwrap();
     }
 
     #[test]
@@ -1083,6 +1458,53 @@ mod tests {
         );
         assert!(source_name(Path::new(r"C:\Mods\Cool.pak.disabled")).is_err());
         assert!(source_name(Path::new(r"C:\Mods\Cool.zip")).is_err());
+    }
+
+    #[test]
+    fn persisted_locators_match_writer_contract() {
+        let mut record = install_record("op1", "prepared");
+        assert!(valid_record_shape(&record));
+
+        for source_path in [
+            "Cool.pak",
+            r".\Cool.pak",
+            r"..\Cool.pak",
+            r"D:\Mods\..\Other\Cool.pak",
+            r"D:relative\Cool.pak",
+            r"\root-relative\Cool.pak",
+            r"\\server\share\Cool.pak",
+            r"\\?\D:\Mods\Cool.pak",
+            r"\\.\D:\Mods\Cool.pak",
+        ] {
+            record.source_path = source_path.into();
+            assert!(
+                !valid_record_shape(&record),
+                "unexpectedly accepted source locator: {source_path}"
+            );
+        }
+
+        record = install_record("op1", "prepared");
+        for candidate_root in [
+            "Palworld",
+            r".\Palworld",
+            r"..\Palworld",
+            r"C:\Steam\..\Palworld",
+            r"C:Palworld",
+            r"\Palworld",
+            r"\\server\share\Palworld",
+            r"\\?\C:\Palworld",
+            r"\\.\C:\Palworld",
+        ] {
+            record.candidate_root = candidate_root.into();
+            assert!(
+                !valid_record_shape(&record),
+                "unexpectedly accepted candidate root: {candidate_root}"
+            );
+        }
+
+        record = install_record("op1", "prepared");
+        record.source_path = "D:/Mods/Cool.pak".into();
+        assert!(valid_record_shape(&record));
     }
 
     #[test]
@@ -1144,10 +1566,135 @@ mod tests {
     #[test]
     fn recovery_discovery_ignores_only_valid_terminal_install_records() {
         for phase in ["committed", "rolled-back"] {
-            let state = std::env::temp_dir().join(format!("palguard-pm12-discovery-{phase}"));
+            let state = std::env::temp_dir().join(format!(
+                "palguard-pm12-discovery-{phase}-{}",
+                next_operation_id()
+            ));
             fs::create_dir_all(&state).unwrap();
-            write_install_record(&state, &install_record("op1", phase));
+            write_install_history(&state, "op1", phase);
             assert_eq!(discover_recovery(&state).unwrap(), None);
+            fs::remove_dir_all(state).unwrap();
+        }
+    }
+
+    #[test]
+    fn semantically_invalid_terminal_install_history_blocks_discovery() {
+        let state = std::env::temp_dir().join("palguard-pm12-invalid-terminal");
+        fs::create_dir_all(&state).unwrap();
+        write_install_record(&state, &install_record("op1", "committed"));
+        assert_eq!(discover_recovery(&state).unwrap_err(), "RECOVERY_REQUIRED");
+        fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn valid_unfinished_history_is_recovery_candidate_but_phase_skip_blocks() {
+        let valid_state = std::env::temp_dir().join(format!(
+            "palguard-pm12-valid-unfinished-{}",
+            next_operation_id()
+        ));
+        let valid_directory = valid_state.join("op1");
+        fs::create_dir_all(&valid_directory).unwrap();
+        let mut record = install_record("op1", "prepared");
+        append_record(&valid_directory, &record, true).unwrap();
+        record.backup_identity = Some(test_identity(5));
+        record.phase = "backup-verified".into();
+        append_record(&valid_directory, &record, false).unwrap();
+        record.staging_identity = Some(test_identity(6));
+        record.phase = "staging-created".into();
+        append_record(&valid_directory, &record, false).unwrap();
+        record.phase = "staging-verified".into();
+        append_record(&valid_directory, &record, false).unwrap();
+        assert_eq!(
+            discover_recovery(&valid_state).unwrap().unwrap().phase,
+            "staging-verified"
+        );
+        fs::remove_dir_all(&valid_state).unwrap();
+
+        let invalid_state = std::env::temp_dir().join(format!(
+            "palguard-pm12-invalid-unfinished-{}",
+            next_operation_id()
+        ));
+        let invalid_directory = invalid_state.join("op1");
+        fs::create_dir_all(&invalid_directory).unwrap();
+        let mut skipped = install_record("op1", "prepared");
+        append_record(&invalid_directory, &skipped, true).unwrap();
+        skipped.backup_identity = Some(test_identity(5));
+        skipped.staging_identity = Some(test_identity(6));
+        skipped.published_identity = Some(test_identity(6));
+        skipped.phase = "published".into();
+        append_record(&invalid_directory, &skipped, false).unwrap();
+        assert_eq!(
+            discover_recovery(&invalid_state).unwrap_err(),
+            "RECOVERY_REQUIRED"
+        );
+        fs::remove_dir_all(&invalid_state).unwrap();
+    }
+
+    #[test]
+    fn recovery_rollback_after_verified_is_valid_but_post_commit_is_not() {
+        let valid_state = std::env::temp_dir().join(format!(
+            "palguard-pm12-valid-recovery-rollback-{}",
+            next_operation_id()
+        ));
+        write_install_recovery_rollback_after_verified(&valid_state, "op1");
+        assert_eq!(discover_recovery(&valid_state).unwrap(), None);
+        fs::remove_dir_all(valid_state).unwrap();
+
+        let state = std::env::temp_dir().join(format!(
+            "palguard-pm12-invalid-post-commit-{}",
+            next_operation_id()
+        ));
+        write_install_history(&state, "op1", "committed");
+        let directory = state.join("op1");
+        let mut invalid = read_records(&directory).unwrap().pop().unwrap();
+        invalid.phase = "rolled-back".into();
+        append_record(&directory, &invalid, false).unwrap();
+        assert_eq!(discover_recovery(&state).unwrap_err(), "RECOVERY_REQUIRED");
+        fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn valid_committed_history_produces_provenance() {
+        let state = std::env::temp_dir().join(format!(
+            "palguard-pm12-valid-provenance-{}",
+            next_operation_id()
+        ));
+        write_install_history(&state, "op1", "committed");
+        let provenance = committed_install_provenance(&state, "op1").unwrap();
+        assert_eq!(provenance.operation_id, "op1");
+        assert_eq!(provenance.candidate_root, r"C:\Palworld");
+        assert_eq!(provenance.destination_ref, r"Pal\Content\Paks\Cool.pak");
+        fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn terminal_history_requires_source_and_destination_locator_alignment() {
+        for (index, source_path, destination_ref) in [
+            (
+                "different-leaf",
+                r"D:\Mods\Cool.pak",
+                r"Pal\Content\Paks\Other.pak",
+            ),
+            (
+                "non-pak-destination",
+                r"D:\Mods\Cool.pak",
+                r"Pal\Content\Paks\Cool.txt",
+            ),
+            (
+                "different-source-leaf",
+                r"D:\Mods\Other.pak",
+                r"Pal\Content\Paks\Cool.pak",
+            ),
+        ] {
+            let state = std::env::temp_dir().join(format!("palguard-pm12-invalid-locator-{index}"));
+            write_install_history_with_locator(
+                &state,
+                "op1",
+                "committed",
+                source_path,
+                destination_ref,
+            );
+            assert_eq!(discover_recovery(&state).unwrap_err(), "RECOVERY_REQUIRED");
             fs::remove_dir_all(state).unwrap();
         }
     }
@@ -1184,11 +1731,70 @@ mod tests {
         fs::create_dir_all(&rename_state).unwrap();
         assert!(!has_unfinished_install(&rename_state).unwrap());
 
-        let install_state = base.join(INSTALL_DIRECTORY);
+        let wrong_sibling = base.join(INSTALL_DIRECTORY);
+        fs::create_dir_all(&wrong_sibling).unwrap();
+        write_install_record(&wrong_sibling, &install_record("wrong-sibling", "prepared"));
+        assert_eq!(
+            install_state_directory_from_state(&rename_state).unwrap_err(),
+            "PROVENANCE_NOT_FOUND"
+        );
+        assert!(!has_unfinished_install(&rename_state).unwrap());
+
+        let install_state = rename_state.join(INSTALL_DIRECTORY);
         fs::create_dir_all(&install_state).unwrap();
-        write_install_record(&install_state, &install_record("op1", "committed"));
+        write_install_history(&install_state, "op1", "committed");
         assert!(!has_unfinished_install(&rename_state).unwrap());
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn nested_install_namespace_is_classified_by_global_recovery() {
+        for phase in ["committed", "rolled-back"] {
+            let base = std::env::temp_dir().join(format!(
+                "palguard-pm12-nested-{phase}-{}",
+                next_operation_id()
+            ));
+            let rename_state = base.join("manual-pak-disable-v1");
+            let install_state = rename_state.join(INSTALL_DIRECTORY);
+            fs::create_dir_all(&install_state).unwrap();
+            write_install_history(&install_state, "op1", phase);
+
+            assert_eq!(
+                transaction::discover_real_recovery(&rename_state).unwrap(),
+                None
+            );
+            fs::remove_dir_all(base).unwrap();
+        }
+    }
+
+    #[test]
+    fn nested_unfinished_or_corrupt_install_blocks_global_recovery() {
+        let active_base = std::env::temp_dir().join("palguard-pm12-nested-active");
+        let active_state = active_base
+            .join("manual-pak-disable-v1")
+            .join(INSTALL_DIRECTORY);
+        fs::create_dir_all(&active_state).unwrap();
+        write_install_record(&active_state, &install_record("op1", "prepared"));
+        assert_eq!(
+            transaction::discover_real_recovery(&active_base.join("manual-pak-disable-v1"))
+                .unwrap_err(),
+            "RECOVERY_BLOCKED"
+        );
+        fs::remove_dir_all(active_base).unwrap();
+
+        let corrupt_base = std::env::temp_dir().join("palguard-pm12-nested-corrupt");
+        let corrupt_state = corrupt_base
+            .join("manual-pak-disable-v1")
+            .join(INSTALL_DIRECTORY)
+            .join("op1");
+        fs::create_dir_all(&corrupt_state).unwrap();
+        fs::write(corrupt_state.join(JOURNAL_NAME), b"not-json\n").unwrap();
+        assert_eq!(
+            transaction::discover_real_recovery(&corrupt_base.join("manual-pak-disable-v1"))
+                .unwrap_err(),
+            "RECOVERY_BLOCKED"
+        );
+        fs::remove_dir_all(corrupt_base).unwrap();
     }
 
     #[cfg(windows)]

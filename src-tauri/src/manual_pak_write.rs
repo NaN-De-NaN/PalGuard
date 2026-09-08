@@ -68,6 +68,8 @@ pub(crate) struct ManualPakWriteState {
     pending: Mutex<Option<PendingManualPakAction>>,
     pub(crate) batch_pending: Mutex<Option<crate::manual_pak_batch::PendingManualPakBatch>>,
     pub(crate) install_pending: Mutex<Option<crate::manual_pak_install::PendingManualPakInstall>>,
+    pub(crate) uninstall_pending:
+        Mutex<Option<crate::manual_pak_uninstall::PendingManualPakUninstall>>,
     pub(crate) operation_gate: Mutex<()>,
 }
 
@@ -465,6 +467,11 @@ fn prepare_manual_pak_action(
             .lock()
             .map_err(|_| "STATE_LOCK_FAILED".to_string())?
             .is_some()
+        || state
+            .uninstall_pending
+            .lock()
+            .map_err(|_| "STATE_LOCK_FAILED".to_string())?
+            .is_some()
     {
         return Ok(response(
             "blocked",
@@ -477,6 +484,17 @@ fn prepare_manual_pak_action(
         ));
     }
     if crate::manual_pak_install::has_unfinished_install(&state_directory)? {
+        return Ok(response(
+            "blocked",
+            "none",
+            None,
+            None,
+            None,
+            false,
+            vec!["RECOVERY_BLOCKED".into()],
+        ));
+    }
+    if crate::manual_pak_uninstall::has_unfinished_uninstall(&state_directory)? {
         return Ok(response(
             "blocked",
             "none",

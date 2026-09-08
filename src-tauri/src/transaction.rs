@@ -15,12 +15,13 @@ const MAX_EVENTS: usize = 32;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 const PLAN_VERSION: &str = "PALGUARD_PM10_PLAN_V1";
 const COMMIT_SEAL_VERSION: &str = "PALGUARD_PM10_COMMIT_V1";
+const INSTALL_STATE_DIRECTORY: &str = "manual-pak-install-v1";
 
 // These directories share the PM-11 state root but are owned by their own
 // operation-specific discovery code. They are not rename transaction IDs and
 // must not be parsed as though they contain plan.json. Their contents remain
 // fail-closed through manual_pak_batch::has_unfinished_batch.
-const NON_RENAME_STATE_DIRECTORIES: &[&str] = &["manual-pak-batch-v1"];
+const NON_RENAME_STATE_DIRECTORIES: &[&str] = &["manual-pak-batch-v1", "manual-pak-uninstall-v1"];
 
 /// The live authority used by PM-13.  FileId64 is intentionally the
 /// NTFS/Windows handle identity, not a path or a renderer-provided token.
@@ -3061,6 +3062,14 @@ pub(crate) fn discover_real_recovery(state: &Path) -> Result<Option<RecoveryCand
         }
         let entry = entry.map_err(|_| "RECOVERY_BLOCKED".to_string())?;
         let id = entry.file_name().to_string_lossy().into_owned();
+        if id == INSTALL_STATE_DIRECTORY {
+            if crate::manual_pak_install::has_unfinished_install(state)
+                .map_err(|_| "RECOVERY_BLOCKED".to_string())?
+            {
+                return Err("RECOVERY_BLOCKED".into());
+            }
+            continue;
+        }
         if NON_RENAME_STATE_DIRECTORIES.contains(&id.as_str()) {
             let namespace_metadata =
                 fs::symlink_metadata(entry.path()).map_err(|_| "RECOVERY_BLOCKED".to_string())?;
