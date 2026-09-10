@@ -24,7 +24,11 @@ export interface PrerequisiteVersionReport {
 
 export interface PrerequisiteVersionStatus {
   readonly component: string
-  readonly managementSource: 'PALGUARD_MANAGED' | 'STEAM_WORKSHOP' | 'EXTERNAL_OR_UNKNOWN'
+  readonly managementSource:
+    | 'PALGUARD_MANAGED'
+    | 'STEAM_WORKSHOP'
+    | 'EXTERNAL_OR_UNKNOWN'
+    | 'NOT_DETECTED'
   readonly installed: {
     readonly state: PrerequisiteInstalledState
     readonly version: string | null
@@ -37,12 +41,29 @@ export interface PrerequisiteVersionStatus {
     readonly name: string | null
     readonly publishedAt: string | null
     readonly runtimeAsset: { readonly name: string; readonly size: number } | null
+    readonly releaseCatalog: readonly PalSchemaReleaseEvidence[]
     readonly error: string | null
   }
   readonly comparisonStatus: PrerequisiteComparisonStatus
   readonly compatibilityStatus: PrerequisiteCompatibilityStatus
   readonly requiredUe4ss: string | null
   readonly evidence: readonly string[]
+}
+
+export interface PalSchemaReleaseEvidence {
+  readonly repository: string
+  readonly releaseId: number
+  readonly tag: string
+  readonly publishedAt: string | null
+  readonly draft: boolean
+  readonly prerelease: boolean
+  readonly asset: {
+    readonly assetId: number
+    readonly name: string
+    readonly size: number
+    readonly digest: string | null
+    readonly downloadUrl: string
+  } | null
 }
 
 export function prerequisiteInstalledLabel(state: PrerequisiteInstalledState): string {
@@ -81,7 +102,20 @@ export function prerequisiteManagementSourceLabel(
   const labels: Readonly<Record<PrerequisiteVersionStatus['managementSource'], string>> = {
     PALGUARD_MANAGED: 'PalGuard管理対象',
     STEAM_WORKSHOP: 'Steam Workshop',
-    EXTERNAL_OR_UNKNOWN: '外部 / 所有元不明'
+    EXTERNAL_OR_UNKNOWN: '外部 / 所有元不明',
+    NOT_DETECTED: '未検出'
   }
   return labels[source]
+}
+
+export function canManagePalSchema(source: PrerequisiteVersionStatus['managementSource']): boolean {
+  return source === 'PALGUARD_MANAGED'
+}
+
+export function palSchemaManagementBlockMessage(
+  source: PrerequisiteVersionStatus['managementSource']
+): string | null {
+  return canManagePalSchema(source)
+    ? null
+    : 'PalGuard管理外または所有元不明です。更新するにはPalGuard管理への移行が必要です。'
 }

@@ -10,7 +10,7 @@
 ## 1. Current Decision
 
 ```text
-Current Track: PM12C_PREREQUISITE_VERSION_INTELLIGENCE_PASS / CLOSED
+Current Track: PM12D_PALSCHEMA_MANAGED_VERSION_TRANSACTION_PASS / CLOSED
 Desktop Shell Decision: TAURI_2
 MVP Support Strategy: CURRENT_MAINTAINER_PC_FIRST
 Static Containment: ACTIVE_WITH_PM11_PM12A_PM12B_PM13_BOUNDED_WRITE
@@ -261,6 +261,57 @@ authorized.
 
 ```text
 Next: GO_COMMIT_PM12C_CLOSURE
+```
+
+## 3D. PM-12D — PalSchema Managed Version Transactions
+
+```text
+Result: PM12D_PALSCHEMA_MANAGED_VERSION_TRANSACTION_PASS / CLOSED
+PalSchema only: PASS
+Official release catalog: PASS
+Exact release / asset binding: PASS
+Bounded acquisition/archive validation: PASS
+Managed package manifest: PASS
+Synthetic upgrade: PASS
+Synthetic downgrade: PASS
+Rollback: PASS
+Management authority: PALGUARD_MANAGED only
+EXTERNAL_OR_UNKNOWN mutation: REJECTED
+Real Palworld update/downgrade: NOT PROVEN / NOT AUTHORIZED
+```
+
+Human Review:
+
+```text
+PM12D_HUMAN_REVIEW_PASS
+Latest PalSchema: 0.6.71
+Older release selection: PASS
+Current real management source: EXTERNAL_OR_UNKNOWN
+Real update authority: BLOCKED
+Real downgrade authority: BLOCKED
+Real Environment Writes: NONE
+```
+
+Authority ceiling:
+
+```text
+PALGUARD_MANAGED -> version transition candidate
+EXTERNAL_OR_UNKNOWN -> NO APPLY AUTHORITY
+STEAM_WORKSHOP -> NO APPLY AUTHORITY
+```
+
+Release metadata, version match, hash match, and package-layout match are
+evidence only; they do not promote ownership. Migration/adoption of an
+external PalSchema requires a separate exact file set, backup, preview, and
+explicit approval. PM-12D performed no real-environment access, download,
+install, update, downgrade, migration, takeover, or UI polish.
+
+Deferred UX polish remains unassigned to a new Stage: Japanese / English
+toggle, localized Evidence summaries, expandable technical details, and
+internal Stage labels hidden from normal UI. PM-12 remains `ACTIVE`.
+
+```text
+Next: GO_COMMIT_PM12D_CLOSURE
 ```
 
 ## 4. Latest Native Route Results

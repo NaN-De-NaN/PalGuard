@@ -3,6 +3,10 @@ mod manual_pak_batch;
 mod manual_pak_install;
 mod manual_pak_uninstall;
 mod manual_pak_write;
+// PM-12D's transaction engine is intentionally proof-only until a separately
+// authorized stage supplies real-target ownership and write gates.
+#[allow(dead_code)]
+mod palschema_transaction;
 mod prerequisite;
 mod transaction;
 
@@ -1581,6 +1585,12 @@ async fn check_prerequisite_versions_command(
     Ok(prerequisite::check_prerequisites(&scan.inventory).await)
 }
 
+#[tauri::command(rename = "list_palschema_releases")]
+async fn list_palschema_releases_command(
+) -> Result<Vec<prerequisite::PalSchemaReleaseEvidence>, String> {
+    prerequisite::list_palschema_releases().await
+}
+
 #[tauri::command(rename = "export_diagnostic_report")]
 fn export_diagnostic_report_command(
     app: tauri::AppHandle,
@@ -1880,6 +1890,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             scan_steam_client_command,
             check_prerequisite_versions_command,
+            list_palschema_releases_command,
             export_diagnostic_report_command,
             manual_pak_write::prepare_manual_pak_disable_command,
             manual_pak_write::execute_manual_pak_disable_command,

@@ -1401,6 +1401,43 @@ Commit / Push: NOT PERFORMED
 Next: GO_COMMIT_PM12C_CLOSURE
 ```
 
+### PM-12D — PalSchema Managed Version Transactions
+
+```text
+PM12D_PALSCHEMA_MANAGED_VERSION_TRANSACTION_PASS / CLOSED
+PM12D_HUMAN_REVIEW_PASS
+Latest PalSchema: 0.6.71
+Older release selection: PASS
+Current real management source: EXTERNAL_OR_UNKNOWN
+Real update authority: BLOCKED
+Real downgrade authority: BLOCKED
+Real Environment Writes: NONE
+```
+
+PM-12D is PalSchema-only and closes the official release catalog, exact
+release/asset binding, bounded acquisition and archive validation, managed
+package manifest, synthetic upgrade, synthetic downgrade, and rollback proof.
+`PALGUARD_MANAGED` is a version-transition candidate authority only.
+`EXTERNAL_OR_UNKNOWN` and `STEAM_WORKSHOP` have **NO APPLY AUTHORITY**.
+Release metadata, version equality, hash equality, and package-layout equality
+remain evidence and do not infer ownership.
+
+Real Palworld update/downgrade is **NOT PROVEN / NOT AUTHORIZED**. The current
+real PalSchema source is `EXTERNAL_OR_UNKNOWN`; any future migration/adoption
+requires a separate exact file set, backup, preview, and explicit approval
+before a later real transition proof could be considered. PM-12D performed no
+real-environment access, download, install, update, downgrade, migration, or
+takeover, and creates no new Stage.
+
+Deferred UX polish remains unassigned: Japanese / English toggle, localized
+Evidence summaries, expandable technical details, and internal Stage labels
+hidden from normal UI.
+
+```text
+PM-12D: PASS / CLOSED
+Next: GO_COMMIT_PM12D_CLOSURE
+```
+
 Deferred UX polish (no Stage assigned; implementation deferred):
 
 - restore Japanese / English display switching;
@@ -1410,10 +1447,11 @@ Deferred UX polish (no Stage assigned; implementation deferred):
 - replace long raw Evidence with concise localized summaries and expandable technical details;
 - use `✓ observed`, `⚠ unknown`, and `✕ missing/problem` for structured evidence.
 
-The next write-capability candidate is `PM-12D — Transactional Prerequisite
-Version Management`. It is not authorized or started; any future scope would
-require exact release selection, verified download, compatibility-pair preview,
-backup, rollback, and explicit approval.
+PM-12D — Transactional Prerequisite Version Management is now `PASS / CLOSED`
+for the synthetic PalSchema proof recorded above. It does not authorize real
+update/downgrade. The next write boundary is a separate safe migration/adoption
+of an existing `EXTERNAL_OR_UNKNOWN` PalSchema, requiring an exact file set,
+preview, backup, and explicit approval; migration is not ownership inference.
 
 After the first write operation is proven, expand one operation/artifact class at a time toward:
 
@@ -1501,7 +1539,7 @@ PM-12 Safe lifecycle expansion
 | Transaction foundation | Backup/verify/rollback exists | Supported path proven; broader expansion remains scoped | PASS / CLOSED |
 | First supported write | One bounded lifecycle operation available | Explicit/transactional | PASS / CLOSED |
 | Manual PAK batch enable/disable | Exact two-target transactional batch proven | Explicit/transactional | PASS / CLOSED |
-| Safe MOD lifecycle expansion | Additional supported lifecycle operations | Explicit/transactional | **ACTIVE; PM-12A PASS / CLOSED; PM-12B PASS / CLOSED; PM-12C PASS / CLOSED** |
+| Safe MOD lifecycle expansion | Additional supported lifecycle operations | Explicit/transactional | **ACTIVE; PM-12A PASS / CLOSED; PM-12B PASS / CLOSED; PM-12C PASS / CLOSED; PM-12D PASS / CLOSED** |
 | Safe MOD Manager | Supported lifecycle operations available | Explicit/transactional | Long-term |
 
 ---
@@ -1531,11 +1569,12 @@ PM-12 Safe lifecycle expansion
 
 The current PM-12 Stage remains active. PM-12B is closed on its exact,
 transaction-created target proof. PM-12C is closed as read-only prerequisite
-version intelligence after Human Review. No new Stage is assigned for the
-integrated TLS fix or Human Review evidence:
+version intelligence after Human Review. PM-12D is closed on its synthetic
+PalSchema managed version transaction proof after Human Review. No new Stage is
+assigned:
 
 ```text
-PM12C_PREREQUISITE_VERSION_INTELLIGENCE_PASS / CLOSED
+PM12D_PALSCHEMA_MANAGED_VERSION_TRANSACTION_PASS / CLOSED
 ```
 
 The Stage should stop when the user can understand:
@@ -1552,7 +1591,7 @@ It must not auto-repair PalSchema or change the real Palworld environment.
 The next authorized decision is:
 
 ```text
-GO_COMMIT_PM12C_CLOSURE
+GO_COMMIT_PM12D_CLOSURE
 ```
 
 After PM-12, the default planned sequence is:

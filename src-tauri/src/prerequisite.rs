@@ -12,6 +12,8 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 const PALSCHEMA_ENDPOINT: &str = "https://api.github.com/repos/Okaetsu/PalSchema/releases/latest";
+const PALSCHEMA_RELEASES_ENDPOINT: &str =
+    "https://api.github.com/repos/Okaetsu/PalSchema/releases?per_page=30";
 const UE4SS_ENDPOINT: &str = "https://api.github.com/repos/Okaetsu/RE-UE4SS/releases/latest";
 const MAX_RELEASE_RESPONSE_BYTES: usize = 512 * 1024;
 const MAX_RELEASE_BODY_BYTES: usize = 64 * 1024;
@@ -19,6 +21,7 @@ const MAX_RELEASE_URL_LENGTH: usize = 512;
 const MAX_TAG_LENGTH: usize = 128;
 const MAX_RELEASE_NAME_LENGTH: usize = 256;
 const MAX_ASSETS: usize = 32;
+const MAX_RELEASES: usize = 30;
 const MAX_ASSET_NAME_LENGTH: usize = 256;
 const MAX_ASSET_SIZE: i64 = 2 * 1024 * 1024 * 1024;
 const MAX_ERROR_LENGTH: usize = 256;
@@ -117,6 +120,7 @@ pub struct UpstreamReleaseEvidence {
     pub name: Option<String>,
     pub published_at: Option<String>,
     pub runtime_asset: Option<RuntimeAssetEvidence>,
+    pub release_catalog: Vec<PalSchemaReleaseEvidence>,
     pub error: Option<String>,
 }
 
@@ -125,6 +129,28 @@ pub struct UpstreamReleaseEvidence {
 pub struct RuntimeAssetEvidence {
     pub name: String,
     pub size: i64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PalSchemaReleaseEvidence {
+    pub repository: String,
+    pub release_id: u64,
+    pub tag: String,
+    pub published_at: Option<String>,
+    pub draft: bool,
+    pub prerelease: bool,
+    pub asset: Option<PalSchemaAssetEvidence>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PalSchemaAssetEvidence {
+    pub asset_id: u64,
+    pub name: String,
+    pub size: u64,
+    pub digest: Option<String>,
+    pub download_url: String,
 }
 
 #[derive(Debug, Clone)]
@@ -159,8 +185,10 @@ struct GithubRelease {
 
 #[derive(Debug, Deserialize)]
 struct GithubAsset {
+    id: u64,
     name: String,
     size: i64,
+    digest: Option<String>,
     browser_download_url: String,
 }
 
@@ -176,11 +204,20 @@ pub async fn check_prerequisites(inventory: &InventoryResult) -> PrerequisiteVer
             Ok(client) => fetch_latest_release(client, entry).await,
             Err(error) => Err(format!("HTTP client unavailable: {error}")),
         };
-        let report = build_component_status(
+        let mut report = build_component_status(
             entry.component,
             installed_for(entry.component, &installed),
             upstream,
         );
+        if matches!(entry.component, Component::PalSchema) {
+            match &client {
+                Ok(client) => match fetch_palschema_release_catalog(client).await {
+                    Ok(catalog) => report.upstream.release_catalog = catalog,
+                    Err(error) => diagnostics.push(format!("RELEASE_CATALOG_UNKNOWN:{error}")),
+                },
+                Err(error) => diagnostics.push(format!("RELEASE_CATALOG_UNKNOWN:{error}")),
+            }
+        }
         if let Some(error) = report.upstream.error.as_deref() {
             diagnostics.push(format!("UPSTREAM_UNKNOWN:{}:{error}", entry.component.id()));
         }
@@ -200,6 +237,13 @@ pub async fn check_prerequisites(inventory: &InventoryResult) -> PrerequisiteVer
         items: reports,
         diagnostics,
     }
+}
+
+/// Returns the bounded, backend-owned PalSchema release catalog.  The caller
+/// never supplies an owner, repository, URL, or asset locator.
+pub async fn list_palschema_releases() -> Result<Vec<PalSchemaReleaseEvidence>, String> {
+    let client = build_http_client()?;
+    fetch_palschema_release_catalog(&client).await
 }
 
 fn build_http_client() -> Result<reqwest::Client, String> {
@@ -303,6 +347,7 @@ fn build_component_status(
                 name: release.name.clone(),
                 published_at: release.published_at.clone(),
                 runtime_asset: release.runtime_asset.clone(),
+                release_catalog: Vec::new(),
                 error: None,
             },
             Some(release),
@@ -315,6 +360,7 @@ fn build_component_status(
                 name: None,
                 published_at: None,
                 runtime_asset: None,
+                release_catalog: Vec::new(),
                 error: Some(bounded_error(&error)),
             },
             None,
@@ -495,6 +541,122 @@ async fn fetch_latest_release(
     parse_release_payload(&body, entry)
 }
 
+async fn fetch_palschema_release_catalog(
+    client: &reqwest::Client,
+) -> Result<Vec<PalSchemaReleaseEvidence>, String> {
+    let response = client
+        .get(PALSCHEMA_RELEASES_ENDPOINT)
+        .header(ACCEPT, "application/vnd.github+json")
+        .header(USER_AGENT, "PalGuard-PM12D/1")
+        .send()
+        .await
+        .map_err(|error| format!("network failure: {error}"))?;
+    if response.url().as_str() != PALSCHEMA_RELEASES_ENDPOINT {
+        return Err("redirected release catalog endpoint rejected".to_owned());
+    }
+    if !response.status().is_success() {
+        return Err(format!(
+            "upstream HTTP status {}",
+            response.status().as_u16()
+        ));
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_RELEASE_RESPONSE_BYTES as u64)
+    {
+        return Err("release catalog exceeds the bounded size".to_owned());
+    }
+    let mut body = Vec::new();
+    let mut response = response;
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| format!("response read failure: {error}"))?
+    {
+        if body.len().saturating_add(chunk.len()) > MAX_RELEASE_RESPONSE_BYTES {
+            return Err("release catalog exceeds the bounded size".to_owned());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let releases: Vec<GithubRelease> = serde_json::from_slice(&body)
+        .map_err(|error| format!("malformed release catalog JSON: {error}"))?;
+    if releases.len() > MAX_RELEASES {
+        return Err("release catalog exceeds the bounded release count".to_owned());
+    }
+    releases
+        .iter()
+        .filter(|release| !release.draft && !release.prerelease)
+        .map(|release| {
+            let metadata = validate_release(release, CATALOG[0])?;
+            let asset = select_palschema_asset(release)?;
+            Ok(PalSchemaReleaseEvidence {
+                repository: CATALOG[0].repository.to_owned(),
+                release_id: metadata.release_id,
+                tag: metadata.tag,
+                published_at: metadata.published_at,
+                draft: release.draft,
+                prerelease: release.prerelease,
+                asset: Some(asset),
+            })
+        })
+        .collect()
+}
+
+fn select_palschema_asset(release: &GithubRelease) -> Result<PalSchemaAssetEvidence, String> {
+    let expected_name = format!("PalSchema_{}.zip", release.tag_name);
+    let matches = release
+        .assets
+        .iter()
+        .filter(|asset| asset.name == expected_name)
+        .collect::<Vec<_>>();
+    if matches.len() != 1 {
+        return Err("PalSchema stable runtime asset is missing or ambiguous".to_owned());
+    }
+    let asset = matches[0];
+    if asset.id == 0 || asset.size <= 0 {
+        return Err("PalSchema runtime asset identity is invalid".to_owned());
+    }
+    validate_palschema_asset_url(&asset.browser_download_url, &release.tag_name, &asset.name)?;
+    Ok(PalSchemaAssetEvidence {
+        asset_id: asset.id,
+        name: asset.name.clone(),
+        size: asset.size as u64,
+        digest: asset.digest.clone(),
+        download_url: asset.browser_download_url.clone(),
+    })
+}
+
+pub(crate) fn validate_palschema_asset_url(
+    value: &str,
+    tag: &str,
+    asset_name: &str,
+) -> Result<(), String> {
+    let url = reqwest::Url::parse(value).map_err(|_| "asset URL is malformed".to_owned())?;
+    let segments = url
+        .path_segments()
+        .ok_or_else(|| "asset URL has no path".to_owned())?
+        .collect::<Vec<_>>();
+    if url.scheme() != "https"
+        || url.host_str() != Some("github.com")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || segments.as_slice()
+            != [
+                "Okaetsu",
+                "PalSchema",
+                "releases",
+                "download",
+                tag,
+                asset_name,
+            ]
+    {
+        return Err("asset URL is outside the approved GitHub release path".to_owned());
+    }
+    Ok(())
+}
+
 fn validate_release(
     release: &GithubRelease,
     entry: CatalogEntry,
@@ -542,7 +704,20 @@ fn validate_release(
         {
             return Err("release asset URL is not bounded HTTPS".to_owned());
         }
-        if entry.component == Component::Ue4ssPalworld && asset.name == "UE4SS-Palworld.zip" {
+        if entry.component == Component::PalSchema
+            && asset.name == format!("PalSchema_{}.zip", release.tag_name)
+        {
+            validate_palschema_asset_url(
+                &asset.browser_download_url,
+                &release.tag_name,
+                &asset.name,
+            )?;
+            runtime_asset = Some(RuntimeAssetEvidence {
+                name: asset.name.clone(),
+                size: asset.size,
+            });
+        } else if entry.component == Component::Ue4ssPalworld && asset.name == "UE4SS-Palworld.zip"
+        {
             runtime_asset = Some(RuntimeAssetEvidence {
                 name: asset.name.clone(),
                 size: asset.size,
@@ -708,8 +883,10 @@ mod tests {
             assets: Vec::new(),
         };
         dev.assets.push(GithubAsset {
+            id: 1,
             name: "UE4SS-Palworld_zDev.zip".to_owned(),
             size: 10,
+            digest: None,
             browser_download_url: "https://github.com/Okaetsu/RE-UE4SS/releases/download/2281fa31/UE4SS-Palworld_zDev.zip".to_owned(),
         });
         assert!(validate_release(&dev, CATALOG[1])

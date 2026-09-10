@@ -41,6 +41,9 @@ import {
   prerequisiteComparisonLabel,
   prerequisiteInstalledLabel,
   prerequisiteManagementSourceLabel,
+  canManagePalSchema,
+  palSchemaManagementBlockMessage,
+  type PalSchemaReleaseEvidence,
   type PrerequisiteVersionReport
 } from './prerequisitePresenter.ts'
 
@@ -62,6 +65,12 @@ type PrerequisiteViewState =
   | { readonly kind: 'idle' }
   | { readonly kind: 'loading' }
   | { readonly kind: 'success'; readonly report: PrerequisiteVersionReport }
+  | { readonly kind: 'failure'; readonly message: string }
+
+type PalSchemaCatalogViewState =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'success'; readonly releases: readonly PalSchemaReleaseEvidence[] }
   | { readonly kind: 'failure'; readonly message: string }
 
 type DiagnosticTone = 'info' | 'attention' | 'problem'
@@ -735,6 +744,10 @@ function App(): JSX.Element {
   const [query, setQuery] = useState('')
   const [reportExport, setReportExport] = useState<ReportExportState>({ kind: 'idle' })
   const [prerequisiteState, setPrerequisiteState] = useState<PrerequisiteViewState>({ kind: 'idle' })
+  const [palSchemaCatalogState, setPalSchemaCatalogState] = useState<PalSchemaCatalogViewState>({
+    kind: 'idle'
+  })
+  const [selectedPalSchemaReleaseId, setSelectedPalSchemaReleaseId] = useState<number | null>(null)
   const [previewItemId, setPreviewItemId] = useState<string | null>(null)
   const [manualPakWriteStates, setManualPakWriteStates] = useState<
     ReadonlyMap<string, ManualPakWriteUiState>
@@ -791,6 +804,8 @@ function App(): JSX.Element {
       setQuery('')
       setReportExport({ kind: 'idle' })
       setPrerequisiteState({ kind: 'loading' })
+      setPalSchemaCatalogState({ kind: 'idle' })
+      setSelectedPalSchemaReleaseId(null)
       setPreviewItemId(null)
       setManualPakWriteStates(new Map())
       setManualPakBatchSelectedIds(new Set())
@@ -814,6 +829,18 @@ function App(): JSX.Element {
       setPrerequisiteState({ kind: 'success', report })
     } catch (error: unknown) {
       setPrerequisiteState({ kind: 'failure', message: errorMessage(error) })
+    }
+  }
+
+  const loadPalSchemaReleases = async (): Promise<void> => {
+    if (palSchemaCatalogState.kind === 'loading') return
+    setPalSchemaCatalogState({ kind: 'loading' })
+    try {
+      const releases = await invoke<readonly PalSchemaReleaseEvidence[]>('list_palschema_releases')
+      setPalSchemaCatalogState({ kind: 'success', releases })
+      setSelectedPalSchemaReleaseId(releases[0]?.releaseId ?? null)
+    } catch (error: unknown) {
+      setPalSchemaCatalogState({ kind: 'failure', message: errorMessage(error) })
     }
   }
 
@@ -1315,7 +1342,8 @@ function App(): JSX.Element {
               ) : (
                 <>
                   <p className="prerequisite-note">
-                    読み取り専用の診断です。ダウンロード、更新、ダウングレードは行いません。
+                    UE4SSはversion intelligenceと互換性前提としてのみ参照します。PalSchemaのversion
+                    transitionは選択・Previewまでで、実targetへの適用はこのStageでは行いません。
                   </p>
                   <div className="prerequisite-list">
                     {prerequisiteState.report.items.map((item) => (
@@ -1364,6 +1392,74 @@ function App(): JSX.Element {
                           <p className="prerequisite-asset">
                             runtime asset candidate: <code>{item.upstream.runtimeAsset.name}</code>
                           </p>
+                        )}
+                        {item.component === 'PalSchema' && (
+                          <div className="palschema-version-transition">
+                            <div className="palschema-version-actions">
+                              <button
+                                className="button button-secondary"
+                                type="button"
+                                disabled={!canManagePalSchema(item.managementSource)}
+                                title={
+                                  palSchemaManagementBlockMessage(item.managementSource) ??
+                                  'Synthetic preview only'
+                                }
+                              >
+                                最新版へ更新
+                              </button>
+                              <button
+                                className="button button-secondary"
+                                type="button"
+                                onClick={() => void loadPalSchemaReleases()}
+                                disabled={palSchemaCatalogState.kind === 'loading'}
+                              >
+                                {palSchemaCatalogState.kind === 'loading'
+                                  ? '候補取得中…'
+                                  : '別のバージョンを選択'}
+                              </button>
+                            </div>
+                            {palSchemaManagementBlockMessage(item.managementSource) !== null && (
+                              <p className="prerequisite-error">
+                                {palSchemaManagementBlockMessage(item.managementSource)}
+                              </p>
+                            )}
+                            {(palSchemaCatalogState.kind === 'success' ||
+                              item.upstream.releaseCatalog.length > 0) && (
+                              <label className="palschema-version-selector">
+                                <span>Exact release</span>
+                                <select
+                                  value={
+                                    selectedPalSchemaReleaseId ??
+                                    (palSchemaCatalogState.kind === 'success'
+                                      ? palSchemaCatalogState.releases[0]?.releaseId ?? ''
+                                      : item.upstream.releaseCatalog[0]?.releaseId ?? '')
+                                  }
+                                  onChange={(event) =>
+                                    setSelectedPalSchemaReleaseId(
+                                      event.target.value.length > 0
+                                        ? Number(event.target.value)
+                                        : null
+                                    )
+                                  }
+                                >
+                                  {(palSchemaCatalogState.kind === 'success'
+                                    ? palSchemaCatalogState.releases
+                                    : item.upstream.releaseCatalog
+                                  ).map((release) => (
+                                    <option key={release.releaseId} value={release.releaseId}>
+                                      {release.tag} · {release.asset?.name ?? 'asset unavailable'}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                            )}
+                            {palSchemaCatalogState.kind === 'failure' && (
+                              <p className="prerequisite-error">
+                                release候補を取得できませんでした。状態は不明として扱います。{' '}
+                                {palSchemaCatalogState.message}
+                              </p>
+                            )}
+                          </div>
                         )}
                       </article>
                     ))}

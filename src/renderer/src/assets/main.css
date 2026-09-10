@@ -96,6 +96,10 @@ body { overflow: hidden; background: #07111e; user-select: none; }
 .prerequisite-details code, .prerequisite-asset code { color: #b9e5f5; font-size: .72rem; }
 .prerequisite-evidence { display: grid; gap: 4px; border-top: 1px solid #203650; padding: 9px 0 0 17px; color: var(--muted); font-size: .7rem; line-height: 1.45; }
 .prerequisite-asset { color: #b6c6d7; font-size: .72rem; }
+.palschema-version-transition { display: grid; gap: 9px; border-top: 1px solid #203650; padding-top: 10px; }
+.palschema-version-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.palschema-version-selector { display: grid; grid-template-columns: 96px 1fr; gap: 8px; align-items: center; color: var(--faint); font-size: .72rem; }
+.palschema-version-selector select { min-width: 0; border: 1px solid #3d6c87; border-radius: 6px; padding: 6px 8px; background: #0d1b2a; color: #dcecf5; }
 .result-state, .diagnostic-count, .inventory-result-count { color: #8bdbb3; font-size: .77rem; font-weight: 750; }
 .result-state-partial, .diagnostic-count { color: #f3c86f; }
 .diagnostic-count-clear { color: #8bdbb3; }
