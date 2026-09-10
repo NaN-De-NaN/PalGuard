@@ -1355,6 +1355,66 @@ Palworld access and writes: `NONE`.
 NEXT LIFECYCLE OPERATION NOT YET SELECTED
 ```
 
+### PM-12C — Prerequisite Version Intelligence
+
+**PM12C_PREREQUISITE_VERSION_INTELLIGENCE_PASS / CLOSED**
+
+PM-12C is an independent read-only intelligence unit. Its initial catalog is
+limited to `Okaetsu/PalSchema` and `Okaetsu/RE-UE4SS`; it is not a generic
+repository manager, arbitrary URL checker, or dependency graph.
+
+The Rust backend calls GitHub's fixed `/releases/latest` endpoint at most once
+per normal scan/rescan or explicit manual check. It rejects redirects and
+untrusted release metadata outside bounded repository, release, tag/name,
+asset count/name/size, and HTTPS checks. Network failure, rate limit, malformed
+JSON, and bound failure become `UNKNOWN`. `UE4SS-Palworld.zip` is recognized as
+a runtime asset candidate for display only; `UE4SS-Palworld_zDev.zip` is not
+treated as the normal runtime package, and PM-12C never downloads an asset.
+
+Installed version is reported as `NOT_DETECTED`, `DETECTED_VERSION_UNKNOWN`, or
+`VERSION_KNOWN`. Existing detector layout/path evidence is reused, but path or
+filename alone never creates a version. PalSchema uses bounded semantic
+comparison; UE4SS compares exact upstream release identity. Compatibility is
+reported only when one unambiguous PalSchema release-text requirement names an
+exact UE4SS commit and that requirement applies to the installed PalSchema
+release. `CURRENT`, `UPDATE_AVAILABLE`, `VERSION_UNKNOWN`,
+`LATEST_UNKNOWN`, `COMPATIBLE`, `COMPATIBILITY_MISMATCH`, and
+`COMPATIBILITY_UNKNOWN` remain explicit.
+
+Management source is kept separate as `PALGUARD_MANAGED`, `STEAM_WORKSHOP`, or
+`EXTERNAL_OR_UNKNOWN`. Duplicate-loader/source evidence is diagnostic only;
+Workshop/manual packages are never merged, overwritten, subscribed, disabled,
+renamed, or repaired.
+
+```text
+Result: PM12C_PREREQUISITE_VERSION_INTELLIGENCE_PASS / CLOSED
+Fresh Human Review: PASS
+PalSchema Latest: 0.6.71
+Required UE4SS: 2281fa31
+UE4SS Latest: 2281fa31
+Installed versions: DETECTED / VERSION_UNKNOWN where exact version cannot be proven
+Compatibility: UNKNOWN when installed exact version cannot be proven
+TLS Provider Fix: PM12C_TLS_PROVIDER_FIX_PASS (integrated; custom provider NONE)
+Mutation: NONE
+Write capability: WRITE_CAPABILITY_NOT_AUTHORIZED
+Commit / Push: NOT PERFORMED
+Next: GO_COMMIT_PM12C_CLOSURE
+```
+
+Deferred UX polish (no Stage assigned; implementation deferred):
+
+- restore Japanese / English display switching;
+- localize renderer-facing diagnostic and evidence explanations;
+- preserve stable internal evidence/diagnostic codes;
+- keep paths, hashes, and versions untranslated;
+- replace long raw Evidence with concise localized summaries and expandable technical details;
+- use `✓ observed`, `⚠ unknown`, and `✕ missing/problem` for structured evidence.
+
+The next write-capability candidate is `PM-12D — Transactional Prerequisite
+Version Management`. It is not authorized or started; any future scope would
+require exact release selection, verified download, compatibility-pair preview,
+backup, rollback, and explicit approval.
+
 After the first write operation is proven, expand one operation/artifact class at a time toward:
 
 - install/deploy;
@@ -1441,7 +1501,7 @@ PM-12 Safe lifecycle expansion
 | Transaction foundation | Backup/verify/rollback exists | Supported path proven; broader expansion remains scoped | PASS / CLOSED |
 | First supported write | One bounded lifecycle operation available | Explicit/transactional | PASS / CLOSED |
 | Manual PAK batch enable/disable | Exact two-target transactional batch proven | Explicit/transactional | PASS / CLOSED |
-| Safe MOD lifecycle expansion | Additional supported lifecycle operations | Explicit/transactional | **ACTIVE; PM-12A PASS / CLOSED; PM-12B PASS / CLOSED; next lifecycle operation not selected** |
+| Safe MOD lifecycle expansion | Additional supported lifecycle operations | Explicit/transactional | **ACTIVE; PM-12A PASS / CLOSED; PM-12B PASS / CLOSED; PM-12C PASS / CLOSED** |
 | Safe MOD Manager | Supported lifecycle operations available | Explicit/transactional | Long-term |
 
 ---
@@ -1470,11 +1530,12 @@ PM-12 Safe lifecycle expansion
 ## 18. Immediate Next Action
 
 The current PM-12 Stage remains active. PM-12B is closed on its exact,
-transaction-created target proof, and the next lifecycle operation is not
-selected:
+transaction-created target proof. PM-12C is closed as read-only prerequisite
+version intelligence after Human Review. No new Stage is assigned for the
+integrated TLS fix or Human Review evidence:
 
 ```text
-NEXT LIFECYCLE OPERATION NOT YET SELECTED
+PM12C_PREREQUISITE_VERSION_INTELLIGENCE_PASS / CLOSED
 ```
 
 The Stage should stop when the user can understand:
@@ -1487,6 +1548,12 @@ what remains uncertain
 ```
 
 It must not auto-repair PalSchema or change the real Palworld environment.
+
+The next authorized decision is:
+
+```text
+GO_COMMIT_PM12C_CLOSURE
+```
 
 After PM-12, the default planned sequence is:
 

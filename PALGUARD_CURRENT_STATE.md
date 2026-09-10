@@ -2,7 +2,7 @@
 
 - Repository: `NaN-De-NaN/PalGuard`
 - State type: Dynamic repository source of truth
-- Updated: 2026-09-08 (Asia/Tokyo)
+- Updated: 2026-09-10 (Asia/Tokyo)
 - Live Git verification required: Yes
 
 > This file intentionally summarizes the current actionable state. Historical Stage detail belongs in `docs/audits/` and Git history rather than accumulating indefinitely here.
@@ -10,7 +10,7 @@
 ## 1. Current Decision
 
 ```text
-Current Track: PM12B_SINGLE_MANUAL_PAK_UNINSTALL_PASS / CLOSED
+Current Track: PM12C_PREREQUISITE_VERSION_INTELLIGENCE_PASS / CLOSED
 Desktop Shell Decision: TAURI_2
 MVP Support Strategy: CURRENT_MAINTAINER_PC_FIRST
 Static Containment: ACTIVE_WITH_PM11_PM12A_PM12B_PM13_BOUNDED_WRITE
@@ -228,6 +228,39 @@ journal artifacts remain retained. Closure real-environment access and writes:
 
 ```text
 NEXT LIFECYCLE OPERATION NOT YET SELECTED
+```
+
+## 3C. PM-12C — Prerequisite Version Intelligence
+
+```text
+Result: PM12C_PREREQUISITE_VERSION_INTELLIGENCE_PASS / CLOSED
+Supported prerequisites: PalSchema; Okaetsu RE-UE4SS
+Upstream source: fixed GitHub REST latest-release endpoints only
+Installed evidence: detector evidence reused; version is UNKNOWN unless bounded evidence proves it
+Compatibility: explicit PalSchema UE4SS requirement only; latest/latest is never treated as compatible by itself
+Management source: PALGUARD_MANAGED / STEAM_WORKSHOP / EXTERNAL_OR_UNKNOWN remain separate; unresolved source is UNKNOWN
+Fresh Human Review: PASS
+PalSchema Latest: 0.6.71
+Required UE4SS: 2281fa31
+UE4SS Latest: 2281fa31
+Installed versions: DETECTED / VERSION_UNKNOWN where exact version cannot be proven
+Compatibility: UNKNOWN when installed exact version cannot be proven
+TLS Provider Fix: PM12C_TLS_PROVIDER_FIX_PASS (integrated; custom provider NONE)
+Mutation: NONE
+Write capability: WRITE_CAPABILITY_NOT_AUTHORIZED
+Commit / Push: NOT PERFORMED
+```
+
+PM-12C performs at most one backend-owned release check per normal scan/rescan,
+or on explicit `最新版を確認`. Network failures, rate limits, redirects,
+malformed metadata, and bound violations remain `UNKNOWN`. The runtime asset
+candidate `UE4SS-Palworld.zip` is identified for diagnosis only; the developer
+asset is not treated as the runtime package. No download, install, update,
+downgrade, Workshop mutation, target write, or save/user-data write is
+authorized.
+
+```text
+Next: GO_COMMIT_PM12C_CLOSURE
 ```
 
 ## 4. Latest Native Route Results

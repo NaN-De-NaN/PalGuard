@@ -1,0 +1,856 @@
+//! Read-only version intelligence for the two PM-12C supported prerequisites.
+//!
+//! The upstream catalog is intentionally fixed in this module.  Callers cannot
+//! provide an owner, repository, URL, token, or asset download target.  GitHub
+//! release JSON is treated as untrusted input and is validated before it enters
+//! the report DTO.
+
+use crate::inventory::InventoryResult;
+use reqwest::header::{ACCEPT, USER_AGENT};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::time::Duration;
+
+const PALSCHEMA_ENDPOINT: &str = "https://api.github.com/repos/Okaetsu/PalSchema/releases/latest";
+const UE4SS_ENDPOINT: &str = "https://api.github.com/repos/Okaetsu/RE-UE4SS/releases/latest";
+const MAX_RELEASE_RESPONSE_BYTES: usize = 512 * 1024;
+const MAX_RELEASE_BODY_BYTES: usize = 64 * 1024;
+const MAX_RELEASE_URL_LENGTH: usize = 512;
+const MAX_TAG_LENGTH: usize = 128;
+const MAX_RELEASE_NAME_LENGTH: usize = 256;
+const MAX_ASSETS: usize = 32;
+const MAX_ASSET_NAME_LENGTH: usize = 256;
+const MAX_ASSET_SIZE: i64 = 2 * 1024 * 1024 * 1024;
+const MAX_ERROR_LENGTH: usize = 256;
+const MAX_EVIDENCE_ITEMS: usize = 8;
+const MAX_EVIDENCE_LENGTH: usize = 512;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Component {
+    PalSchema,
+    Ue4ssPalworld,
+}
+
+impl Component {
+    fn id(self) -> &'static str {
+        match self {
+            Self::PalSchema => "palschema",
+            Self::Ue4ssPalworld => "ue4ss-palworld",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::PalSchema => "PalSchema",
+            Self::Ue4ssPalworld => "UE4SS for Palworld",
+        }
+    }
+
+    fn technology_candidate(self) -> &'static str {
+        match self {
+            Self::PalSchema => "palschema",
+            Self::Ue4ssPalworld => "ue4ss",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CatalogEntry {
+    component: Component,
+    owner: &'static str,
+    repository: &'static str,
+    endpoint: &'static str,
+}
+
+const CATALOG: [CatalogEntry; 2] = [
+    CatalogEntry {
+        component: Component::PalSchema,
+        owner: "Okaetsu",
+        repository: "PalSchema",
+        endpoint: PALSCHEMA_ENDPOINT,
+    },
+    CatalogEntry {
+        component: Component::Ue4ssPalworld,
+        owner: "Okaetsu",
+        repository: "RE-UE4SS",
+        endpoint: UE4SS_ENDPOINT,
+    },
+];
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PrerequisiteVersionReport {
+    pub status: String,
+    pub write_capability: String,
+    pub checked_at_utc: String,
+    pub items: Vec<PrerequisiteVersionStatus>,
+    pub diagnostics: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PrerequisiteVersionStatus {
+    pub component: String,
+    pub management_source: String,
+    pub installed: InstalledVersionEvidence,
+    pub upstream: UpstreamReleaseEvidence,
+    pub comparison_status: String,
+    pub compatibility_status: String,
+    pub required_ue4ss: Option<String>,
+    pub evidence: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledVersionEvidence {
+    pub state: String,
+    pub version: Option<String>,
+    pub evidence: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UpstreamReleaseEvidence {
+    pub status: String,
+    pub release_id: Option<u64>,
+    pub tag: Option<String>,
+    pub name: Option<String>,
+    pub published_at: Option<String>,
+    pub runtime_asset: Option<RuntimeAssetEvidence>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeAssetEvidence {
+    pub name: String,
+    pub size: i64,
+}
+
+#[derive(Debug, Clone)]
+struct ReleaseMetadata {
+    release_id: u64,
+    tag: String,
+    name: Option<String>,
+    published_at: Option<String>,
+    body: String,
+    runtime_asset: Option<RuntimeAssetEvidence>,
+}
+
+#[derive(Debug, Clone)]
+struct InstalledEvidence {
+    state: &'static str,
+    version: Option<String>,
+    evidence: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubRelease {
+    id: u64,
+    url: String,
+    draft: bool,
+    prerelease: bool,
+    tag_name: String,
+    name: Option<String>,
+    body: Option<String>,
+    published_at: Option<String>,
+    assets: Vec<GithubAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubAsset {
+    name: String,
+    size: i64,
+    browser_download_url: String,
+}
+
+pub async fn check_prerequisites(inventory: &InventoryResult) -> PrerequisiteVersionReport {
+    let client = build_http_client();
+
+    let installed = installed_evidence(inventory);
+    let mut reports = Vec::with_capacity(CATALOG.len());
+    let mut diagnostics = Vec::new();
+
+    for entry in CATALOG {
+        let upstream = match &client {
+            Ok(client) => fetch_latest_release(client, entry).await,
+            Err(error) => Err(format!("HTTP client unavailable: {error}")),
+        };
+        let report = build_component_status(
+            entry.component,
+            installed_for(entry.component, &installed),
+            upstream,
+        );
+        if let Some(error) = report.upstream.error.as_deref() {
+            diagnostics.push(format!("UPSTREAM_UNKNOWN:{}:{error}", entry.component.id()));
+        }
+        reports.push(report);
+    }
+
+    apply_compatibility(&mut reports, &installed);
+
+    if has_duplicate_management_source_candidate(inventory) {
+        diagnostics.push("DUPLICATE_MANAGEMENT_SOURCE_CANDIDATE".to_owned());
+    }
+
+    PrerequisiteVersionReport {
+        status: "PM12C_PREREQUISITE_VERSION_INTELLIGENCE_PASS".to_owned(),
+        write_capability: "WRITE_CAPABILITY_NOT_AUTHORIZED".to_owned(),
+        checked_at_utc: current_timestamp(),
+        items: reports,
+        diagnostics,
+    }
+}
+
+fn build_http_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|error| error.to_string())
+}
+
+fn current_timestamp() -> String {
+    // A stable, bounded marker is preferable to claiming a wall-clock value when
+    // the host clock is unavailable.  The UI only uses this as freshness context.
+    chrono_like_timestamp()
+}
+
+fn chrono_like_timestamp() -> String {
+    // RFC3339 formatting without another dependency.  The timestamp is only
+    // informational; release metadata remains the authority for upstream state.
+    format!(
+        "unix:{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| value.as_secs())
+            .unwrap_or(0)
+    )
+}
+
+fn installed_evidence(inventory: &InventoryResult) -> [(Component, InstalledEvidence); 2] {
+    [
+        (
+            Component::PalSchema,
+            installed_evidence_for(inventory, Component::PalSchema),
+        ),
+        (
+            Component::Ue4ssPalworld,
+            installed_evidence_for(inventory, Component::Ue4ssPalworld),
+        ),
+    ]
+}
+
+fn installed_for(
+    component: Component,
+    evidence: &[(Component, InstalledEvidence); 2],
+) -> InstalledEvidence {
+    evidence
+        .iter()
+        .find(|(candidate, _)| *candidate == component)
+        .map(|(_, value)| value.clone())
+        .unwrap_or(InstalledEvidence {
+            state: "NOT_DETECTED",
+            version: None,
+            evidence: vec!["No supported installed evidence was observed.".to_owned()],
+        })
+}
+
+fn installed_evidence_for(inventory: &InventoryResult, component: Component) -> InstalledEvidence {
+    let matches = inventory
+        .items
+        .iter()
+        .filter(|item| item.technology_candidate == component.technology_candidate())
+        .take(MAX_EVIDENCE_ITEMS)
+        .collect::<Vec<_>>();
+    if matches.is_empty() {
+        return InstalledEvidence {
+            state: "NOT_DETECTED",
+            version: None,
+            evidence: vec![format!(
+                "{} was not observed by the bounded detector.",
+                component.label()
+            )],
+        };
+    }
+    let mut evidence = matches
+        .iter()
+        .map(|item| bounded_evidence(&item.evidence_summary))
+        .collect::<Vec<_>>();
+    evidence.push("Path and filename evidence is not treated as a version.".to_owned());
+    InstalledEvidence {
+        state: "DETECTED_VERSION_UNKNOWN",
+        version: None,
+        evidence,
+    }
+}
+
+fn bounded_evidence(value: &str) -> String {
+    value.chars().take(MAX_EVIDENCE_LENGTH).collect()
+}
+
+fn build_component_status(
+    component: Component,
+    installed: InstalledEvidence,
+    upstream: Result<ReleaseMetadata, String>,
+) -> PrerequisiteVersionStatus {
+    let (upstream_dto, metadata) = match upstream {
+        Ok(release) => (
+            UpstreamReleaseEvidence {
+                status: "AVAILABLE".to_owned(),
+                release_id: Some(release.release_id),
+                tag: Some(release.tag.clone()),
+                name: release.name.clone(),
+                published_at: release.published_at.clone(),
+                runtime_asset: release.runtime_asset.clone(),
+                error: None,
+            },
+            Some(release),
+        ),
+        Err(error) => (
+            UpstreamReleaseEvidence {
+                status: "UNKNOWN".to_owned(),
+                release_id: None,
+                tag: None,
+                name: None,
+                published_at: None,
+                runtime_asset: None,
+                error: Some(bounded_error(&error)),
+            },
+            None,
+        ),
+    };
+
+    let comparison_status =
+        compare_component(component, installed.version.as_deref(), metadata.as_ref());
+    let required_ue4ss = metadata
+        .as_ref()
+        .and_then(|release| {
+            (matches!(component, Component::PalSchema))
+                .then(|| resolve_required_ue4ss(&release.body))
+        })
+        .flatten();
+    let compatibility_status = "COMPATIBILITY_UNKNOWN".to_owned();
+
+    PrerequisiteVersionStatus {
+        component: component.label().to_owned(),
+        management_source: "EXTERNAL_OR_UNKNOWN".to_owned(),
+        installed: InstalledVersionEvidence {
+            state: installed.state.to_owned(),
+            version: installed.version,
+            evidence: installed.evidence,
+        },
+        upstream: upstream_dto,
+        comparison_status,
+        compatibility_status,
+        required_ue4ss,
+        evidence: vec![
+            "Only the fixed Okaetsu upstream release endpoint is consulted.".to_owned(),
+            "No download or install action is available in PM-12C.".to_owned(),
+        ],
+    }
+}
+
+fn apply_compatibility(
+    reports: &mut [PrerequisiteVersionStatus],
+    installed: &[(Component, InstalledEvidence); 2],
+) {
+    let pal_schema = reports
+        .iter()
+        .find(|report| report.component == Component::PalSchema.label())
+        .cloned();
+    let installed_pal_schema = installed
+        .iter()
+        .find(|(component, _)| *component == Component::PalSchema)
+        .and_then(|(_, evidence)| evidence.version.as_deref());
+    let required = pal_schema.as_ref().and_then(|report| {
+        (installed_pal_schema == report.upstream.tag.as_deref())
+            .then(|| report.required_ue4ss.clone())
+            .flatten()
+    });
+    let installed_ue4ss = installed
+        .iter()
+        .find(|(component, _)| *component == Component::Ue4ssPalworld)
+        .and_then(|(_, evidence)| evidence.version.as_deref());
+    let status = match (required.as_deref(), installed_ue4ss) {
+        (Some(required), Some(installed)) if required == installed => "COMPATIBLE",
+        (Some(_), Some(_)) => "COMPATIBILITY_MISMATCH",
+        _ => "COMPATIBILITY_UNKNOWN",
+    };
+    for report in reports {
+        report.compatibility_status = status.to_owned();
+    }
+}
+
+fn bounded_error(value: &str) -> String {
+    value.chars().take(MAX_ERROR_LENGTH).collect()
+}
+
+fn compare_component(
+    component: Component,
+    installed: Option<&str>,
+    upstream: Option<&ReleaseMetadata>,
+) -> String {
+    let Some(release) = upstream else {
+        return "LATEST_UNKNOWN".to_owned();
+    };
+    let Some(installed) = installed else {
+        return "VERSION_UNKNOWN".to_owned();
+    };
+    match component {
+        Component::PalSchema => match (parse_semver(installed), parse_semver(&release.tag)) {
+            (Some(left), Some(right)) if left == right => "CURRENT".to_owned(),
+            (Some(left), Some(right)) if left < right => "UPDATE_AVAILABLE".to_owned(),
+            (Some(_), Some(_)) => "VERSION_UNKNOWN".to_owned(),
+            _ => "VERSION_UNKNOWN".to_owned(),
+        },
+        Component::Ue4ssPalworld => {
+            if installed == release.tag {
+                "CURRENT".to_owned()
+            } else {
+                "UPDATE_AVAILABLE".to_owned()
+            }
+        }
+    }
+}
+
+fn parse_semver(value: &str) -> Option<(u64, u64, u64)> {
+    let value = value.strip_prefix('v').unwrap_or(value);
+    let mut parts = value.split('.');
+    let result = (
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+    );
+    if parts.next().is_some() || value.len() > MAX_TAG_LENGTH {
+        return None;
+    }
+    Some(result)
+}
+
+fn resolve_required_ue4ss(body: &str) -> Option<String> {
+    let lower = body.to_ascii_lowercase();
+    let mut candidates = HashSet::new();
+    for (index, _) in lower.match_indices("ue4ss") {
+        let start = index.saturating_add("ue4ss".len());
+        let end = (start + 96).min(lower.len());
+        for token in lower[start..end].split(|character: char| !character.is_ascii_alphanumeric()) {
+            if (7..=40).contains(&token.len())
+                && token.bytes().all(|byte| byte.is_ascii_hexdigit())
+                && token.bytes().any(|byte| byte.is_ascii_alphabetic())
+            {
+                candidates.insert(token.to_owned());
+            }
+        }
+    }
+    if candidates.len() != 1 {
+        return None;
+    }
+    candidates.into_iter().next()
+}
+
+async fn fetch_latest_release(
+    client: &reqwest::Client,
+    entry: CatalogEntry,
+) -> Result<ReleaseMetadata, String> {
+    if !entry.endpoint.starts_with("https://api.github.com/repos/")
+        || !entry.endpoint.ends_with("/releases/latest")
+    {
+        return Err("fixed endpoint validation failed".to_owned());
+    }
+    let response = client
+        .get(entry.endpoint)
+        .header(ACCEPT, "application/vnd.github+json")
+        .header(USER_AGENT, "PalGuard-PM12C/1")
+        .send()
+        .await
+        .map_err(|error| format!("network failure: {error}"))?;
+    if response.url().as_str() != entry.endpoint {
+        return Err("redirected metadata endpoint rejected".to_owned());
+    }
+    if !response.status().is_success() {
+        return Err(format!(
+            "upstream HTTP status {}",
+            response.status().as_u16()
+        ));
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_RELEASE_RESPONSE_BYTES as u64)
+    {
+        return Err("release response exceeds the bounded size".to_owned());
+    }
+    let mut body = Vec::new();
+    let mut response = response;
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| format!("response read failure: {error}"))?
+    {
+        if body.len().saturating_add(chunk.len()) > MAX_RELEASE_RESPONSE_BYTES {
+            return Err("release response exceeds the bounded size".to_owned());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    parse_release_payload(&body, entry)
+}
+
+fn validate_release(
+    release: &GithubRelease,
+    entry: CatalogEntry,
+) -> Result<ReleaseMetadata, String> {
+    let expected_release_url_prefix = format!(
+        "https://api.github.com/repos/{}/{}/releases/",
+        entry.owner, entry.repository
+    );
+    if release.url.len() > MAX_RELEASE_URL_LENGTH
+        || !release.url.starts_with(&expected_release_url_prefix)
+        || release.id == 0
+        || release.id > i64::MAX as u64
+        || release.draft
+        || release.prerelease
+        || release.tag_name.is_empty()
+        || release.tag_name.len() > MAX_TAG_LENGTH
+        || release.assets.len() > MAX_ASSETS
+    {
+        return Err("release metadata failed repository, release, or bound validation".to_owned());
+    }
+    if let Some(name) = release.name.as_deref() {
+        if name.len() > MAX_RELEASE_NAME_LENGTH {
+            return Err("release name exceeds the bounded length".to_owned());
+        }
+    }
+    let body = release.body.clone().unwrap_or_default();
+    if body.len() > MAX_RELEASE_BODY_BYTES {
+        return Err("release body exceeds the bounded length".to_owned());
+    }
+    let mut runtime_asset = None;
+    for asset in &release.assets {
+        if asset.name.is_empty()
+            || asset.name.len() > MAX_ASSET_NAME_LENGTH
+            || asset.size < 0
+            || asset.size > MAX_ASSET_SIZE
+        {
+            return Err("release asset failed bounded metadata validation".to_owned());
+        }
+        let url = reqwest::Url::parse(&asset.browser_download_url)
+            .map_err(|_| "release asset URL is malformed".to_owned())?;
+        if url.scheme() != "https"
+            || url.host_str().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return Err("release asset URL is not bounded HTTPS".to_owned());
+        }
+        if entry.component == Component::Ue4ssPalworld && asset.name == "UE4SS-Palworld.zip" {
+            runtime_asset = Some(RuntimeAssetEvidence {
+                name: asset.name.clone(),
+                size: asset.size,
+            });
+        }
+    }
+    Ok(ReleaseMetadata {
+        release_id: release.id,
+        tag: release.tag_name.clone(),
+        name: release.name.clone(),
+        published_at: release.published_at.clone(),
+        body,
+        runtime_asset,
+    })
+}
+
+fn parse_release_payload(body: &[u8], entry: CatalogEntry) -> Result<ReleaseMetadata, String> {
+    if body.len() > MAX_RELEASE_RESPONSE_BYTES {
+        return Err("release response exceeds the bounded size".to_owned());
+    }
+    let release: GithubRelease =
+        serde_json::from_slice(body).map_err(|error| format!("malformed release JSON: {error}"))?;
+    validate_release(&release, entry)
+}
+
+fn has_duplicate_management_source_candidate(inventory: &InventoryResult) -> bool {
+    let has_ue4ss = inventory
+        .items
+        .iter()
+        .any(|item| item.technology_candidate == "ue4ss");
+    let has_loader_duplicate = inventory
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic == "DUPLICATE_LOADER_CANDIDATE");
+    has_ue4ss && has_loader_duplicate
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inventory::{DetectorResult, DetectorStatus, InventoryItem};
+
+    fn release(component: Component, tag: &str, body: &str) -> ReleaseMetadata {
+        ReleaseMetadata {
+            release_id: 1,
+            tag: tag.to_owned(),
+            name: Some(tag.to_owned()),
+            published_at: None,
+            body: body.to_owned(),
+            runtime_asset: (matches!(component, Component::Ue4ssPalworld)).then(|| {
+                RuntimeAssetEvidence {
+                    name: "UE4SS-Palworld.zip".to_owned(),
+                    size: 12,
+                }
+            }),
+        }
+    }
+
+    fn known_installed(state: &'static str, version: &str) -> InstalledEvidence {
+        InstalledEvidence {
+            state,
+            version: Some(version.to_owned()),
+            evidence: vec!["bounded fixture evidence".to_owned()],
+        }
+    }
+
+    #[test]
+    fn catalog_is_exactly_the_two_supported_upstreams() {
+        assert_eq!(CATALOG.len(), 2);
+        assert_eq!(CATALOG[0].owner, "Okaetsu");
+        assert_eq!(CATALOG[0].repository, "PalSchema");
+        assert_eq!(CATALOG[1].owner, "Okaetsu");
+        assert_eq!(CATALOG[1].repository, "RE-UE4SS");
+        assert!(CATALOG
+            .iter()
+            .all(|entry| entry.endpoint.starts_with("https://api.github.com/repos/")));
+    }
+
+    #[test]
+    fn http_client_builds_with_production_rustls_provider() {
+        build_http_client().expect("production reqwest rustls client should build");
+    }
+
+    #[test]
+    fn semver_comparison_reports_update_and_current() {
+        let latest = release(Component::PalSchema, "0.6.7", "");
+        assert_eq!(
+            compare_component(Component::PalSchema, Some("0.6.4"), Some(&latest)),
+            "UPDATE_AVAILABLE"
+        );
+        assert_eq!(
+            compare_component(Component::PalSchema, Some("0.6.7"), Some(&latest)),
+            "CURRENT"
+        );
+    }
+
+    #[test]
+    fn ue4ss_uses_exact_release_identity_not_semver() {
+        let latest = release(Component::Ue4ssPalworld, "2281fa31", "");
+        assert_eq!(
+            compare_component(Component::Ue4ssPalworld, Some("2281fa31"), Some(&latest)),
+            "CURRENT"
+        );
+        assert_eq!(
+            compare_component(Component::Ue4ssPalworld, Some("deadbeef"), Some(&latest)),
+            "UPDATE_AVAILABLE"
+        );
+    }
+
+    #[test]
+    fn unknown_installed_or_upstream_fails_safe() {
+        let latest = release(Component::PalSchema, "0.6.7", "");
+        assert_eq!(
+            compare_component(Component::PalSchema, None, Some(&latest)),
+            "VERSION_UNKNOWN"
+        );
+        assert_eq!(
+            compare_component(Component::PalSchema, Some("0.6.7"), None),
+            "LATEST_UNKNOWN"
+        );
+    }
+
+    #[test]
+    fn requirement_resolver_accepts_one_unambiguous_commit() {
+        assert_eq!(
+            resolve_required_ue4ss("Requires UE4SS 2281fa31"),
+            Some("2281fa31".to_owned())
+        );
+        assert_eq!(
+            resolve_required_ue4ss("Requires UE4SS 2281fa31 or UE4SS deadbeef"),
+            None
+        );
+        assert_eq!(
+            resolve_required_ue4ss("UE4SS requirement is not stated"),
+            None
+        );
+    }
+
+    #[test]
+    fn release_validation_rejects_wrong_repository_and_dev_asset_is_not_runtime_asset() {
+        let wrong = GithubRelease {
+            id: 1,
+            url: "https://api.github.com/repos/Okaetsu/RE-UE4SS/releases/1".to_owned(),
+            draft: false,
+            prerelease: false,
+            tag_name: "0.6.7".to_owned(),
+            name: None,
+            body: None,
+            published_at: None,
+            assets: Vec::new(),
+        };
+        assert!(validate_release(&wrong, CATALOG[0]).is_err());
+
+        let mut dev = GithubRelease {
+            id: 1,
+            url: "https://api.github.com/repos/Okaetsu/RE-UE4SS/releases/1".to_owned(),
+            draft: false,
+            prerelease: false,
+            tag_name: "2281fa31".to_owned(),
+            name: None,
+            body: None,
+            published_at: None,
+            assets: Vec::new(),
+        };
+        dev.assets.push(GithubAsset {
+            name: "UE4SS-Palworld_zDev.zip".to_owned(),
+            size: 10,
+            browser_download_url: "https://github.com/Okaetsu/RE-UE4SS/releases/download/2281fa31/UE4SS-Palworld_zDev.zip".to_owned(),
+        });
+        assert!(validate_release(&dev, CATALOG[1])
+            .unwrap()
+            .runtime_asset
+            .is_none());
+    }
+
+    #[test]
+    fn malformed_and_oversized_payloads_are_unknown_inputs() {
+        assert!(parse_release_payload(b"{", CATALOG[0])
+            .unwrap_err()
+            .contains("malformed"));
+        assert!(
+            parse_release_payload(&vec![b' '; MAX_RELEASE_RESPONSE_BYTES + 1], CATALOG[0])
+                .unwrap_err()
+                .contains("bounded size")
+        );
+    }
+
+    #[test]
+    fn detector_only_evidence_never_invents_installed_version() {
+        let inventory = InventoryResult {
+            complete: true,
+            items: vec![InventoryItem {
+                id: "palschema:x".to_owned(),
+                technology_candidate: "palschema".to_owned(),
+                relative_path: "Pal\\Binaries\\Win64\\ue4ss\\Mods\\PalSchema".to_owned(),
+                kind: "directory".to_owned(),
+                validation_state: "structurally-observed".to_owned(),
+                evidence_summary: "layout observed".to_owned(),
+                diagnostics: Vec::new(),
+            }],
+            diagnostics: Vec::new(),
+            detectors: vec![DetectorResult {
+                detector: "palSchema".to_owned(),
+                status: DetectorStatus::Complete,
+                items: Vec::new(),
+                diagnostics: Vec::new(),
+            }],
+            relationships: Vec::new(),
+        };
+        let evidence = installed_evidence_for(&inventory, Component::PalSchema);
+        assert_eq!(evidence.state, "DETECTED_VERSION_UNKNOWN");
+        assert_eq!(evidence.version, None);
+    }
+
+    #[test]
+    fn build_status_keeps_write_capability_unavailable() {
+        let status = build_component_status(
+            Component::Ue4ssPalworld,
+            known_installed("VERSION_KNOWN", "2281fa31"),
+            Ok(release(Component::Ue4ssPalworld, "2281fa31", "")),
+        );
+        assert_eq!(status.comparison_status, "CURRENT");
+        assert_eq!(status.management_source, "EXTERNAL_OR_UNKNOWN");
+        assert_eq!(
+            status
+                .upstream
+                .runtime_asset
+                .as_ref()
+                .map(|asset| asset.name.as_str()),
+            Some("UE4SS-Palworld.zip")
+        );
+    }
+
+    #[test]
+    fn compatibility_requires_one_exact_requirement_and_known_ue4ss_version() {
+        let mut reports = vec![
+            build_component_status(
+                Component::PalSchema,
+                known_installed("VERSION_KNOWN", "0.6.7"),
+                Ok(release(
+                    Component::PalSchema,
+                    "0.6.7",
+                    "Requires UE4SS 2281fa31",
+                )),
+            ),
+            build_component_status(
+                Component::Ue4ssPalworld,
+                known_installed("VERSION_KNOWN", "2281fa31"),
+                Ok(release(Component::Ue4ssPalworld, "2281fa31", "")),
+            ),
+        ];
+        let installed = [
+            (
+                Component::PalSchema,
+                known_installed("VERSION_KNOWN", "0.6.7"),
+            ),
+            (
+                Component::Ue4ssPalworld,
+                known_installed("VERSION_KNOWN", "2281fa31"),
+            ),
+        ];
+        reports[0].required_ue4ss = Some("2281fa31".to_owned());
+        apply_compatibility(&mut reports, &installed);
+        assert!(reports
+            .iter()
+            .all(|report| report.compatibility_status == "COMPATIBLE"));
+
+        let mismatched = [
+            (
+                Component::PalSchema,
+                known_installed("VERSION_KNOWN", "0.6.7"),
+            ),
+            (
+                Component::Ue4ssPalworld,
+                known_installed("VERSION_KNOWN", "deadbeef"),
+            ),
+        ];
+        apply_compatibility(&mut reports, &mismatched);
+        assert!(reports
+            .iter()
+            .all(|report| report.compatibility_status == "COMPATIBILITY_MISMATCH"));
+    }
+
+    #[test]
+    fn rate_limit_failure_is_latest_unknown() {
+        let report = build_component_status(
+            Component::PalSchema,
+            known_installed("VERSION_KNOWN", "0.6.7"),
+            Err("upstream HTTP status 429".to_owned()),
+        );
+        assert_eq!(report.upstream.status, "UNKNOWN");
+        assert_eq!(report.comparison_status, "LATEST_UNKNOWN");
+        assert_eq!(report.upstream.tag, None);
+    }
+
+    #[test]
+    fn client_builder_failure_is_terminal_latest_unknown() {
+        let report = build_component_status(
+            Component::PalSchema,
+            known_installed("VERSION_KNOWN", "0.6.7"),
+            Err("HTTP client unavailable: client builder failure".to_owned()),
+        );
+        assert_eq!(report.upstream.status, "UNKNOWN");
+        assert_eq!(report.comparison_status, "LATEST_UNKNOWN");
+        assert!(report
+            .upstream
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("client builder failure")));
+    }
+}

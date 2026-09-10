@@ -3,6 +3,7 @@ mod manual_pak_batch;
 mod manual_pak_install;
 mod manual_pak_uninstall;
 mod manual_pak_write;
+mod prerequisite;
 mod transaction;
 
 #[cfg(windows)]
@@ -42,6 +43,12 @@ const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ScanRequest {
+    pub candidate_root: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct PrerequisiteCheckRequest {
     pub candidate_root: String,
 }
 
@@ -1564,6 +1571,16 @@ fn scan_steam_client_command(request: ScanRequest) -> Result<ScanResult, String>
     scan_steam_client(request)
 }
 
+#[tauri::command(rename = "check_prerequisite_versions")]
+async fn check_prerequisite_versions_command(
+    request: PrerequisiteCheckRequest,
+) -> Result<prerequisite::PrerequisiteVersionReport, String> {
+    let scan = scan_steam_client(ScanRequest {
+        candidate_root: request.candidate_root,
+    })?;
+    Ok(prerequisite::check_prerequisites(&scan.inventory).await)
+}
+
 #[tauri::command(rename = "export_diagnostic_report")]
 fn export_diagnostic_report_command(
     app: tauri::AppHandle,
@@ -1862,6 +1879,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             scan_steam_client_command,
+            check_prerequisite_versions_command,
             export_diagnostic_report_command,
             manual_pak_write::prepare_manual_pak_disable_command,
             manual_pak_write::execute_manual_pak_disable_command,

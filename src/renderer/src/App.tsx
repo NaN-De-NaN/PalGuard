@@ -36,6 +36,13 @@ import {
   parseManualPakUninstallResponse,
   type ManualPakUninstallResponse
 } from './manualPakUninstallContract.ts'
+import {
+  prerequisiteCompatibilityLabel,
+  prerequisiteComparisonLabel,
+  prerequisiteInstalledLabel,
+  prerequisiteManagementSourceLabel,
+  type PrerequisiteVersionReport
+} from './prerequisitePresenter.ts'
 
 type ScanViewState =
   | { readonly kind: 'idle' }
@@ -50,6 +57,12 @@ type ReportExportState =
   | { readonly kind: 'saving'; readonly format: ReportFormat }
   | { readonly kind: 'success'; readonly filename: string }
   | { readonly kind: 'failure' }
+
+type PrerequisiteViewState =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'success'; readonly report: PrerequisiteVersionReport }
+  | { readonly kind: 'failure'; readonly message: string }
 
 type DiagnosticTone = 'info' | 'attention' | 'problem'
 
@@ -721,6 +734,7 @@ function App(): JSX.Element {
   const [attentionOnly, setAttentionOnly] = useState(false)
   const [query, setQuery] = useState('')
   const [reportExport, setReportExport] = useState<ReportExportState>({ kind: 'idle' })
+  const [prerequisiteState, setPrerequisiteState] = useState<PrerequisiteViewState>({ kind: 'idle' })
   const [previewItemId, setPreviewItemId] = useState<string | null>(null)
   const [manualPakWriteStates, setManualPakWriteStates] = useState<
     ReadonlyMap<string, ManualPakWriteUiState>
@@ -753,6 +767,7 @@ function App(): JSX.Element {
         setCandidateRoot(selected)
         setState({ kind: 'idle' })
         setReportExport({ kind: 'idle' })
+        setPrerequisiteState({ kind: 'idle' })
         setPreviewItemId(null)
         setManualPakWriteStates(new Map())
         setManualPakBatchSelectedIds(new Set())
@@ -775,6 +790,7 @@ function App(): JSX.Element {
       setAttentionOnly(false)
       setQuery('')
       setReportExport({ kind: 'idle' })
+      setPrerequisiteState({ kind: 'loading' })
       setPreviewItemId(null)
       setManualPakWriteStates(new Map())
       setManualPakBatchSelectedIds(new Set())
@@ -783,8 +799,21 @@ function App(): JSX.Element {
       setManualPakInstallState({ kind: 'idle' })
       setManualPakUninstallState({ kind: 'idle' })
       setState({ kind: 'success', result })
+      void checkPrerequisiteReleaseMetadata(candidateRoot)
     } catch (error: unknown) {
       setState({ kind: 'failure', rawMessage: errorMessage(error) })
+    }
+  }
+
+  const checkPrerequisiteReleaseMetadata = async (root: string): Promise<void> => {
+    setPrerequisiteState({ kind: 'loading' })
+    try {
+      const report = await invoke<PrerequisiteVersionReport>('check_prerequisite_versions', {
+        request: { candidateRoot: root }
+      })
+      setPrerequisiteState({ kind: 'success', report })
+    } catch (error: unknown) {
+      setPrerequisiteState({ kind: 'failure', message: errorMessage(error) })
     }
   }
 
@@ -1254,6 +1283,93 @@ function App(): JSX.Element {
                   </div>
                 ))}
               </div>
+            </section>
+
+            <section className="prerequisite-section" aria-labelledby="prerequisite-title">
+              <div className="section-heading">
+                <div>
+                  <p className="section-kicker">PM-12C</p>
+                  <h2 id="prerequisite-title">前提ツール</h2>
+                </div>
+                <button
+                  className="button button-secondary"
+                  type="button"
+                  onClick={() =>
+                    candidateRoot !== null && void checkPrerequisiteReleaseMetadata(candidateRoot)
+                  }
+                  disabled={prerequisiteState.kind === 'loading'}
+                >
+                  {prerequisiteState.kind === 'loading' ? '確認中…' : '最新版を確認'}
+                </button>
+              </div>
+              {prerequisiteState.kind === 'idle' || prerequisiteState.kind === 'loading' ? (
+                <p className="prerequisite-note">
+                  {prerequisiteState.kind === 'loading'
+                    ? '固定された upstream release metadata を確認しています…'
+                    : 'upstream release metadata は未確認です。'}
+                </p>
+              ) : prerequisiteState.kind === 'failure' ? (
+                <p className="prerequisite-error">
+                  前提ツールの確認に失敗しました。状態は不明として扱います。 {prerequisiteState.message}
+                </p>
+              ) : (
+                <>
+                  <p className="prerequisite-note">
+                    読み取り専用の診断です。ダウンロード、更新、ダウングレードは行いません。
+                  </p>
+                  <div className="prerequisite-list">
+                    {prerequisiteState.report.items.map((item) => (
+                      <article className="prerequisite-card" key={item.component}>
+                        <div className="prerequisite-card-heading">
+                          <h3>{item.component}</h3>
+                          <span className="technology-pill">
+                            {prerequisiteManagementSourceLabel(item.managementSource)}
+                          </span>
+                        </div>
+                        <dl className="prerequisite-details">
+                          <div>
+                            <dt>Installed</dt>
+                            <dd>
+                              {item.installed.version ?? prerequisiteInstalledLabel(item.installed.state)}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt>Latest</dt>
+                            <dd>{item.upstream.tag ?? '確認できません'}</dd>
+                          </div>
+                          <div>
+                            <dt>更新判定</dt>
+                            <dd>{prerequisiteComparisonLabel(item.comparisonStatus)}</dd>
+                          </div>
+                          <div>
+                            <dt>互換性</dt>
+                            <dd>{prerequisiteCompatibilityLabel(item.compatibilityStatus)}</dd>
+                          </div>
+                          {item.requiredUe4ss !== null && (
+                            <div>
+                              <dt>Required UE4SS</dt>
+                              <dd><code>{item.requiredUe4ss}</code></dd>
+                            </div>
+                          )}
+                        </dl>
+                        {item.upstream.error !== null && (
+                          <p className="prerequisite-error">upstream: {item.upstream.error}</p>
+                        )}
+                        <ul className="prerequisite-evidence">
+                          {[...item.installed.evidence, ...item.evidence].slice(0, 6).map((evidence) => (
+                            <li key={evidence}>{evidence}</li>
+                          ))}
+                        </ul>
+                        {item.component === 'UE4SS for Palworld' && item.upstream.runtimeAsset !== null && (
+                          <p className="prerequisite-asset">
+                            runtime asset candidate: <code>{item.upstream.runtimeAsset.name}</code>
+                          </p>
+                        )}
+                      </article>
+                    ))}
+                  </div>
+                </>
+              )}
             </section>
 
             <section className="diagnostics-section" aria-labelledby="diagnostics-title">

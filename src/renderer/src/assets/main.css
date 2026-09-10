@@ -82,6 +82,20 @@ body { overflow: hidden; background: #07111e; user-select: none; }
 .result-meta span { color: #a9c2d6; font-size: .8rem; }
 .result-meta small { margin-top: 6px; color: var(--faint); font-size: .68rem; }
 .summary-section, .diagnostics-section, .relationships-section, .load-order-section, .inventory-section { margin-top: 22px; }
+.prerequisite-section { margin-top: 22px; }
+.prerequisite-note { margin-top: 12px; color: var(--muted); font-size: .8rem; line-height: 1.5; }
+.prerequisite-error { margin-top: 12px; color: #f0b1b3; font-size: .78rem; line-height: 1.5; overflow-wrap: anywhere; }
+.prerequisite-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 10px; margin-top: 14px; }
+.prerequisite-card { display: grid; gap: 10px; border: 1px solid #29405b; border-radius: 9px; padding: 13px; background: var(--panel-soft); }
+.prerequisite-card-heading { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
+.prerequisite-card-heading h3 { color: #eaf4fb; font-size: .96rem; font-weight: 750; }
+.prerequisite-details { display: grid; gap: 7px; margin: 0; }
+.prerequisite-details > div { display: grid; grid-template-columns: 112px 1fr; gap: 10px; }
+.prerequisite-details dt { color: var(--faint); font-size: .7rem; }
+.prerequisite-details dd { color: #b6c6d7; font-size: .76rem; overflow-wrap: anywhere; }
+.prerequisite-details code, .prerequisite-asset code { color: #b9e5f5; font-size: .72rem; }
+.prerequisite-evidence { display: grid; gap: 4px; border-top: 1px solid #203650; padding: 9px 0 0 17px; color: var(--muted); font-size: .7rem; line-height: 1.45; }
+.prerequisite-asset { color: #b6c6d7; font-size: .72rem; }
 .result-state, .diagnostic-count, .inventory-result-count { color: #8bdbb3; font-size: .77rem; font-weight: 750; }
 .result-state-partial, .diagnostic-count { color: #f3c86f; }
 .diagnostic-count-clear { color: #8bdbb3; }
