@@ -1497,6 +1497,34 @@ PM-12F: CLOSED
 Next: separate authorization/design required
 ```
 
+### PM-12G — UE4SS Safe Management Assessment
+
+```text
+PM12G_UE4SS_SAFE_MANAGEMENT_ASSESSMENT_PASS
+PM12G_HUMAN_REVIEW_PASS
+PM-12G: CLOSED
+
+Assessment: UNKNOWN
+Apply authority: NOT_GRANTED
+Ownership: NOT_GRANTED
+Real Environment Writes: 0
+
+Human Reviewでは複数/曖昧なUE4SS rootが観測されたため、
+single-root classificationを行わずfail-closedした。
+
+Protected / Unknown = 0 / 0 はこのための意図した結果であり、
+wiring leakではない。
+
+Blocker:
+- DUPLICATE_OR_AMBIGUOUS_UE4SS_LOADER_SOURCE
+- INSTALLED_UE4SS_VERSION_UNKNOWN
+- OFFICIAL_RUNTIME_PACKAGE_UNKNOWN
+- TARGET_UE4SS_UNKNOWN_FROM_EXACT_PALSCHEMA_RELEASE
+- UE4SS_TARGET_COMPARISON_UNKNOWN
+
+Next: separate authorization/design required
+```
+
 Deferred UX polish (no Stage assigned; implementation deferred):
 
 - restore Japanese / English display switching;

@@ -9,6 +9,7 @@ mod manual_pak_write;
 mod palschema_transaction;
 mod prerequisite;
 mod transaction;
+mod ue4ss_management;
 
 #[cfg(windows)]
 use serde::de::{MapAccess, SeqAccess, Visitor};
@@ -1623,6 +1624,38 @@ async fn check_prerequisite_versions_command(
     Ok(prerequisite::check_prerequisites(&scan.inventory).await)
 }
 
+/// PM-12G production surface: fresh bounded UE4SS evidence and official
+/// runtime-package manifest assessment only.  Archive bytes are held in
+/// memory for inspection and are never expanded into the Palworld target.
+#[tauri::command(rename = "assess_ue4ss_management")]
+async fn assess_ue4ss_management_command(
+    request: PrerequisiteCheckRequest,
+) -> Result<ue4ss_management::Ue4ssManagementAssessment, String> {
+    let scan = scan_steam_client(ScanRequest {
+        candidate_root: request.candidate_root,
+    })?;
+    let installed_palschema = prerequisite::installed_palschema_evidence(&scan.inventory);
+    let installed_ue4ss = prerequisite::installed_ue4ss_evidence(&scan.inventory);
+    let releases = prerequisite::list_palschema_releases()
+        .await
+        .unwrap_or_default();
+    let target =
+        ue4ss_management::target_from_exact_palschema_release(&releases, &installed_palschema);
+    let package_result = match prerequisite::fetch_ue4ss_runtime_asset().await {
+        Ok(acquisition) => ue4ss_management::inspect_official_package(acquisition)
+            .map_err(|error| format!("ARCHIVE_MANIFEST_UNKNOWN:{error}")),
+        Err(error) => Err(format!("OFFICIAL_RUNTIME_PACKAGE_UNKNOWN:{error}")),
+    };
+    let package = package_result.unwrap_or_else(|error| ue4ss_management::unknown_package(error));
+    Ok(ue4ss_management::assess(
+        &scan.inventory,
+        &bounded_observations(&scan.observations),
+        installed_ue4ss,
+        target,
+        package,
+    ))
+}
+
 /// PM-12E production surface: bounded, read-only assessment only.  Cached
 /// package bytes are read from PalGuard app-data when available; no download,
 /// target backup, marker, provenance, or PalSchema mutation is performed.
@@ -1981,6 +2014,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             scan_steam_client_command,
             check_prerequisite_versions_command,
+            assess_ue4ss_management_command,
             assess_palschema_adoption_command,
             list_palschema_releases_command,
             export_diagnostic_report_command,

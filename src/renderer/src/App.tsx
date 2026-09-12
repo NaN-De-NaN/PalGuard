@@ -46,7 +46,8 @@ import {
   palschemaAdoptionStatusLabel,
   type PalSchemaAdoptionPlan,
   type PalSchemaReleaseEvidence,
-  type PrerequisiteVersionReport
+  type PrerequisiteVersionReport,
+  type Ue4ssManagementAssessment
 } from './prerequisitePresenter.ts'
 
 type ScanViewState =
@@ -67,6 +68,12 @@ type PrerequisiteViewState =
   | { readonly kind: 'idle' }
   | { readonly kind: 'loading' }
   | { readonly kind: 'success'; readonly report: PrerequisiteVersionReport }
+  | { readonly kind: 'failure'; readonly message: string }
+
+type Ue4ssAssessmentViewState =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'success'; readonly assessment: Ue4ssManagementAssessment }
   | { readonly kind: 'failure'; readonly message: string }
 
 type PalSchemaCatalogViewState =
@@ -752,6 +759,9 @@ function App(): JSX.Element {
   const [query, setQuery] = useState('')
   const [reportExport, setReportExport] = useState<ReportExportState>({ kind: 'idle' })
   const [prerequisiteState, setPrerequisiteState] = useState<PrerequisiteViewState>({ kind: 'idle' })
+  const [ue4ssAssessmentState, setUe4ssAssessmentState] = useState<Ue4ssAssessmentViewState>({
+    kind: 'idle'
+  })
   const [palSchemaCatalogState, setPalSchemaCatalogState] = useState<PalSchemaCatalogViewState>({
     kind: 'idle'
   })
@@ -792,6 +802,7 @@ function App(): JSX.Element {
         setState({ kind: 'idle' })
         setReportExport({ kind: 'idle' })
         setPrerequisiteState({ kind: 'idle' })
+        setUe4ssAssessmentState({ kind: 'idle' })
         setPalSchemaAdoptionState({ kind: 'idle' })
         setPreviewItemId(null)
         setManualPakWriteStates(new Map())
@@ -816,6 +827,7 @@ function App(): JSX.Element {
       setQuery('')
       setReportExport({ kind: 'idle' })
       setPrerequisiteState({ kind: 'loading' })
+      setUe4ssAssessmentState({ kind: 'loading' })
       setPalSchemaCatalogState({ kind: 'idle' })
       setSelectedPalSchemaReleaseId(null)
       setPalSchemaAdoptionState({ kind: 'idle' })
@@ -828,6 +840,7 @@ function App(): JSX.Element {
       setManualPakUninstallState({ kind: 'idle' })
       setState({ kind: 'success', result })
       void checkPrerequisiteReleaseMetadata(candidateRoot)
+      void assessUe4ssManagement(candidateRoot)
     } catch (error: unknown) {
       setState({ kind: 'failure', rawMessage: errorMessage(error) })
     }
@@ -842,6 +855,18 @@ function App(): JSX.Element {
       setPrerequisiteState({ kind: 'success', report })
     } catch (error: unknown) {
       setPrerequisiteState({ kind: 'failure', message: errorMessage(error) })
+    }
+  }
+
+  const assessUe4ssManagement = async (root: string): Promise<void> => {
+    setUe4ssAssessmentState({ kind: 'loading' })
+    try {
+      const assessment = await invoke<Ue4ssManagementAssessment>('assess_ue4ss_management', {
+        request: { candidateRoot: root }
+      })
+      setUe4ssAssessmentState({ kind: 'success', assessment })
+    } catch (error: unknown) {
+      setUe4ssAssessmentState({ kind: 'failure', message: errorMessage(error) })
     }
   }
 
@@ -1566,6 +1591,67 @@ function App(): JSX.Element {
                       </article>
                     ))}
                   </div>
+                  {ue4ssAssessmentState.kind === 'failure' && (
+                    <p className="prerequisite-error">
+                      UE4SS management assessmentに失敗しました。状態は不明として扱います。{' '}
+                      {ue4ssAssessmentState.message}
+                    </p>
+                  )}
+                  {ue4ssAssessmentState.kind === 'success' && (
+                    <article className="prerequisite-card" aria-label="UE4SS management assessment">
+                      <div className="prerequisite-card-heading">
+                        <h3>UE4SS management assessment</h3>
+                        <span className="technology-pill">
+                          {ue4ssAssessmentState.assessment.assessment}
+                        </span>
+                      </div>
+                      <dl className="prerequisite-details">
+                        <div>
+                          <dt>Installed</dt>
+                          <dd>
+                            {ue4ssAssessmentState.assessment.installed.version ??
+                              prerequisiteInstalledLabel(ue4ssAssessmentState.assessment.installed.state)}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt>Target Required</dt>
+                          <dd>{ue4ssAssessmentState.assessment.targetRequiredUe4ss ?? 'UNKNOWN'}</dd>
+                        </div>
+                        <div>
+                          <dt>Official Package</dt>
+                          <dd>
+                            {ue4ssAssessmentState.assessment.officialPackage.status}{' '}
+                            {ue4ssAssessmentState.assessment.officialPackage.assetName ?? ''}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt>Management Source</dt>
+                          <dd>
+                            {prerequisiteManagementSourceLabel(
+                              ue4ssAssessmentState.assessment.managementSource
+                            )}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt>Protected / Unknown</dt>
+                          <dd>
+                            {ue4ssAssessmentState.assessment.protectedContentCount} /{' '}
+                            {ue4ssAssessmentState.assessment.unknownContentCount}
+                          </dd>
+                        </div>
+                      </dl>
+                      {ue4ssAssessmentState.assessment.blockers.length > 0 && (
+                        <p className="prerequisite-error">
+                          blocker: {ue4ssAssessmentState.assessment.blockers.join(', ')}
+                        </p>
+                      )}
+                      <p className="prerequisite-note">
+                        Apply authority: {ue4ssAssessmentState.assessment.applyAuthority}; ownership:{' '}
+                        {ue4ssAssessmentState.assessment.ownership}; real writes:{' '}
+                        {ue4ssAssessmentState.assessment.realEnvironmentWrites}
+                      </p>
+                    </article>
+                  )}
                 </>
               )}
             </section>

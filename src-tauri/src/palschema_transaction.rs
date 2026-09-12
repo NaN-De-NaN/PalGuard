@@ -342,7 +342,20 @@ pub(crate) fn inspect_palschema_zip(bytes: &[u8]) -> Result<PackageManifest, Str
     inspect_archive(bytes).map(|package| package.manifest)
 }
 
+/// Inspect an untrusted archive with the same bounded member/path/reparse
+/// checks used by the PM-12D PalSchema package validator.  This deliberately
+/// does not assign a package layout or any mutation authority.
+pub(crate) fn inspect_bounded_archive_entries(bytes: &[u8]) -> Result<Vec<PackageEntry>, String> {
+    Ok(inspect_archive_members(bytes)?.manifest.entries)
+}
+
 fn inspect_archive(bytes: &[u8]) -> Result<ArchivePackage, String> {
+    let package = inspect_archive_members(bytes)?;
+    validate_package_layout(&package.manifest.entries)?;
+    Ok(package)
+}
+
+fn inspect_archive_members(bytes: &[u8]) -> Result<ArchivePackage, String> {
     if bytes.len() as u64 > MAX_ARCHIVE_BYTES {
         return Err("ARCHIVE_SIZE_LIMIT".to_owned());
     }
@@ -414,7 +427,6 @@ fn inspect_archive(bytes: &[u8]) -> Result<ArchivePackage, String> {
             sha256,
         });
     }
-    validate_package_layout(&entries)?;
     Ok(ArchivePackage {
         manifest: PackageManifest {
             package_root: "PalSchema".to_owned(),

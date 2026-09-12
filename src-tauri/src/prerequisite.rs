@@ -6,8 +6,9 @@
 //! the report DTO.
 
 use crate::inventory::InventoryResult;
-use reqwest::header::{ACCEPT, USER_AGENT};
+use reqwest::header::{ACCEPT, LOCATION, USER_AGENT};
 use serde::{Deserialize, Serialize};
+use sha2::Digest;
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -138,6 +139,9 @@ pub struct UpstreamReleaseEvidence {
 pub struct RuntimeAssetEvidence {
     pub name: String,
     pub size: i64,
+    pub asset_id: u64,
+    pub digest: Option<String>,
+    pub download_url: String,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -430,6 +434,17 @@ fn parse_ue4ss_identity(value: &str) -> Option<String> {
 
 pub(crate) fn installed_ue4ss_evidence(inventory: &InventoryResult) -> InstalledVersionEvidence {
     let evidence = installed_evidence_for(inventory, Component::Ue4ssPalworld);
+    InstalledVersionEvidence {
+        state: evidence.state.to_owned(),
+        version: evidence.version,
+        evidence: evidence.evidence,
+    }
+}
+
+pub(crate) fn installed_palschema_evidence(
+    inventory: &InventoryResult,
+) -> InstalledVersionEvidence {
+    let evidence = installed_evidence_for(inventory, Component::PalSchema);
     InstalledVersionEvidence {
         state: evidence.state.to_owned(),
         version: evidence.version,
@@ -838,6 +853,8 @@ fn validate_release(
     for asset in &release.assets {
         if asset.name.is_empty()
             || asset.name.len() > MAX_ASSET_NAME_LENGTH
+            || asset.id == 0
+            || asset.id > i64::MAX as u64
             || asset.size < 0
             || asset.size > MAX_ASSET_SIZE
         {
@@ -852,6 +869,14 @@ fn validate_release(
         {
             return Err("release asset URL is not bounded HTTPS".to_owned());
         }
+        if let Some(digest) = asset.digest.as_deref() {
+            let Some(hex) = digest.strip_prefix("sha256:") else {
+                return Err("release asset digest is invalid".to_owned());
+            };
+            if hex.len() != 64 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err("release asset digest is invalid".to_owned());
+            }
+        }
         if entry.component == Component::PalSchema
             && asset.name == format!("PalSchema_{}.zip", release.tag_name)
         {
@@ -863,12 +888,23 @@ fn validate_release(
             runtime_asset = Some(RuntimeAssetEvidence {
                 name: asset.name.clone(),
                 size: asset.size,
+                asset_id: asset.id,
+                digest: asset.digest.clone(),
+                download_url: asset.browser_download_url.clone(),
             });
-        } else if entry.component == Component::Ue4ssPalworld && asset.name == "UE4SS-Palworld.zip"
+        } else if entry.component == Component::Ue4ssPalworld
+            && is_ue4ss_runtime_asset_name(&asset.name)
         {
+            if runtime_asset.is_some() {
+                return Err("multiple official UE4SS runtime assets are ambiguous".to_owned());
+            }
+            validate_ue4ss_asset_url(&asset.browser_download_url, &release.tag_name, &asset.name)?;
             runtime_asset = Some(RuntimeAssetEvidence {
                 name: asset.name.clone(),
                 size: asset.size,
+                asset_id: asset.id,
+                digest: asset.digest.clone(),
+                download_url: asset.browser_download_url.clone(),
             });
         }
     }
@@ -882,6 +918,20 @@ fn validate_release(
     })
 }
 
+fn is_ue4ss_runtime_asset_name(name: &str) -> bool {
+    let suffix = name
+        .strip_prefix("UE4SS-Palworld-")
+        .and_then(|value| value.strip_suffix(".zip"));
+    let versioned = suffix.is_some_and(|value| {
+        !value.is_empty()
+            && !value.to_ascii_lowercase().contains("zdev")
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+    });
+    name == "UE4SS-Palworld.zip" || versioned
+}
+
 fn parse_release_payload(body: &[u8], entry: CatalogEntry) -> Result<ReleaseMetadata, String> {
     if body.len() > MAX_RELEASE_RESPONSE_BYTES {
         return Err("release response exceeds the bounded size".to_owned());
@@ -889,6 +939,153 @@ fn parse_release_payload(body: &[u8], entry: CatalogEntry) -> Result<ReleaseMeta
     let release: GithubRelease =
         serde_json::from_slice(body).map_err(|error| format!("malformed release JSON: {error}"))?;
     validate_release(&release, entry)
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Ue4ssRuntimeAcquisition {
+    pub release_id: u64,
+    pub tag: String,
+    pub asset: RuntimeAssetEvidence,
+    pub archive_sha256: String,
+    pub bytes: Vec<u8>,
+}
+
+/// Read the fixed official runtime archive into bounded memory for manifest
+/// inspection.  Nothing is written to the target or to an installation cache.
+pub(crate) async fn fetch_ue4ss_runtime_asset() -> Result<Ue4ssRuntimeAcquisition, String> {
+    let client = build_http_client()?;
+    let release = fetch_latest_release(&client, CATALOG[1]).await?;
+    let asset = release
+        .runtime_asset
+        .clone()
+        .ok_or_else(|| "official UE4SS runtime asset is unavailable".to_owned())?;
+    validate_ue4ss_asset_url(&asset.download_url, &release.tag, &asset.name)?;
+    if asset.size <= 0 || asset.size as usize > MAX_ARCHIVE_RESPONSE_BYTES {
+        return Err("official UE4SS runtime archive exceeds the bounded size".to_owned());
+    }
+    let mut url = reqwest::Url::parse(&asset.download_url)
+        .map_err(|_| "runtime archive URL invalid".to_owned())?;
+    let mut redirect_hops = 0;
+    let response = loop {
+        let response = client
+            .get(url.clone())
+            .header(ACCEPT, "application/octet-stream")
+            .header(USER_AGENT, "PalGuard-PM12G/1")
+            .send()
+            .await
+            .map_err(|error| format!("runtime archive network failure: {error}"))?;
+        if response.status().is_redirection() {
+            redirect_hops += 1;
+            if redirect_hops > 4 {
+                return Err("runtime archive redirect limit exceeded".to_owned());
+            }
+            let location = response
+                .headers()
+                .get(LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .ok_or_else(|| "runtime archive redirect rejected".to_owned())?;
+            let next = response
+                .url()
+                .join(location)
+                .map_err(|_| "runtime archive redirect rejected".to_owned())?;
+            validate_ue4ss_redirect_url(&next)?;
+            url = next;
+            continue;
+        }
+        break response;
+    };
+    if !response.status().is_success() {
+        return Err(format!(
+            "runtime archive HTTP status {}",
+            response.status().as_u16()
+        ));
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_ARCHIVE_RESPONSE_BYTES as u64)
+    {
+        return Err("runtime archive exceeds the bounded size".to_owned());
+    }
+    let mut bytes = Vec::new();
+    let mut response = response;
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| format!("runtime archive read failure: {error}"))?
+    {
+        if bytes.len().saturating_add(chunk.len()) > MAX_ARCHIVE_RESPONSE_BYTES {
+            return Err("runtime archive exceeds the bounded size".to_owned());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if bytes.len() != asset.size as usize {
+        return Err("runtime archive declared size mismatch".to_owned());
+    }
+    let archive_sha256 = format!("{:x}", sha2::Sha256::digest(&bytes));
+    if let Some(digest) = asset.digest.as_deref() {
+        let Some(expected) = digest.strip_prefix("sha256:") else {
+            return Err("runtime asset digest is invalid".to_owned());
+        };
+        if !expected.eq_ignore_ascii_case(&archive_sha256) {
+            return Err("runtime archive digest mismatch".to_owned());
+        }
+    }
+    Ok(Ue4ssRuntimeAcquisition {
+        release_id: release.release_id,
+        tag: release.tag,
+        asset,
+        archive_sha256,
+        bytes,
+    })
+}
+
+const MAX_ARCHIVE_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+
+fn validate_ue4ss_asset_url(value: &str, tag: &str, asset_name: &str) -> Result<(), String> {
+    let url = reqwest::Url::parse(value).map_err(|_| "UE4SS asset URL is malformed".to_owned())?;
+    let segments = url
+        .path_segments()
+        .ok_or_else(|| "UE4SS asset URL has no path".to_owned())?
+        .collect::<Vec<_>>();
+    if url.scheme() != "https"
+        || url.host_str() != Some("github.com")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || segments.as_slice()
+            != [
+                "Okaetsu", "RE-UE4SS", "releases", "download", tag, asset_name,
+            ]
+    {
+        return Err("UE4SS asset URL is outside the approved GitHub release path".to_owned());
+    }
+    Ok(())
+}
+
+fn validate_ue4ss_redirect_url(url: &reqwest::Url) -> Result<(), String> {
+    let signed_host = matches!(
+        url.host_str(),
+        Some("objects.githubusercontent.com")
+            | Some("release-assets.githubusercontent.com")
+            | Some("github-releases.githubusercontent.com")
+    );
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || (url.query().is_some() && !signed_host)
+        || url.fragment().is_some()
+        || !matches!(
+            url.host_str(),
+            Some("github.com")
+                | Some("objects.githubusercontent.com")
+                | Some("release-assets.githubusercontent.com")
+                | Some("github-releases.githubusercontent.com")
+        )
+    {
+        return Err("runtime archive redirect rejected".to_owned());
+    }
+    Ok(())
 }
 
 fn has_duplicate_management_source_candidate(inventory: &InventoryResult) -> bool {
@@ -919,6 +1116,9 @@ mod tests {
                 RuntimeAssetEvidence {
                     name: "UE4SS-Palworld.zip".to_owned(),
                     size: 12,
+                    asset_id: 1,
+                    digest: None,
+                    download_url: "https://github.com/Okaetsu/RE-UE4SS/releases/download/2281fa31/UE4SS-Palworld.zip".to_owned(),
                 }
             }),
         }
@@ -1041,6 +1241,20 @@ mod tests {
             .unwrap()
             .runtime_asset
             .is_none());
+
+        dev.assets.push(GithubAsset {
+            id: 2,
+            name: "UE4SS-Palworld-g2281fa31.zip".to_owned(),
+            size: 10,
+            digest: Some(format!("sha256:{}", "a".repeat(64))),
+            browser_download_url: "https://github.com/Okaetsu/RE-UE4SS/releases/download/2281fa31/UE4SS-Palworld-g2281fa31.zip".to_owned(),
+        });
+        let runtime = validate_release(&dev, CATALOG[1])
+            .expect("versioned official runtime asset")
+            .runtime_asset
+            .expect("runtime asset");
+        assert_eq!(runtime.asset_id, 2);
+        assert_eq!(runtime.name, "UE4SS-Palworld-g2281fa31.zip");
     }
 
     #[test]

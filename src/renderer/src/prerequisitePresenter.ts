@@ -22,6 +22,57 @@ export interface PrerequisiteVersionReport {
   readonly diagnostics: readonly string[]
 }
 
+export interface Ue4ssManagementAssessment {
+  readonly schema: string
+  readonly installed: {
+    readonly state: PrerequisiteInstalledState
+    readonly version: string | null
+    readonly evidence: readonly string[]
+  }
+  readonly targetRequiredUe4ss: string | null
+  readonly targetStatus: 'MATCH' | 'CHANGE_REQUIRED' | 'UNKNOWN'
+  readonly officialPackage: {
+    readonly status: 'VERIFIED' | 'UNKNOWN'
+    readonly repository: string
+    readonly releaseId: number | null
+    readonly tag: string | null
+    readonly assetId: number | null
+    readonly assetName: string | null
+    readonly officialDigest: string | null
+    readonly archiveSha256: string | null
+    readonly namespace: string
+    readonly members: readonly {
+      readonly relativePath: string
+      readonly entryType: string
+      readonly uncompressedSize: number
+      readonly sha256: string
+    }[]
+    readonly error: string | null
+  }
+  readonly managementSource:
+    | 'PALGUARD_MANAGED'
+    | 'STEAM_WORKSHOP'
+    | 'EXTERNAL_OR_UNKNOWN'
+    | 'MANAGED_STATE_INVALID'
+    | 'NOT_DETECTED'
+  readonly files: readonly {
+    readonly relativePath: string
+    readonly classification:
+      | 'official-package evidence'
+      | 'protected mutable/user content'
+      | 'unknown/external content'
+    readonly packageMember: string | null
+    readonly evidence: string
+  }[]
+  readonly protectedContentCount: number
+  readonly unknownContentCount: number
+  readonly assessment: string
+  readonly blockers: readonly string[]
+  readonly applyAuthority: string
+  readonly ownership: string
+  readonly realEnvironmentWrites: number
+}
+
 export interface PrerequisiteVersionStatus {
   readonly component: string
   readonly managementSource:
