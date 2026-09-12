@@ -2995,6 +2995,7 @@ mod tests {
         crate::ScanResult {
             version: "test",
             target: "test",
+            root_identity: None,
             complete: true,
             observations: Vec::new(),
             diagnostics: Vec::new(),

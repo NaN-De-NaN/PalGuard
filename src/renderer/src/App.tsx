@@ -43,6 +43,8 @@ import {
   prerequisiteManagementSourceLabel,
   canManagePalSchema,
   palSchemaManagementBlockMessage,
+  palschemaAdoptionStatusLabel,
+  type PalSchemaAdoptionPlan,
   type PalSchemaReleaseEvidence,
   type PrerequisiteVersionReport
 } from './prerequisitePresenter.ts'
@@ -71,6 +73,12 @@ type PalSchemaCatalogViewState =
   | { readonly kind: 'idle' }
   | { readonly kind: 'loading' }
   | { readonly kind: 'success'; readonly releases: readonly PalSchemaReleaseEvidence[] }
+  | { readonly kind: 'failure'; readonly message: string }
+
+type PalSchemaAdoptionViewState =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'success'; readonly plan: PalSchemaAdoptionPlan }
   | { readonly kind: 'failure'; readonly message: string }
 
 type DiagnosticTone = 'info' | 'attention' | 'problem'
@@ -748,6 +756,9 @@ function App(): JSX.Element {
     kind: 'idle'
   })
   const [selectedPalSchemaReleaseId, setSelectedPalSchemaReleaseId] = useState<number | null>(null)
+  const [palSchemaAdoptionState, setPalSchemaAdoptionState] = useState<PalSchemaAdoptionViewState>({
+    kind: 'idle'
+  })
   const [previewItemId, setPreviewItemId] = useState<string | null>(null)
   const [manualPakWriteStates, setManualPakWriteStates] = useState<
     ReadonlyMap<string, ManualPakWriteUiState>
@@ -781,6 +792,7 @@ function App(): JSX.Element {
         setState({ kind: 'idle' })
         setReportExport({ kind: 'idle' })
         setPrerequisiteState({ kind: 'idle' })
+        setPalSchemaAdoptionState({ kind: 'idle' })
         setPreviewItemId(null)
         setManualPakWriteStates(new Map())
         setManualPakBatchSelectedIds(new Set())
@@ -806,6 +818,7 @@ function App(): JSX.Element {
       setPrerequisiteState({ kind: 'loading' })
       setPalSchemaCatalogState({ kind: 'idle' })
       setSelectedPalSchemaReleaseId(null)
+      setPalSchemaAdoptionState({ kind: 'idle' })
       setPreviewItemId(null)
       setManualPakWriteStates(new Map())
       setManualPakBatchSelectedIds(new Set())
@@ -841,6 +854,19 @@ function App(): JSX.Element {
       setSelectedPalSchemaReleaseId(releases[0]?.releaseId ?? null)
     } catch (error: unknown) {
       setPalSchemaCatalogState({ kind: 'failure', message: errorMessage(error) })
+    }
+  }
+
+  const assessPalSchemaAdoption = async (root: string): Promise<void> => {
+    if (palSchemaAdoptionState.kind === 'loading') return
+    setPalSchemaAdoptionState({ kind: 'loading' })
+    try {
+      const plan = await invoke<PalSchemaAdoptionPlan>('assess_palschema_adoption', {
+        request: { candidateRoot: root }
+      })
+      setPalSchemaAdoptionState({ kind: 'success', plan })
+    } catch (error: unknown) {
+      setPalSchemaAdoptionState({ kind: 'failure', message: errorMessage(error) })
     }
   }
 
@@ -1399,6 +1425,20 @@ function App(): JSX.Element {
                               <button
                                 className="button button-secondary"
                                 type="button"
+                                onClick={() =>
+                                  candidateRoot !== null && void assessPalSchemaAdoption(candidateRoot)
+                                }
+                                disabled={
+                                  candidateRoot === null || palSchemaAdoptionState.kind === 'loading'
+                                }
+                              >
+                                {palSchemaAdoptionState.kind === 'loading'
+                                  ? '管理移行を確認中…'
+                                  : '管理移行を確認'}
+                              </button>
+                              <button
+                                className="button button-secondary"
+                                type="button"
                                 disabled={!canManagePalSchema(item.managementSource)}
                                 title={
                                   palSchemaManagementBlockMessage(item.managementSource) ??
@@ -1418,6 +1458,49 @@ function App(): JSX.Element {
                                   : '別のバージョンを選択'}
                               </button>
                             </div>
+                            {palSchemaAdoptionState.kind === 'failure' && (
+                              <p className="prerequisite-error">
+                                管理移行のread-only assessmentに失敗しました。{' '}
+                                {palSchemaAdoptionState.message}
+                              </p>
+                            )}
+                            {palSchemaAdoptionState.kind === 'success' && (
+                              <div className="palschema-adoption-preview">
+                                <dl className="prerequisite-details">
+                                  <div>
+                                    <dt>判定</dt>
+                                    <dd>{palschemaAdoptionStatusLabel(palSchemaAdoptionState.plan.status)}</dd>
+                                  </div>
+                                  <div>
+                                    <dt>Edition</dt>
+                                    <dd>{palSchemaAdoptionState.plan.edition}</dd>
+                                  </div>
+                                  <div>
+                                    <dt>管理対象</dt>
+                                    <dd>{palSchemaAdoptionState.plan.managedFiles.length} files</dd>
+                                  </div>
+                                  <div>
+                                    <dt>保護</dt>
+                                    <dd>
+                                      {palSchemaAdoptionState.plan.protectedPrefixes.join(', ')}
+                                    </dd>
+                                  </div>
+                                </dl>
+                                {palSchemaAdoptionState.plan.matchedRelease !== null && (
+                                  <p className="prerequisite-note">
+                                    検出したバージョン: {palSchemaAdoptionState.plan.matchedRelease.tag}（公式Regular版と完全一致）
+                                  </p>
+                                )}
+                                {palSchemaAdoptionState.plan.blockers.length > 0 && (
+                                  <p className="prerequisite-error">
+                                    blocker: {palSchemaAdoptionState.plan.blockers.join(', ')}
+                                  </p>
+                                )}
+                                <p className="prerequisite-note">
+                                  この画面はassessment/Previewのみです。production adoption writeは未公開です。
+                                </p>
+                              </div>
+                            )}
                             {palSchemaManagementBlockMessage(item.managementSource) !== null && (
                               <p className="prerequisite-error">
                                 {palSchemaManagementBlockMessage(item.managementSource)}

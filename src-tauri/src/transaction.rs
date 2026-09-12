@@ -729,11 +729,142 @@ pub(crate) fn query_ntfs_identity(file: &File) -> io::Result<NtfsFileIdentity> {
     })
 }
 
+/// Return the same complete `FILE_ID_INFO` identity representation emitted by
+/// the B5 native observer.  This deliberately does not derive identity from
+/// the legacy `GetFileInformationByHandle` fields above: the assessment must
+/// compare the complete volume-plus-128-bit pair under the same Windows API
+/// contract as the scan proof.
+fn format_file_id_info_identity(
+    volume_serial_number: u64,
+    identifier: &[u8; 16],
+) -> io::Result<String> {
+    if volume_serial_number == 0 || identifier.iter().all(|byte| *byte == 0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "incomplete FILE_ID_INFO identity",
+        ));
+    }
+    let file_id128 = identifier
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    Ok(format!(
+        r#"{{"volumeSerialNumber":"{:016x}","fileId128":"{}"}}"#,
+        volume_serial_number, file_id128
+    ))
+}
+
+#[cfg(windows)]
+pub(crate) fn file_id_info_identity(file: &File) -> io::Result<String> {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+
+    #[repr(C)]
+    struct FileId128 {
+        identifier: [u8; 16],
+    }
+    #[repr(C)]
+    struct FileIdInfo {
+        volume_serial_number: u64,
+        file_id: FileId128,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFileInformationByHandleEx(
+            file: *mut c_void,
+            information_class: u32,
+            buffer: *mut c_void,
+            buffer_size: u32,
+        ) -> i32;
+    }
+
+    let mut first_identity = None;
+    for _ in 0..2 {
+        let mut info = std::mem::MaybeUninit::<FileIdInfo>::zeroed();
+        // `FileIdInfo` is information class 18 in FILE_INFO_BY_HANDLE_CLASS.
+        // SAFETY: `info` is writable and exactly sized for the requested
+        // class; `file` owns the handle for the duration of this call.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle().cast(),
+                18,
+                info.as_mut_ptr().cast(),
+                std::mem::size_of::<FileIdInfo>() as u32,
+            )
+        } != 0;
+        if !ok {
+            return Err(io::Error::last_os_error());
+        }
+        let info = unsafe { info.assume_init() };
+        let identity =
+            format_file_id_info_identity(info.volume_serial_number, &info.file_id.identifier)?;
+        if first_identity
+            .as_ref()
+            .is_some_and(|first| first != &identity)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "FILE_ID_INFO identity changed",
+            ));
+        }
+        first_identity = Some(identity);
+    }
+    first_identity.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing identity"))
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct FileIdInfoIdentityEvidence {
+    volume_serial_number: String,
+    file_id128: String,
+}
+
+fn valid_lower_hex(value: &str, length: usize) -> bool {
+    value.len() == length
+        && value.bytes().any(|byte| byte != b'0')
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Normalize a B5 identity before it crosses into the fresh filesystem
+/// observation.  B5 is already backend-validated, but comparing serialized
+/// JSON text would make field ordering an accidental identity condition.
+/// This parser keeps the complete volume-plus-128-bit pair and rejects every
+/// malformed or incomplete representation instead of weakening the gate.
+pub(crate) fn canonical_file_id_info_identity(value: &str) -> io::Result<String> {
+    let evidence: FileIdInfoIdentityEvidence = serde_json::from_str(value)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid FILE_ID_INFO identity"))?;
+    if !valid_lower_hex(&evidence.volume_serial_number, 16)
+        || !valid_lower_hex(&evidence.file_id128, 32)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "incomplete FILE_ID_INFO identity",
+        ));
+    }
+    serde_json::to_string(&evidence).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "FILE_ID_INFO identity serialization failed",
+        )
+    })
+}
+
 #[cfg(not(windows))]
 pub(crate) fn query_ntfs_identity(_file: &File) -> io::Result<NtfsFileIdentity> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "PM-13 requires Windows NTFS",
+    ))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn file_id_info_identity(_file: &File) -> io::Result<String> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "B5 FILE_ID_INFO requires Windows",
     ))
 }
 
@@ -3193,6 +3324,38 @@ fn commit_seal_is_valid(
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn b5_file_id_info_identity_uses_canonical_pair_format() {
+        let identifier = [
+            0x1e, 0x7c, 0x04, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00,
+        ];
+        assert_eq!(
+            format_file_id_info_identity(0x01dafe0bbf176dd0, &identifier).unwrap(),
+            r#"{"volumeSerialNumber":"01dafe0bbf176dd0","fileId128":"1e7c0400000003000000000000000000"}"#
+        );
+        assert!(format_file_id_info_identity(0, &identifier).is_err());
+        assert!(format_file_id_info_identity(1, &[0; 16]).is_err());
+    }
+
+    #[test]
+    fn b5_identity_normalization_compares_structure_not_json_field_order() {
+        let reordered = r#"{"fileId128":"1e7c0400000003000000000000000000","volumeSerialNumber":"01dafe0bbf176dd0"}"#;
+        assert_eq!(
+            canonical_file_id_info_identity(reordered).unwrap(),
+            r#"{"volumeSerialNumber":"01dafe0bbf176dd0","fileId128":"1e7c0400000003000000000000000000"}"#
+        );
+        assert!(canonical_file_id_info_identity(
+            r#"{"volumeSerialNumber":"01dafe0bbf176dd0","fileId128":"1E7C0400000003000000000000000000"}"#
+        )
+        .is_err());
+        assert!(canonical_file_id_info_identity(
+            r#"{"volumeSerialNumber":"01dafe0bbf176dd0","fileId128":"1e7c0400000003000000000000000000","marker":true}"#
+        )
+        .is_err());
+    }
+
     fn lab() -> PathBuf {
         let r = std::env::temp_dir().join(format!(
             "palguard-pm10-{}",

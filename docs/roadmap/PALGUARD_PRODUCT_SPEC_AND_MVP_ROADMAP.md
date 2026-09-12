@@ -1435,7 +1435,40 @@ hidden from normal UI.
 
 ```text
 PM-12D: PASS / CLOSED
-Next: GO_COMMIT_PM12D_CLOSURE
+Next: separate authorization/design required
+```
+
+### PM-12E — Existing PalSchema Safe Adoption
+
+```text
+PM12E_PALSCHEMA_SAFE_ADOPTION_PASS / CLOSED
+PM12E_HUMAN_REVIEW_PASS
+PalSchema: EXTERNAL_OR_UNKNOWN
+Installed version: VERSION_UNKNOWN
+Latest official release observed: 0.6.71
+Official exact release match: NONE
+Edition: UNKNOWN
+Managed files: 0
+PALGUARD_MANAGED authority: NOT GRANTED
+Real Adoption: NOT AUTHORIZED
+Real Environment Writes: 0
+```
+
+PM-12E implemented the Existing PalSchema Safe Adoption assessment and
+completed the synthetic ownership handoff proof. Human Review PASS records that
+the real installation remained `EXTERNAL_OR_UNKNOWN` and no exact official
+release match existed; therefore adoption remained safely blocked. It does not
+mean that adoption was possible, and no ownership or write authority was
+granted. The assessment is read-only; target-side markers alone never grant
+authority, trusted app-data provenance and fresh Windows identity validation
+are required, and stale, mismatched, reparse, forged, unknown/unsafe runtime,
+or genuine unknown namespace evidence remains fail-closed. Production adoption
+write surface remains unpublished. FIX1/FIX2/FIX3 are integrated PM-12E fix
+history, not independent Stages.
+
+```text
+PM-12E: CLOSED
+Next: separate authorization/design required
 ```
 
 Deferred UX polish (no Stage assigned; implementation deferred):
@@ -1539,7 +1572,7 @@ PM-12 Safe lifecycle expansion
 | Transaction foundation | Backup/verify/rollback exists | Supported path proven; broader expansion remains scoped | PASS / CLOSED |
 | First supported write | One bounded lifecycle operation available | Explicit/transactional | PASS / CLOSED |
 | Manual PAK batch enable/disable | Exact two-target transactional batch proven | Explicit/transactional | PASS / CLOSED |
-| Safe MOD lifecycle expansion | Additional supported lifecycle operations | Explicit/transactional | **ACTIVE; PM-12A PASS / CLOSED; PM-12B PASS / CLOSED; PM-12C PASS / CLOSED; PM-12D PASS / CLOSED** |
+| Safe MOD lifecycle expansion | Additional supported lifecycle operations | Explicit/transactional | **ACTIVE; PM-12A PASS / CLOSED; PM-12B PASS / CLOSED; PM-12C PASS / CLOSED; PM-12D PASS / CLOSED; PM-12E PASS / CLOSED** |
 | Safe MOD Manager | Supported lifecycle operations available | Explicit/transactional | Long-term |
 
 ---
@@ -1570,11 +1603,12 @@ PM-12 Safe lifecycle expansion
 The current PM-12 Stage remains active. PM-12B is closed on its exact,
 transaction-created target proof. PM-12C is closed as read-only prerequisite
 version intelligence after Human Review. PM-12D is closed on its synthetic
-PalSchema managed version transaction proof after Human Review. No new Stage is
-assigned:
+PalSchema managed version transaction proof, and PM-12E is closed after the
+read-only Existing PalSchema Safe Adoption assessment and Human Review. No new
+Stage is assigned:
 
 ```text
-PM12D_PALSCHEMA_MANAGED_VERSION_TRANSACTION_PASS / CLOSED
+PM12E_PALSCHEMA_SAFE_ADOPTION_PASS / CLOSED
 ```
 
 The Stage should stop when the user can understand:
@@ -1588,10 +1622,10 @@ what remains uncertain
 
 It must not auto-repair PalSchema or change the real Palworld environment.
 
-The next authorized decision is:
+Any next adoption work requires separate authorization/design:
 
 ```text
-GO_COMMIT_PM12D_CLOSURE
+SEPARATE_AUTHORIZATION_DESIGN_REQUIRED
 ```
 
 After PM-12, the default planned sequence is:

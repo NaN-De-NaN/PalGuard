@@ -47,6 +47,7 @@ export interface Observation {
 export interface ScanResult {
   readonly version: string
   readonly target: string
+  readonly rootIdentity?: string | null
   readonly complete: boolean
   readonly observations: readonly Observation[]
   readonly diagnostics: readonly string[]

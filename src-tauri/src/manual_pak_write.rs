@@ -227,7 +227,14 @@ fn metadata_is_reparse(metadata: &std::fs::Metadata) -> bool {
 enum ProcessState {
     Stopped,
     Running,
-    Unverified,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RuntimeSafetyState {
+    Stopped,
+    Running,
+    Unknown,
 }
 
 fn process_state() -> ProcessState {
@@ -242,14 +249,14 @@ fn process_state() -> ProcessState {
             .stdout(std::process::Stdio::piped())
             .spawn();
         let Ok(mut child) = child else {
-            return ProcessState::Unverified;
+            return ProcessState::Unknown;
         };
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             match child.try_wait() {
                 Ok(Some(status)) => {
                     if !status.success() {
-                        return ProcessState::Unverified;
+                        return ProcessState::Unknown;
                     }
                     break;
                 }
@@ -257,13 +264,13 @@ fn process_state() -> ProcessState {
                 Ok(None) => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return ProcessState::Unverified;
+                    return ProcessState::Unknown;
                 }
-                Err(_) => return ProcessState::Unverified,
+                Err(_) => return ProcessState::Unknown,
             }
         }
         let Some(mut stdout) = child.stdout.take() else {
-            return ProcessState::Unverified;
+            return ProcessState::Unknown;
         };
         let mut bytes = Vec::new();
         if stdout
@@ -273,7 +280,7 @@ fn process_state() -> ProcessState {
             .is_err()
             || bytes.len() > 256 * 1024
         {
-            return ProcessState::Unverified;
+            return ProcessState::Unknown;
         }
         let listing = String::from_utf8_lossy(&bytes);
         let names = [
@@ -295,7 +302,7 @@ fn process_state() -> ProcessState {
     }
     #[cfg(not(windows))]
     {
-        ProcessState::Unverified
+        ProcessState::Unknown
     }
 }
 
@@ -303,7 +310,15 @@ pub(crate) fn process_blocker() -> Option<String> {
     match process_state() {
         ProcessState::Stopped => None,
         ProcessState::Running => Some("WRITE_BLOCKED_GAME_RUNNING".into()),
-        ProcessState::Unverified => Some("WRITE_BLOCKED_PROCESS_STATE_UNVERIFIED".into()),
+        ProcessState::Unknown => Some("WRITE_BLOCKED_PROCESS_STATE_UNVERIFIED".into()),
+    }
+}
+
+pub(crate) fn runtime_safety_state() -> RuntimeSafetyState {
+    match process_state() {
+        ProcessState::Stopped => RuntimeSafetyState::Stopped,
+        ProcessState::Running => RuntimeSafetyState::Running,
+        ProcessState::Unknown => RuntimeSafetyState::Unknown,
     }
 }
 

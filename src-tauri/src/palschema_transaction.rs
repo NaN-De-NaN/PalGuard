@@ -39,6 +39,8 @@ pub(crate) enum ManagementSource {
     SteamWorkshop,
     #[serde(rename = "EXTERNAL_OR_UNKNOWN")]
     ExternalOrUnknown,
+    #[serde(rename = "MANAGED_STATE_INVALID")]
+    ManagedStateInvalid,
     #[serde(rename = "NOT_DETECTED")]
     NotDetected,
 }
@@ -82,6 +84,105 @@ pub(crate) struct ManagedManifest {
     pub files: Vec<ManagedFile>,
 }
 
+/// The only target-side paths PalGuard may classify as user/runtime content.
+/// These prefixes are evidence-backed exclusions from package ownership; they
+/// never become delete, replace, or rename authority.
+const PROTECTED_USER_PREFIXES: &[&str] = &[
+    "PalSchema/mods/",
+    "PalSchema/config/",
+    "PalSchema/generated/",
+    "PalSchema/cache/",
+    "PalSchema/logs/",
+];
+const PROTECTED_USER_FILES: &[&str] = &["PalSchema/config.json"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub(crate) enum AdoptionAssessmentStatus {
+    AdoptableExactMatch,
+    NoExactReleaseMatch,
+    AmbiguousReleaseMatch,
+    UnsupportedEdition,
+    WorkshopManaged,
+    UnsafeTarget,
+    ManagedStateInvalid,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub(crate) enum PalSchemaEdition {
+    Regular,
+    Dev,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct AdoptionReleaseIdentity {
+    pub release_id: u64,
+    pub tag: String,
+    pub asset_id: u64,
+    pub asset_name: String,
+    pub asset_sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PalSchemaAdoptionRecord {
+    pub schema: String,
+    pub operation_id: String,
+    pub installation_root_identity: String,
+    pub palschema_root_identity: String,
+    pub repository: String,
+    pub release: AdoptionReleaseIdentity,
+    pub managed_manifest_sha256: String,
+    pub managed_files: Vec<ManagedFile>,
+    pub protected_prefixes: Vec<String>,
+    pub baseline_backup_identity: String,
+    pub baseline_backup_manifest_sha256: String,
+    pub baseline_backup_files: Vec<ManagedFile>,
+    pub committed_state: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PalSchemaAdoptionPlan {
+    pub schema: String,
+    pub operation_id: String,
+    pub installation_root_identity: Option<String>,
+    pub palschema_root_identity: Option<String>,
+    pub current_management_source: String,
+    pub post_adoption_management_source: String,
+    pub status: AdoptionAssessmentStatus,
+    pub edition: PalSchemaEdition,
+    pub matched_release: Option<AdoptionReleaseIdentity>,
+    pub managed_files: Vec<ManagedFile>,
+    pub protected_prefixes: Vec<String>,
+    pub protected_files: Vec<String>,
+    pub unknown_blocking_files: Vec<String>,
+    pub baseline_backup_targets: Vec<String>,
+    pub runtime_state: String,
+    pub approval_required: bool,
+    pub blockers: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PalSchemaReleasePackage {
+    pub release: PalSchemaReleaseEvidence,
+    pub package: PackageManifest,
+    pub archive_sha256: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RuntimeSafetyState {
+    Stopped,
+    Running,
+    Unknown,
+}
+
+const ADOPTION_SCHEMA: &str = "palguard.pm12e.adoption.v1";
+const ADOPTION_RECORD_NAME: &str = "palschema-adoption-record.json";
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TransitionOperation {
@@ -106,7 +207,7 @@ pub(crate) struct VersionTransitionPlan {
     pub approval_required: bool,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AcquisitionIdentity {
     pub repository: String,
@@ -166,9 +267,10 @@ pub(crate) fn classify_management_source(root: &Path) -> ManagementSource {
     let marker = managed_manifest_path(root);
     match fs::symlink_metadata(&marker) {
         Ok(metadata) if metadata.is_file() && !is_reparse(&metadata) => {
-            if read_managed_manifest(&marker).is_ok() {
-                return ManagementSource::PalGuardManaged;
-            }
+            // The target marker is correlation evidence only.  It is
+            // forgeable/copyable and therefore cannot publish management
+            // authority without the app-data adoption record.
+            let _ = read_managed_manifest(&marker);
             return ManagementSource::ExternalOrUnknown;
         }
         Ok(_) => return ManagementSource::ExternalOrUnknown,
@@ -204,7 +306,7 @@ pub(crate) fn manifest_for_package(
         files: package
             .entries
             .iter()
-            .filter(|entry| entry.entry_type == "FILE")
+            .filter(|entry| entry.entry_type == "FILE" && !is_protected_path(&entry.relative_path))
             .map(|entry| ManagedFile {
                 relative_path: entry.relative_path.clone(),
                 size: entry.uncompressed_size,
@@ -212,6 +314,24 @@ pub(crate) fn manifest_for_package(
             })
             .collect(),
     }
+}
+
+fn is_protected_path(path: &str) -> bool {
+    let folded = path.to_ascii_lowercase();
+    PROTECTED_USER_FILES
+        .iter()
+        .any(|file| folded == file.to_ascii_lowercase())
+        || PROTECTED_USER_PREFIXES.iter().any(|prefix| {
+            folded == prefix.trim_end_matches('/').to_ascii_lowercase()
+                || folded.starts_with(&prefix.to_ascii_lowercase())
+        })
+}
+
+fn protected_prefixes() -> Vec<String> {
+    PROTECTED_USER_PREFIXES
+        .iter()
+        .map(|prefix| (*prefix).to_owned())
+        .collect()
 }
 
 pub(crate) fn inspect_palschema_zip(bytes: &[u8]) -> Result<PackageManifest, String> {
@@ -679,9 +799,12 @@ pub(crate) fn build_transition_plan(
             return Err("ASSET_DIGEST_INVALID".to_owned());
         }
     }
-    if classify_management_source(root) != ManagementSource::PalGuardManaged {
-        return Err("EXTERNAL_OR_UNKNOWN_MANAGEMENT_SOURCE".to_owned());
-    }
+    // PM-12D synthetic transitions use an in-fixture manifest as their
+    // explicit pre-state.  This is not the real-target authority classifier;
+    // production authority is checked only through trusted app-data
+    // provenance by `classify_management_source_with_provenance`.
+    read_managed_manifest(&managed_manifest_path(root))
+        .map_err(|_| "EXTERNAL_OR_UNKNOWN_MANAGEMENT_SOURCE".to_owned())?;
     validate_current_files(root, current)?;
     let current_files = current
         .files
@@ -689,11 +812,9 @@ pub(crate) fn build_transition_plan(
         .map(|file| (file.relative_path.clone(), file))
         .collect::<HashMap<_, _>>();
     let existing = list_files(root)?;
-    let selected_files = package
-        .entries
-        .iter()
-        .filter(|entry| entry.entry_type == "FILE")
-        .map(|entry| (entry.relative_path.clone(), entry))
+    let selected_files = package_owned_files(package)?
+        .into_iter()
+        .map(|file| (file.relative_path.clone(), file))
         .collect::<HashMap<_, _>>();
     let mut operations = Vec::new();
     let mut preserve_paths = Vec::new();
@@ -769,7 +890,7 @@ pub(crate) fn build_transition_plan(
             .values()
             .map(|entry| ManagedFile {
                 relative_path: entry.relative_path.clone(),
-                size: entry.uncompressed_size,
+                size: entry.size,
                 sha256: entry.sha256.clone(),
             })
             .collect(),
@@ -887,6 +1008,828 @@ pub(crate) fn read_managed_manifest(path: &Path) -> Result<ManagedManifest, Stri
     }
     validate_manifest_file_set(&manifest.files)?;
     Ok(manifest)
+}
+
+fn management_source_name(source: ManagementSource) -> String {
+    match source {
+        ManagementSource::PalGuardManaged => "PALGUARD_MANAGED",
+        ManagementSource::SteamWorkshop => "STEAM_WORKSHOP",
+        ManagementSource::ExternalOrUnknown => "EXTERNAL_OR_UNKNOWN",
+        ManagementSource::ManagedStateInvalid => "MANAGED_STATE_INVALID",
+        ManagementSource::NotDetected => "NOT_DETECTED",
+    }
+    .to_owned()
+}
+
+fn adoption_record_path(app_data: &Path) -> PathBuf {
+    app_data
+        .join("palschema-adoption-v1")
+        .join(ADOPTION_RECORD_NAME)
+}
+
+fn adoption_backup_directory(app_data: &Path, operation_id: &str) -> Result<PathBuf, String> {
+    if operation_id.is_empty()
+        || operation_id.len() > 96
+        || !operation_id
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
+    {
+        return Err("INVALID_ADOPTION_OPERATION_ID".to_owned());
+    }
+    Ok(app_data
+        .join("palschema-adoption-v1")
+        .join(operation_id)
+        .join("backup"))
+}
+
+fn managed_files_digest(files: &[ManagedFile]) -> Result<String, String> {
+    let bytes = serde_json::to_vec(files).map_err(|_| "MANAGED_MANIFEST_HASH_FAILED".to_owned())?;
+    Ok(digest_hex(&Sha256::digest(bytes)))
+}
+
+fn verified_directory_identity(path: &Path) -> Result<String, String> {
+    let (handle, _) = crate::transaction::open_verified_directory(path)?;
+    crate::transaction::file_id_info_identity(&handle)
+        .map_err(|_| "UNSUPPORTED_FILESYSTEM".to_owned())
+}
+
+fn validate_release_identity(
+    release: &PalSchemaReleaseEvidence,
+) -> Result<AdoptionReleaseIdentity, String> {
+    let asset = release
+        .asset
+        .as_ref()
+        .ok_or_else(|| "UNSUPPORTED_EDITION".to_owned())?;
+    if release.repository != REPOSITORY
+        || release.release_id == 0
+        || release.draft
+        || release.prerelease
+        || asset.asset_id == 0
+        || asset.name != format!("PalSchema_{}.zip", release.tag)
+    {
+        return Err("UNSUPPORTED_EDITION".to_owned());
+    }
+    let digest = asset
+        .digest
+        .as_deref()
+        .and_then(|value| value.strip_prefix("sha256:"))
+        .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .ok_or_else(|| "ASSET_DIGEST_UNAVAILABLE".to_owned())?;
+    Ok(AdoptionReleaseIdentity {
+        release_id: release.release_id,
+        tag: release.tag.clone(),
+        asset_id: asset.asset_id,
+        asset_name: asset.name.clone(),
+        asset_sha256: digest.to_ascii_lowercase(),
+    })
+}
+
+fn package_owned_files(package: &PackageManifest) -> Result<Vec<ManagedFile>, String> {
+    validate_package_layout(&package.entries)?;
+    let mut files = package
+        .entries
+        .iter()
+        .filter(|entry| entry.entry_type == "FILE" && !is_protected_path(&entry.relative_path))
+        .map(|entry| ManagedFile {
+            relative_path: entry.relative_path.clone(),
+            size: entry.uncompressed_size,
+            sha256: entry.sha256.clone(),
+        })
+        .collect::<Vec<_>>();
+    validate_manifest_file_set(&files)?;
+    files.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
+    Ok(files)
+}
+
+fn list_installed_palschema_files(
+    palschema_root: &Path,
+) -> Result<(Vec<ManagedFile>, Vec<String>, Vec<String>), String> {
+    const MAX_ENTRIES: usize = 512;
+    const MAX_DEPTH: usize = 32;
+    const MAX_BYTES: u64 = 32 * 1024 * 1024;
+    let mut all_paths = HashSet::new();
+    let mut owned = Vec::new();
+    let mut protected = Vec::new();
+    let mut unknown = Vec::new();
+    let mut bytes = 0_u64;
+
+    fn walk(
+        root: &Path,
+        directory: &Path,
+        all_paths: &mut HashSet<String>,
+        owned: &mut Vec<ManagedFile>,
+        protected: &mut Vec<String>,
+        unknown: &mut Vec<String>,
+        bytes: &mut u64,
+        depth: usize,
+    ) -> Result<(), String> {
+        if depth > MAX_DEPTH {
+            return Err("TARGET_DEPTH_LIMIT".to_owned());
+        }
+        for entry in fs::read_dir(directory).map_err(|_| "TARGET_READ_FAILED".to_owned())? {
+            let entry = entry.map_err(|_| "TARGET_READ_FAILED".to_owned())?;
+            let path = entry.path();
+            let metadata =
+                fs::symlink_metadata(&path).map_err(|_| "TARGET_READ_FAILED".to_owned())?;
+            if is_reparse(&metadata) {
+                return Err("REPARSE_TARGET".to_owned());
+            }
+            let suffix = path
+                .strip_prefix(root)
+                .map_err(|_| "TARGET_PATH_INVALID".to_owned())?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let relative = format!("PalSchema/{suffix}");
+            if relative.len() > MAX_PATH_LENGTH || !all_paths.insert(relative.to_ascii_lowercase())
+            {
+                return Err("CASE_COLLISION".to_owned());
+            }
+            if all_paths.len() > MAX_ENTRIES {
+                return Err("TARGET_ENTRY_LIMIT".to_owned());
+            }
+            if metadata.is_dir() {
+                walk(
+                    root,
+                    &path,
+                    all_paths,
+                    owned,
+                    protected,
+                    unknown,
+                    bytes,
+                    depth + 1,
+                )?;
+                continue;
+            }
+            if !metadata.is_file() {
+                return Err("UNKNOWN_TARGET_ENTRY".to_owned());
+            }
+            if metadata.len() > MAX_ENTRY_FILE_BYTES
+                || (*bytes)
+                    .checked_add(metadata.len())
+                    .is_none_or(|value| value > MAX_BYTES)
+            {
+                return Err("TARGET_SIZE_LIMIT".to_owned());
+            }
+            *bytes += metadata.len();
+            let digest = digest_file(&path).map_err(|_| "TARGET_READ_FAILED".to_owned())?;
+            if is_protected_path(&relative) {
+                protected.push(relative);
+            } else if relative.eq_ignore_ascii_case(&format!("PalSchema/{MANAGED_MANIFEST}")) {
+                // A target marker is correlation evidence, not package content.
+            } else {
+                owned.push(ManagedFile {
+                    relative_path: relative,
+                    size: metadata.len(),
+                    sha256: digest,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    walk(
+        palschema_root,
+        palschema_root,
+        &mut all_paths,
+        &mut owned,
+        &mut protected,
+        &mut unknown,
+        &mut bytes,
+        0,
+    )?;
+    // The installed tree has no package manifest to distinguish an unknown
+    // path.  The caller supplies the exact package-owned set and fills this
+    // list by set subtraction, while protected content is always preserved.
+    owned.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
+    protected.sort();
+    unknown.sort();
+    Ok((owned, protected, unknown))
+}
+
+fn match_exact_release(
+    installed: &[ManagedFile],
+    candidates: &[PalSchemaReleasePackage],
+) -> Result<(AdoptionReleaseIdentity, Vec<ManagedFile>), AdoptionAssessmentStatus> {
+    let mut matches = Vec::new();
+    for candidate in candidates {
+        let is_dev_asset = candidate
+            .release
+            .asset
+            .as_ref()
+            .is_some_and(|asset| asset.name.ends_with("_Dev.zip"));
+        let identity = match validate_release_identity(&candidate.release) {
+            Ok(identity) => identity,
+            Err(_) => {
+                if is_dev_asset
+                    && package_owned_files(&candidate.package)
+                        .ok()
+                        .is_some_and(|expected| expected == installed)
+                {
+                    return Err(AdoptionAssessmentStatus::UnsupportedEdition);
+                }
+                continue;
+            }
+        };
+        let expected = match package_owned_files(&candidate.package) {
+            Ok(files) => files,
+            Err(_) => continue,
+        };
+        if candidate
+            .archive_sha256
+            .eq_ignore_ascii_case(&identity.asset_sha256)
+            && expected_files_are_present(installed, &expected)
+        {
+            matches.push((identity, expected));
+        }
+    }
+    if matches.len() == 1 {
+        return Ok(matches.remove(0));
+    }
+    if matches.len() > 1 {
+        return Err(AdoptionAssessmentStatus::AmbiguousReleaseMatch);
+    }
+    Err(AdoptionAssessmentStatus::NoExactReleaseMatch)
+}
+
+fn expected_files_are_present(installed: &[ManagedFile], expected: &[ManagedFile]) -> bool {
+    expected.iter().all(|expected_file| {
+        installed.iter().any(|installed_file| {
+            installed_file.relative_path == expected_file.relative_path
+                && installed_file.size == expected_file.size
+                && installed_file.sha256 == expected_file.sha256
+        })
+    })
+}
+
+/// Assessment is deliberately pure with respect to the PalSchema target. It
+/// only opens and hashes bounded entries, then returns a plan whose approval
+/// bit is informational. No target marker, backup, or provenance is written.
+pub(crate) fn assess_palschema_adoption(
+    installation_root: &Path,
+    app_data: Option<&Path>,
+    candidates: &[PalSchemaReleasePackage],
+    workshop_managed: bool,
+    runtime_running: bool,
+) -> PalSchemaAdoptionPlan {
+    assess_palschema_adoption_bound_with_runtime(
+        installation_root,
+        app_data,
+        candidates,
+        workshop_managed,
+        if runtime_running {
+            RuntimeSafetyState::Running
+        } else {
+            RuntimeSafetyState::Stopped
+        },
+        None,
+    )
+}
+
+pub(crate) fn assess_palschema_adoption_bound(
+    installation_root: &Path,
+    app_data: Option<&Path>,
+    candidates: &[PalSchemaReleasePackage],
+    workshop_managed: bool,
+    runtime_running: bool,
+    validated_root_identity: Option<&str>,
+) -> PalSchemaAdoptionPlan {
+    assess_palschema_adoption_bound_with_runtime(
+        installation_root,
+        app_data,
+        candidates,
+        workshop_managed,
+        if runtime_running {
+            RuntimeSafetyState::Running
+        } else {
+            RuntimeSafetyState::Stopped
+        },
+        validated_root_identity,
+    )
+}
+
+pub(crate) fn assess_palschema_adoption_bound_with_runtime(
+    installation_root: &Path,
+    app_data: Option<&Path>,
+    candidates: &[PalSchemaReleasePackage],
+    workshop_managed: bool,
+    runtime_state: RuntimeSafetyState,
+    validated_root_identity: Option<&str>,
+) -> PalSchemaAdoptionPlan {
+    let operation_id = format!(
+        "pm12e-assess-{}",
+        STAGING_COUNTER.fetch_add(1, Ordering::Relaxed)
+    );
+    let palschema_root = installation_root
+        .join("Pal")
+        .join("Binaries")
+        .join("Win64")
+        .join("ue4ss")
+        .join("Mods")
+        .join("PalSchema");
+    let identities = verified_directory_identity(installation_root).and_then(|root_identity| {
+        if validated_root_identity.is_some_and(|expected| expected != root_identity.as_str()) {
+            return Err("ROOT_IDENTITY_CHANGED".to_owned());
+        }
+        verified_directory_identity(&palschema_root)
+            .map(|palschema_identity| (root_identity, palschema_identity))
+    });
+    let (installation_root_identity, palschema_root_identity) = match identities {
+        Ok(value) => (Some(value.0), Some(value.1)),
+        Err(_) => {
+            return PalSchemaAdoptionPlan {
+                schema: ADOPTION_SCHEMA.to_owned(),
+                operation_id,
+                installation_root_identity: None,
+                palschema_root_identity: None,
+                current_management_source: "EXTERNAL_OR_UNKNOWN".to_owned(),
+                post_adoption_management_source: "EXTERNAL_OR_UNKNOWN".to_owned(),
+                status: AdoptionAssessmentStatus::UnsafeTarget,
+                edition: PalSchemaEdition::Unknown,
+                matched_release: None,
+                managed_files: Vec::new(),
+                protected_prefixes: protected_prefixes(),
+                protected_files: Vec::new(),
+                unknown_blocking_files: Vec::new(),
+                baseline_backup_targets: Vec::new(),
+                runtime_state: runtime_state_name(runtime_state).to_owned(),
+                approval_required: true,
+                blockers: adoption_runtime_blockers(
+                    runtime_state,
+                    vec!["ROOT_OR_PALSCHEMA_IDENTITY_UNVERIFIED".to_owned()],
+                ),
+            };
+        }
+    };
+    let (installed, protected, _) = match list_installed_palschema_files(&palschema_root) {
+        Ok(value) => value,
+        Err(error) => {
+            return PalSchemaAdoptionPlan {
+                schema: ADOPTION_SCHEMA.to_owned(),
+                operation_id,
+                installation_root_identity,
+                palschema_root_identity,
+                current_management_source: "EXTERNAL_OR_UNKNOWN".to_owned(),
+                post_adoption_management_source: "EXTERNAL_OR_UNKNOWN".to_owned(),
+                status: AdoptionAssessmentStatus::UnsafeTarget,
+                edition: PalSchemaEdition::Unknown,
+                matched_release: None,
+                managed_files: Vec::new(),
+                protected_prefixes: protected_prefixes(),
+                protected_files: Vec::new(),
+                unknown_blocking_files: Vec::new(),
+                baseline_backup_targets: Vec::new(),
+                runtime_state: runtime_state_name(runtime_state).to_owned(),
+                approval_required: true,
+                blockers: adoption_runtime_blockers(runtime_state, vec![error]),
+            };
+        }
+    };
+    let current_source = app_data
+        .map(|data| classify_management_source_with_provenance(installation_root, data))
+        .unwrap_or(ManagementSource::ExternalOrUnknown);
+    let mut blockers = Vec::new();
+    if workshop_managed {
+        blockers.push("ADOPTION_BLOCKED_STEAM_WORKSHOP".to_owned());
+    }
+    let mut status = if workshop_managed {
+        AdoptionAssessmentStatus::WorkshopManaged
+    } else {
+        AdoptionAssessmentStatus::NoExactReleaseMatch
+    };
+    let mut edition = PalSchemaEdition::Unknown;
+    let mut matched_release = None;
+    let mut managed_files = Vec::new();
+    if !workshop_managed {
+        match match_exact_release(&installed, candidates) {
+            Ok((identity, files)) => {
+                edition = PalSchemaEdition::Regular;
+                matched_release = Some(identity);
+                managed_files = files;
+                status = AdoptionAssessmentStatus::AdoptableExactMatch;
+            }
+            Err(value) => status = value,
+        }
+    }
+    blockers = adoption_runtime_blockers(runtime_state, blockers);
+    if status == AdoptionAssessmentStatus::AdoptableExactMatch && !blockers.is_empty() {
+        status = AdoptionAssessmentStatus::UnsafeTarget;
+    }
+    let mut unknown_blocking_files = if matched_release.is_some() {
+        installed
+            .iter()
+            .filter(|file| {
+                !managed_files
+                    .iter()
+                    .any(|managed| managed.relative_path == file.relative_path)
+            })
+            .map(|file| file.relative_path.clone())
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    unknown_blocking_files.sort();
+    if !unknown_blocking_files.is_empty() {
+        blockers.push("UNKNOWN_PACKAGE_NAMESPACE_COLLISION".to_owned());
+        if status == AdoptionAssessmentStatus::AdoptableExactMatch {
+            status = AdoptionAssessmentStatus::NoExactReleaseMatch;
+        }
+    }
+    if status == AdoptionAssessmentStatus::UnsupportedEdition {
+        edition = PalSchemaEdition::Dev;
+    }
+    let current_name = management_source_name(current_source);
+    PalSchemaAdoptionPlan {
+        schema: ADOPTION_SCHEMA.to_owned(),
+        operation_id,
+        installation_root_identity,
+        palschema_root_identity,
+        current_management_source: current_name,
+        post_adoption_management_source: if status == AdoptionAssessmentStatus::AdoptableExactMatch
+        {
+            "PALGUARD_MANAGED".to_owned()
+        } else {
+            "EXTERNAL_OR_UNKNOWN".to_owned()
+        },
+        status,
+        edition,
+        matched_release,
+        baseline_backup_targets: managed_files
+            .iter()
+            .map(|file| file.relative_path.clone())
+            .collect(),
+        managed_files,
+        protected_prefixes: protected_prefixes(),
+        protected_files: protected,
+        unknown_blocking_files,
+        runtime_state: runtime_state_name(runtime_state).to_owned(),
+        approval_required: true,
+        blockers,
+    }
+}
+
+fn runtime_state_name(state: RuntimeSafetyState) -> &'static str {
+    match state {
+        RuntimeSafetyState::Stopped => "STOPPED",
+        RuntimeSafetyState::Running => "RUNTIME_RUNNING",
+        RuntimeSafetyState::Unknown => "UNKNOWN",
+    }
+}
+
+fn adoption_runtime_blockers(state: RuntimeSafetyState, mut blockers: Vec<String>) -> Vec<String> {
+    match state {
+        RuntimeSafetyState::Stopped => {}
+        RuntimeSafetyState::Running => blockers.push("RUNTIME_RUNNING".to_owned()),
+        RuntimeSafetyState::Unknown => blockers.push("RUNTIME_STATE_UNKNOWN".to_owned()),
+    }
+    blockers
+}
+
+pub(crate) fn read_adoption_record(app_data: &Path) -> Result<PalSchemaAdoptionRecord, String> {
+    let app_data_metadata =
+        fs::symlink_metadata(app_data).map_err(|_| "ADOPTION_RECORD_UNAVAILABLE".to_owned())?;
+    if !app_data_metadata.is_dir() || is_reparse(&app_data_metadata) {
+        return Err("ADOPTION_RECORD_INVALID".to_owned());
+    }
+    let bytes = fs::read(adoption_record_path(app_data))
+        .map_err(|_| "ADOPTION_RECORD_UNAVAILABLE".to_owned())?;
+    if bytes.len() > 256 * 1024 {
+        return Err("ADOPTION_RECORD_INVALID".to_owned());
+    }
+    let record: PalSchemaAdoptionRecord =
+        serde_json::from_slice(&bytes).map_err(|_| "ADOPTION_RECORD_INVALID".to_owned())?;
+    if record.schema != ADOPTION_SCHEMA
+        || record.repository != REPOSITORY
+        || record.committed_state != "COMMITTED"
+        || record.release.asset_name != format!("PalSchema_{}.zip", record.release.tag)
+        || record.release.asset_sha256.len() != 64
+        || !record
+            .release
+            .asset_sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+        || managed_files_digest(&record.managed_files)? != record.managed_manifest_sha256
+        || record.baseline_backup_files != record.managed_files
+        || managed_files_digest(&record.baseline_backup_files)?
+            != record.baseline_backup_manifest_sha256
+    {
+        return Err("ADOPTION_RECORD_INVALID".to_owned());
+    }
+    validate_manifest_file_set(&record.managed_files)?;
+    validate_manifest_file_set(&record.baseline_backup_files)?;
+    Ok(record)
+}
+
+pub(crate) fn classify_management_source_with_provenance(
+    installation_root: &Path,
+    app_data: &Path,
+) -> ManagementSource {
+    let record = match read_adoption_record(app_data) {
+        Ok(record) => record,
+        Err(error) if error == "ADOPTION_RECORD_UNAVAILABLE" => {
+            return ManagementSource::ExternalOrUnknown
+        }
+        Err(_) => return ManagementSource::ManagedStateInvalid,
+    };
+    let palschema_root = installation_root
+        .join("Pal")
+        .join("Binaries")
+        .join("Win64")
+        .join("ue4ss")
+        .join("Mods")
+        .join("PalSchema");
+    let Ok(root_identity) = verified_directory_identity(installation_root) else {
+        return ManagementSource::ManagedStateInvalid;
+    };
+    let Ok(palschema_identity) = verified_directory_identity(&palschema_root) else {
+        return ManagementSource::ManagedStateInvalid;
+    };
+    if root_identity != record.installation_root_identity
+        || palschema_identity != record.palschema_root_identity
+    {
+        return ManagementSource::ManagedStateInvalid;
+    }
+    let Ok((installed, _, _)) = list_installed_palschema_files(&palschema_root) else {
+        return ManagementSource::ManagedStateInvalid;
+    };
+    if installed != record.managed_files {
+        return ManagementSource::ManagedStateInvalid;
+    }
+    match fs::symlink_metadata(managed_manifest_path(&palschema_root)) {
+        Ok(metadata) if metadata.is_file() && !is_reparse(&metadata) => {
+            let Ok(marker) = read_managed_manifest(&managed_manifest_path(&palschema_root)) else {
+                return ManagementSource::ManagedStateInvalid;
+            };
+            let marker_files = marker.files;
+            if marker_files != record.managed_files
+                || marker.release_id != record.release.release_id
+                || marker.asset_id != record.release.asset_id
+                || marker.tag != record.release.tag
+            {
+                return ManagementSource::ManagedStateInvalid;
+            }
+        }
+        Ok(_) => return ManagementSource::ManagedStateInvalid,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return ManagementSource::ManagedStateInvalid,
+    }
+    let backup = match adoption_backup_directory(app_data, &record.operation_id) {
+        Ok(path) => path,
+        Err(_) => return ManagementSource::ManagedStateInvalid,
+    };
+    if verified_directory_identity(&backup).ok().as_deref()
+        != Some(record.baseline_backup_identity.as_str())
+    {
+        return ManagementSource::ManagedStateInvalid;
+    }
+    let Ok(backup_files) = list_files(&backup) else {
+        return ManagementSource::ManagedStateInvalid;
+    };
+    let backup_manifest = backup_files
+        .into_iter()
+        .map(|(relative_path, (size, sha256))| ManagedFile {
+            relative_path,
+            size,
+            sha256,
+        })
+        .collect::<Vec<_>>();
+    if backup_manifest != record.baseline_backup_files {
+        return ManagementSource::ManagedStateInvalid;
+    }
+    ManagementSource::PalGuardManaged
+}
+
+pub(crate) fn cached_release_packages(
+    app_data: &Path,
+    official_releases: &[PalSchemaReleaseEvidence],
+) -> Result<Vec<PalSchemaReleasePackage>, String> {
+    const MAX_CACHED_PACKAGES: usize = 30;
+    let cache = app_data.join(CACHE_DIRECTORY);
+    let metadata =
+        fs::symlink_metadata(&cache).map_err(|_| "RELEASE_CACHE_UNAVAILABLE".to_owned())?;
+    if !metadata.is_dir() || is_reparse(&metadata) {
+        return Err("RELEASE_CACHE_UNSAFE".to_owned());
+    }
+    let mut packages = Vec::new();
+    for entry in fs::read_dir(cache).map_err(|_| "RELEASE_CACHE_UNAVAILABLE".to_owned())? {
+        let entry = entry.map_err(|_| "RELEASE_CACHE_UNAVAILABLE".to_owned())?;
+        let path = entry.path();
+        let metadata =
+            fs::symlink_metadata(&path).map_err(|_| "RELEASE_CACHE_UNSAFE".to_owned())?;
+        if is_reparse(&metadata) || !metadata.is_file() {
+            return Err("RELEASE_CACHE_UNSAFE".to_owned());
+        }
+        if path.extension().and_then(|value| value.to_str()) != Some("zip") {
+            continue;
+        }
+        if packages.len() >= MAX_CACHED_PACKAGES || metadata.len() > MAX_ARCHIVE_BYTES {
+            return Err("RELEASE_CACHE_LIMIT".to_owned());
+        }
+        let sidecar = path.with_extension("json");
+        let sidecar_metadata = fs::symlink_metadata(&sidecar)
+            .map_err(|_| "RELEASE_CACHE_IDENTITY_MISSING".to_owned())?;
+        if is_reparse(&sidecar_metadata)
+            || !sidecar_metadata.is_file()
+            || sidecar_metadata.len() > 8 * 1024
+        {
+            return Err("RELEASE_CACHE_IDENTITY_INVALID".to_owned());
+        }
+        let identity: AcquisitionIdentity = serde_json::from_slice(
+            &fs::read(&sidecar).map_err(|_| "RELEASE_CACHE_IDENTITY_MISSING".to_owned())?,
+        )
+        .map_err(|_| "RELEASE_CACHE_IDENTITY_INVALID".to_owned())?;
+        let bytes = fs::read(&path).map_err(|_| "RELEASE_CACHE_READ_FAILED".to_owned())?;
+        if digest_hex(&Sha256::digest(&bytes)) != identity.sha256
+            || bytes.len() as u64 != identity.actual_size
+        {
+            return Err("RELEASE_CACHE_DIGEST_MISMATCH".to_owned());
+        }
+        if identity.repository != REPOSITORY {
+            return Err("RELEASE_CACHE_NOT_OFFICIAL".to_owned());
+        }
+        let (release, asset) =
+            resolve_exact_asset(official_releases, identity.release_id, identity.asset_id)
+                .map_err(|_| "RELEASE_CACHE_NOT_OFFICIAL".to_owned())?;
+        let expected_digest = format!("sha256:{}", identity.sha256);
+        if !asset
+            .digest
+            .as_deref()
+            .is_some_and(|digest| digest.eq_ignore_ascii_case(&expected_digest))
+        {
+            return Err("RELEASE_CACHE_OFFICIAL_DIGEST_MISMATCH".to_owned());
+        }
+        let package = inspect_archive(&bytes)?;
+        packages.push(PalSchemaReleasePackage {
+            release,
+            package: package.manifest,
+            archive_sha256: identity.sha256,
+        });
+    }
+    Ok(packages)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(test)]
+pub(crate) enum SyntheticAdoptionFailurePoint {
+    None,
+    BackupFailure,
+    StaleFile,
+    StaleRoot,
+    PublicationFailure,
+    ReadBackFailure,
+}
+
+#[cfg(test)]
+fn write_adoption_record(app_data: &Path, record: &PalSchemaAdoptionRecord) -> Result<(), String> {
+    let app_data_metadata =
+        fs::symlink_metadata(app_data).map_err(|_| "ADOPTION_RECORD_WRITE_FAILED".to_owned())?;
+    if !app_data_metadata.is_dir() || is_reparse(&app_data_metadata) {
+        return Err("ADOPTION_RECORD_WRITE_FAILED".to_owned());
+    }
+    let directory = app_data.join("palschema-adoption-v1");
+    fs::create_dir_all(&directory).map_err(|_| "ADOPTION_RECORD_WRITE_FAILED".to_owned())?;
+    let directory_metadata =
+        fs::symlink_metadata(&directory).map_err(|_| "ADOPTION_RECORD_WRITE_FAILED".to_owned())?;
+    if !directory_metadata.is_dir() || is_reparse(&directory_metadata) {
+        return Err("ADOPTION_RECORD_WRITE_FAILED".to_owned());
+    }
+    let path = adoption_record_path(app_data);
+    let bytes =
+        serde_json::to_vec(record).map_err(|_| "ADOPTION_RECORD_WRITE_FAILED".to_owned())?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|_| "ADOPTION_RECORD_WRITE_FAILED".to_owned())?;
+    file.write_all(&bytes)
+        .and_then(|_| file.flush())
+        .and_then(|_| file.sync_all())
+        .map_err(|_| "ADOPTION_RECORD_WRITE_FAILED".to_owned())
+}
+
+/// Synthetic proof of adoption.  It writes only an app-data backup and the
+/// trusted provenance record; the PalSchema target is never changed.
+#[cfg(test)]
+pub(crate) fn run_synthetic_adoption(
+    installation_root: &Path,
+    app_data: &Path,
+    candidate: &PalSchemaReleasePackage,
+    package_bytes: &[u8],
+    failure: SyntheticAdoptionFailurePoint,
+) -> Result<PalSchemaAdoptionPlan, String> {
+    let before = list_installed_palschema_files(
+        &installation_root
+            .join("Pal")
+            .join("Binaries")
+            .join("Win64")
+            .join("ue4ss")
+            .join("Mods")
+            .join("PalSchema"),
+    )?
+    .0;
+    let package = inspect_archive(package_bytes)?;
+    let identity = validate_release_identity(&candidate.release)
+        .map_err(|_| "UNSUPPORTED_EDITION".to_owned())?;
+    if package.manifest != candidate.package
+        || !digest_hex(&Sha256::digest(package_bytes))
+            .eq_ignore_ascii_case(&candidate.archive_sha256)
+    {
+        return Err("PACKAGE_MANIFEST_MISMATCH".to_owned());
+    }
+    let plan = assess_palschema_adoption(
+        installation_root,
+        Some(app_data),
+        std::slice::from_ref(candidate),
+        false,
+        false,
+    );
+    if plan.status != AdoptionAssessmentStatus::AdoptableExactMatch {
+        return Err("ADOPTION_NOT_ELIGIBLE".to_owned());
+    }
+    if matches!(failure, SyntheticAdoptionFailurePoint::StaleRoot) {
+        return Err("STALE_ROOT".to_owned());
+    }
+    let backup = adoption_backup_directory(app_data, &plan.operation_id)?;
+    fs::create_dir_all(&backup).map_err(|_| "BACKUP_CREATE_FAILED".to_owned())?;
+    let backup_root_identity = verified_directory_identity(&backup)
+        .map_err(|_| "BACKUP_IDENTITY_UNVERIFIED".to_owned())?;
+    if failure == SyntheticAdoptionFailurePoint::BackupFailure {
+        return Err("BACKUP_FAILED".to_owned());
+    }
+    for file in &plan.managed_files {
+        let source = safe_join(
+            &installation_root
+                .join("Pal")
+                .join("Binaries")
+                .join("Win64")
+                .join("ue4ss")
+                .join("Mods"),
+            &file.relative_path,
+        )?;
+        let destination = safe_join(&backup, &file.relative_path)?;
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent).map_err(|_| "BACKUP_FAILED".to_owned())?;
+        }
+        fs::copy(&source, &destination).map_err(|_| "BACKUP_FAILED".to_owned())?;
+        if digest_file(&destination).map_err(|_| "BACKUP_VERIFY_FAILED".to_owned())? != file.sha256
+        {
+            return Err("BACKUP_VERIFY_FAILED".to_owned());
+        }
+    }
+    if failure == SyntheticAdoptionFailurePoint::StaleFile {
+        return Err("STALE_FILE".to_owned());
+    }
+    let after = list_installed_palschema_files(
+        &installation_root
+            .join("Pal")
+            .join("Binaries")
+            .join("Win64")
+            .join("ue4ss")
+            .join("Mods")
+            .join("PalSchema"),
+    )?
+    .0;
+    if before != after {
+        return Err("STALE_TARGET".to_owned());
+    }
+    let backup_files = list_files(&backup)?
+        .into_iter()
+        .map(|(relative_path, (size, sha256))| ManagedFile {
+            relative_path,
+            size,
+            sha256,
+        })
+        .collect::<Vec<_>>();
+    if backup_files != plan.managed_files {
+        return Err("BACKUP_MANIFEST_MISMATCH".to_owned());
+    }
+    let record = PalSchemaAdoptionRecord {
+        schema: ADOPTION_SCHEMA.to_owned(),
+        operation_id: plan.operation_id.clone(),
+        installation_root_identity: plan.installation_root_identity.clone().unwrap_or_default(),
+        palschema_root_identity: plan.palschema_root_identity.clone().unwrap_or_default(),
+        repository: REPOSITORY.to_owned(),
+        release: identity,
+        managed_manifest_sha256: managed_files_digest(&plan.managed_files)?,
+        managed_files: plan.managed_files.clone(),
+        protected_prefixes: plan.protected_prefixes.clone(),
+        baseline_backup_identity: backup_root_identity,
+        baseline_backup_manifest_sha256: managed_files_digest(&backup_files)?,
+        baseline_backup_files: backup_files,
+        committed_state: "COMMITTED".to_owned(),
+    };
+    if failure == SyntheticAdoptionFailurePoint::PublicationFailure {
+        return Err("ADOPTION_RECORD_WRITE_FAILED".to_owned());
+    }
+    write_adoption_record(app_data, &record)?;
+    let read_back_ok = failure != SyntheticAdoptionFailurePoint::ReadBackFailure
+        && read_adoption_record(app_data).is_ok()
+        && classify_management_source_with_provenance(installation_root, app_data)
+            == ManagementSource::PalGuardManaged;
+    if !read_back_ok {
+        let _ = fs::remove_file(adoption_record_path(app_data));
+        return Err("ADOPTION_AUTHORITY_NOT_GRANTED".to_owned());
+    }
+    Ok(plan)
 }
 
 pub(crate) fn run_synthetic_transition(
@@ -1443,5 +2386,354 @@ mod tests {
         )
         .is_err());
         fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn target_marker_alone_never_grants_management_authority() {
+        let root = temporary_root("marker-only");
+        let package_bytes = archive("0.6.71", b"dll", None);
+        let manifest = initial_manifest(&root, "0.6.71", &package_bytes);
+        assert_eq!(
+            classify_management_source(&root),
+            ManagementSource::ExternalOrUnknown
+        );
+        assert!(read_managed_manifest(&managed_manifest_path(&root)).is_ok());
+        assert_eq!(manifest.tag, "0.6.71");
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn package_ownership_excludes_mods_and_config_content() {
+        let package_bytes = archive(
+            "0.6.71",
+            b"dll",
+            Some(("PalSchema/mods/user.json", b"user")),
+        );
+        let package = inspect_archive(&package_bytes).expect("package");
+        let owned = package_owned_files(&package.manifest).expect("owned files");
+        assert_eq!(owned.len(), 3);
+        assert!(!owned
+            .iter()
+            .any(|file| file.relative_path == "PalSchema/mods/user.json"));
+        assert!(owned
+            .iter()
+            .any(|file| file.relative_path == "PalSchema/dlls/main.dll"));
+    }
+
+    #[test]
+    fn exact_match_rejects_missing_asset_digest_and_blocks_ambiguity() {
+        let package_bytes = archive("0.6.71", b"dll", None);
+        let package = inspect_archive(&package_bytes).expect("package");
+        let mut first = release(10, "0.6.71", 99);
+        first.asset.as_mut().expect("asset").digest = Some(format!(
+            "sha256:{}",
+            digest_hex(&Sha256::digest(&package_bytes))
+        ));
+        let expected = package_owned_files(&package.manifest).expect("owned");
+        let candidate = PalSchemaReleasePackage {
+            release: first.clone(),
+            package: package.manifest.clone(),
+            archive_sha256: digest_hex(&Sha256::digest(&package_bytes)),
+        };
+        assert_eq!(
+            match_exact_release(&expected, &[candidate.clone()])
+                .expect("exact match")
+                .0
+                .tag,
+            "0.6.71"
+        );
+        assert_eq!(
+            match_exact_release(&expected, &[candidate.clone(), candidate]),
+            Err(AdoptionAssessmentStatus::AmbiguousReleaseMatch)
+        );
+        let mut no_digest = first;
+        no_digest.asset.as_mut().expect("asset").digest = None;
+        assert_eq!(
+            match_exact_release(
+                &expected,
+                &[PalSchemaReleasePackage {
+                    release: no_digest,
+                    package: package.manifest,
+                    archive_sha256: digest_hex(&Sha256::digest(&package_bytes)),
+                }]
+            ),
+            Err(AdoptionAssessmentStatus::NoExactReleaseMatch)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn adoption_gates_runtime_states_and_reports_only_genuine_collisions() {
+        let root = temporary_root("adoption-gates");
+        let bytes = archive("0.6.71", b"dll", None);
+        materialize_synthetic_install(&root, &bytes);
+        let package = inspect_archive(&bytes).expect("package");
+        let mut selected = release(2, "0.6.71", 2);
+        selected.asset.as_mut().expect("asset").digest =
+            Some(format!("sha256:{}", digest_hex(&Sha256::digest(&bytes))));
+        let candidate = PalSchemaReleasePackage {
+            release: selected,
+            package: package.manifest,
+            archive_sha256: digest_hex(&Sha256::digest(&bytes)),
+        };
+        let stopped = assess_palschema_adoption_bound_with_runtime(
+            &root,
+            None,
+            std::slice::from_ref(&candidate),
+            false,
+            RuntimeSafetyState::Stopped,
+            None,
+        );
+        assert_eq!(
+            stopped.status,
+            AdoptionAssessmentStatus::AdoptableExactMatch
+        );
+        assert_eq!(stopped.runtime_state, "STOPPED");
+        assert!(!stopped.blockers.iter().any(|b| b == "RUNTIME_RUNNING"));
+
+        let workshop = assess_palschema_adoption_bound_with_runtime(
+            &root,
+            None,
+            std::slice::from_ref(&candidate),
+            true,
+            RuntimeSafetyState::Stopped,
+            None,
+        );
+        assert_eq!(workshop.status, AdoptionAssessmentStatus::WorkshopManaged);
+        assert!(workshop
+            .blockers
+            .iter()
+            .any(|b| b == "ADOPTION_BLOCKED_STEAM_WORKSHOP"));
+
+        let running = assess_palschema_adoption_bound_with_runtime(
+            &root,
+            None,
+            std::slice::from_ref(&candidate),
+            false,
+            RuntimeSafetyState::Running,
+            None,
+        );
+        assert_eq!(running.status, AdoptionAssessmentStatus::UnsafeTarget);
+        assert_eq!(running.runtime_state, "RUNTIME_RUNNING");
+        assert!(running.blockers.iter().any(|b| b == "RUNTIME_RUNNING"));
+
+        let unknown = assess_palschema_adoption_bound_with_runtime(
+            &root,
+            None,
+            std::slice::from_ref(&candidate),
+            false,
+            RuntimeSafetyState::Unknown,
+            None,
+        );
+        assert_eq!(unknown.status, AdoptionAssessmentStatus::UnsafeTarget);
+        assert_eq!(unknown.runtime_state, "UNKNOWN");
+        assert!(unknown
+            .blockers
+            .iter()
+            .any(|b| b == "RUNTIME_STATE_UNKNOWN"));
+
+        let palschema = root.join("Pal/Binaries/Win64/ue4ss/Mods/PalSchema");
+        fs::write(palschema.join("third-party.bin"), b"external").expect("extra file");
+        let collision = assess_palschema_adoption_bound_with_runtime(
+            &root,
+            None,
+            std::slice::from_ref(&candidate),
+            false,
+            RuntimeSafetyState::Stopped,
+            None,
+        );
+        assert!(collision
+            .blockers
+            .iter()
+            .any(|b| b == "UNKNOWN_PACKAGE_NAMESPACE_COLLISION"));
+        assert_eq!(
+            collision.unknown_blocking_files,
+            vec!["PalSchema/third-party.bin".to_owned()]
+        );
+
+        fs::write(palschema.join("dlls/main.dll"), b"not-release").expect("drift file");
+        let no_match = assess_palschema_adoption_bound_with_runtime(
+            &root,
+            None,
+            std::slice::from_ref(&candidate),
+            false,
+            RuntimeSafetyState::Stopped,
+            None,
+        );
+        assert_eq!(
+            no_match.status,
+            AdoptionAssessmentStatus::NoExactReleaseMatch
+        );
+        assert!(!no_match
+            .blockers
+            .iter()
+            .any(|b| b == "UNKNOWN_PACKAGE_NAMESPACE_COLLISION"));
+        assert!(no_match.unknown_blocking_files.is_empty());
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[cfg(windows)]
+    fn materialize_synthetic_install(root: &Path, package_bytes: &[u8]) {
+        let package = inspect_archive(package_bytes).expect("package");
+        let package_root = root.join("Pal/Binaries/Win64/ue4ss/Mods");
+        for entry in &package.manifest.entries {
+            let path = safe_join(&package_root, &entry.relative_path).expect("entry path");
+            if entry.entry_type == "DIRECTORY" {
+                fs::create_dir_all(path).expect("directory");
+            }
+        }
+        for (relative, bytes) in package.files {
+            let path = safe_join(&package_root, &relative).expect("file path");
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).expect("parent");
+            }
+            fs::write(path, bytes).expect("file");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn synthetic_adoption_backs_up_and_publishes_trusted_provenance_without_target_mutation() {
+        let root = temporary_root("adoption");
+        let app_data = temporary_root("adoption-app-data");
+        let bytes = archive(
+            "0.6.71",
+            b"dll",
+            Some(("PalSchema/mods/user.json", b"user")),
+        );
+        materialize_synthetic_install(&root, &bytes);
+        let palschema = root.join("Pal/Binaries/Win64/ue4ss/Mods/PalSchema");
+        fs::write(palschema.join("config.json"), b"{\"user\":true}").expect("config");
+        let before = list_installed_palschema_files(&palschema)
+            .expect("before")
+            .0;
+        let package = inspect_archive(&bytes).expect("package");
+        let mut selected = release(2, "0.6.71", 2);
+        selected.asset.as_mut().expect("asset").digest =
+            Some(format!("sha256:{}", digest_hex(&Sha256::digest(&bytes))));
+        let candidate = PalSchemaReleasePackage {
+            release: selected,
+            package: package.manifest,
+            archive_sha256: digest_hex(&Sha256::digest(&bytes)),
+        };
+        let root_identity = verified_directory_identity(&root).expect("root identity");
+        let bound_plan = assess_palschema_adoption_bound(
+            &root,
+            None,
+            std::slice::from_ref(&candidate),
+            false,
+            false,
+            Some(&root_identity),
+        );
+        assert_eq!(
+            bound_plan.status,
+            AdoptionAssessmentStatus::AdoptableExactMatch
+        );
+        let mut mismatched_root_identity = root_identity.clone();
+        mismatched_root_identity.push('x');
+        let mismatched_plan = assess_palschema_adoption_bound(
+            &root,
+            None,
+            std::slice::from_ref(&candidate),
+            false,
+            false,
+            Some(&mismatched_root_identity),
+        );
+        assert_eq!(
+            mismatched_plan.status,
+            AdoptionAssessmentStatus::UnsafeTarget
+        );
+        assert!(mismatched_plan
+            .blockers
+            .contains(&"ROOT_OR_PALSCHEMA_IDENTITY_UNVERIFIED".to_owned()));
+        let plan = run_synthetic_adoption(
+            &root,
+            &app_data,
+            &candidate,
+            &bytes,
+            SyntheticAdoptionFailurePoint::None,
+        )
+        .expect("adoption");
+        assert_eq!(plan.status, AdoptionAssessmentStatus::AdoptableExactMatch);
+        assert_eq!(
+            classify_management_source_with_provenance(&root, &app_data),
+            ManagementSource::PalGuardManaged
+        );
+        assert_eq!(
+            before,
+            list_installed_palschema_files(&palschema).expect("after").0
+        );
+        assert_eq!(
+            fs::read(palschema.join("config.json")).expect("config"),
+            b"{\"user\":true}"
+        );
+        let backup = adoption_backup_directory(&app_data, &plan.operation_id).expect("backup path");
+        assert!(backup.join("PalSchema/dlls/main.dll").is_file());
+        assert!(!managed_manifest_path(&palschema).exists());
+        let record_path = adoption_record_path(&app_data);
+        let record_bytes = fs::read(&record_path).expect("record");
+        let mut forged_record: PalSchemaAdoptionRecord =
+            serde_json::from_slice(&record_bytes).expect("record json");
+        forged_record.palschema_root_identity.push('x');
+        fs::write(
+            &record_path,
+            serde_json::to_vec(&forged_record).expect("forged record"),
+        )
+        .expect("write forged record");
+        assert_eq!(
+            classify_management_source_with_provenance(&root, &app_data),
+            ManagementSource::ManagedStateInvalid
+        );
+        fs::write(&record_path, record_bytes).expect("restore record");
+        assert_eq!(
+            classify_management_source_with_provenance(&root, &app_data),
+            ManagementSource::PalGuardManaged
+        );
+        fs::write(palschema.join("dlls/main.dll"), b"drifted").expect("drift target");
+        assert_eq!(
+            classify_management_source_with_provenance(&root, &app_data),
+            ManagementSource::ManagedStateInvalid
+        );
+        fs::write(palschema.join("dlls/main.dll"), b"dll").expect("restore target");
+        fs::write(backup.join("PalSchema/dlls/main.dll"), b"tampered").expect("tamper backup");
+        assert_eq!(
+            classify_management_source_with_provenance(&root, &app_data),
+            ManagementSource::ManagedStateInvalid
+        );
+        fs::remove_dir_all(root).expect("cleanup root");
+        fs::remove_dir_all(app_data).expect("cleanup app data");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn synthetic_adoption_publication_failure_grants_no_authority_and_keeps_target_unchanged() {
+        let root = temporary_root("adoption-failure");
+        let app_data = temporary_root("adoption-failure-app-data");
+        let bytes = archive("0.6.71", b"dll", None);
+        materialize_synthetic_install(&root, &bytes);
+        let package = inspect_archive(&bytes).expect("package");
+        let mut selected = release(2, "0.6.71", 2);
+        selected.asset.as_mut().expect("asset").digest =
+            Some(format!("sha256:{}", digest_hex(&Sha256::digest(&bytes))));
+        let candidate = PalSchemaReleasePackage {
+            release: selected,
+            package: package.manifest,
+            archive_sha256: digest_hex(&Sha256::digest(&bytes)),
+        };
+        let result = run_synthetic_adoption(
+            &root,
+            &app_data,
+            &candidate,
+            &bytes,
+            SyntheticAdoptionFailurePoint::PublicationFailure,
+        );
+        assert_eq!(result.unwrap_err(), "ADOPTION_RECORD_WRITE_FAILED");
+        assert_eq!(
+            classify_management_source_with_provenance(&root, &app_data),
+            ManagementSource::ExternalOrUnknown
+        );
+        assert!(!adoption_record_path(&app_data).exists());
+        fs::remove_dir_all(root).expect("cleanup root");
+        fs::remove_dir_all(app_data).expect("cleanup app data");
     }
 }

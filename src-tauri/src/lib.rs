@@ -58,6 +58,12 @@ pub struct PrerequisiteCheckRequest {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct PalSchemaAdoptionAssessmentRequest {
+    pub candidate_root: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ExportDiagnosticReportRequest {
     pub format: String,
     pub content: String,
@@ -74,6 +80,7 @@ pub struct ExportDiagnosticReportResponse {
 pub struct ScanResult {
     pub version: &'static str,
     pub target: &'static str,
+    pub root_identity: Option<String>,
     pub complete: bool,
     pub observations: Vec<Observation>,
     pub diagnostics: Vec<String>,
@@ -124,6 +131,18 @@ fn bounded_observations(observations: &[Observation]) -> Vec<inventory::BoundedO
 
 fn detect_inventory(observations: &[Observation]) -> inventory::InventoryResult {
     inventory::detect_all(&bounded_observations(observations))
+}
+
+const PALSCHEMA_WORKSHOP_LOCATOR: &str = "pal\\binaries\\win64\\ue4ss\\mods\\palschema";
+
+fn palschema_workshop_evidence(items: &[inventory::InventoryItem]) -> bool {
+    items.iter().any(|item| {
+        item.technology_candidate.eq_ignore_ascii_case("workshop")
+            && item
+                .relative_path
+                .replace('/', "\\")
+                .eq_ignore_ascii_case(PALSCHEMA_WORKSHOP_LOCATOR)
+    })
 }
 
 #[cfg(windows)]
@@ -684,6 +703,16 @@ fn scan_real_root(candidate_root: &str) -> Result<ScanResult, ScanError> {
     Ok(ScanResult {
         version: SCAN_RESULT_VERSION,
         target: "steam-client",
+        root_identity: Some(
+            serde_json::to_string(response.root.get("identity").ok_or_else(|| ScanError {
+                code: "NATIVE_OBSERVATION_FAILED",
+                message: "native root identity was not returned".into(),
+            })?)
+            .map_err(|_| ScanError {
+                code: "NATIVE_OBSERVATION_FAILED",
+                message: "native root identity could not be serialized".into(),
+            })?,
+        ),
         complete,
         observations,
         diagnostics,
@@ -1570,6 +1599,15 @@ pub fn scan_steam_client(request: ScanRequest) -> Result<ScanResult, String> {
     scan_real_root(&request.candidate_root).map_err(Into::into)
 }
 
+fn adoption_root_identity_from_scan(scan: &ScanResult) -> Result<String, String> {
+    let identity = scan
+        .root_identity
+        .as_deref()
+        .ok_or_else(|| "ROOT_OR_PALSCHEMA_IDENTITY_UNVERIFIED".to_owned())?;
+    transaction::canonical_file_id_info_identity(identity)
+        .map_err(|_| "ROOT_OR_PALSCHEMA_IDENTITY_UNVERIFIED".to_owned())
+}
+
 #[tauri::command(rename = "scan_steam_client")]
 fn scan_steam_client_command(request: ScanRequest) -> Result<ScanResult, String> {
     scan_steam_client(request)
@@ -1583,6 +1621,57 @@ async fn check_prerequisite_versions_command(
         candidate_root: request.candidate_root,
     })?;
     Ok(prerequisite::check_prerequisites(&scan.inventory).await)
+}
+
+/// PM-12E production surface: bounded, read-only assessment only.  Cached
+/// package bytes are read from PalGuard app-data when available; no download,
+/// target backup, marker, provenance, or PalSchema mutation is performed.
+#[tauri::command(rename = "assess_palschema_adoption")]
+async fn assess_palschema_adoption_command(
+    app: tauri::AppHandle,
+    request: PalSchemaAdoptionAssessmentRequest,
+) -> Result<palschema_transaction::PalSchemaAdoptionPlan, String> {
+    let scan_request = ScanRequest {
+        candidate_root: request.candidate_root.clone(),
+    };
+    validate_request(&scan_request)?;
+    // Reuse the existing backend-owned B5/native root validation and bounded
+    // observation before any PalSchema-specific assessment is attempted.
+    let scan = scan_steam_client(scan_request)?;
+    let validated_root_identity = adoption_root_identity_from_scan(&scan)?;
+    let app_data = app.path().app_data_dir().ok();
+    let official_releases = prerequisite::list_palschema_releases()
+        .await
+        .unwrap_or_default();
+    let candidates = app_data
+        .as_deref()
+        .and_then(|path| {
+            palschema_transaction::cached_release_packages(path, &official_releases).ok()
+        })
+        .unwrap_or_default();
+    let root = PathBuf::from(request.candidate_root);
+    let workshop_managed = palschema_workshop_evidence(&scan.inventory.items);
+    let runtime_state = match manual_pak_write::runtime_safety_state() {
+        manual_pak_write::RuntimeSafetyState::Stopped => {
+            palschema_transaction::RuntimeSafetyState::Stopped
+        }
+        manual_pak_write::RuntimeSafetyState::Running => {
+            palschema_transaction::RuntimeSafetyState::Running
+        }
+        manual_pak_write::RuntimeSafetyState::Unknown => {
+            palschema_transaction::RuntimeSafetyState::Unknown
+        }
+    };
+    Ok(
+        palschema_transaction::assess_palschema_adoption_bound_with_runtime(
+            &root,
+            app_data.as_deref(),
+            &candidates,
+            workshop_managed,
+            runtime_state,
+            Some(&validated_root_identity),
+        ),
+    )
 }
 
 #[tauri::command(rename = "list_palschema_releases")]
@@ -1796,6 +1885,7 @@ fn scan_fixture(root: &Path, max_observations: usize) -> Result<ScanResult, Scan
     Ok(ScanResult {
         version: SCAN_RESULT_VERSION,
         target: "steam-client",
+        root_identity: None,
         complete,
         diagnostics,
         limits: ScanLimits {
@@ -1890,6 +1980,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             scan_steam_client_command,
             check_prerequisite_versions_command,
+            assess_palschema_adoption_command,
             list_palschema_releases_command,
             export_diagnostic_report_command,
             manual_pak_write::prepare_manual_pak_disable_command,
@@ -1939,6 +2030,40 @@ mod tests {
         })
         .expect_err("empty locators fail closed");
         assert_eq!(error.code, "INVALID_REQUEST");
+
+        let fixture_scan = scan_steam_client(ScanRequest {
+            candidate_root: MVP1_FIXTURE_LOCATOR.into(),
+        })
+        .expect("approved fixture scan");
+        assert_eq!(
+            adoption_root_identity_from_scan(&fixture_scan).unwrap_err(),
+            "ROOT_OR_PALSCHEMA_IDENTITY_UNVERIFIED"
+        );
+    }
+
+    #[test]
+    fn palschema_workshop_gate_ignores_unrelated_workshop_candidates() {
+        let unrelated = inventory::InventoryItem {
+            id: "workshop-unrelated".into(),
+            technology_candidate: "workshop".into(),
+            relative_path: "SteamWorkshop\\1623730\\1234567890".into(),
+            kind: "directory".into(),
+            validation_state: "candidate".into(),
+            evidence_summary: String::new(),
+            diagnostics: Vec::new(),
+        };
+        assert!(!palschema_workshop_evidence(&[unrelated]));
+
+        let palschema_workshop = inventory::InventoryItem {
+            id: "workshop-palschema".into(),
+            technology_candidate: "WORKSHOP".into(),
+            relative_path: "Pal/Binaries/Win64/ue4ss/Mods/PalSchema".into(),
+            kind: "directory".into(),
+            validation_state: "candidate".into(),
+            evidence_summary: String::new(),
+            diagnostics: Vec::new(),
+        };
+        assert!(palschema_workshop_evidence(&[palschema_workshop]));
     }
 
     #[cfg(windows)]
@@ -1950,11 +2075,47 @@ mod tests {
         let result =
             scan_real_root(root.to_str().expect("ASCII test root")).expect("real-root scan");
         assert!(result.complete);
+        let root_identity = adoption_root_identity_from_scan(&result).expect("B5 root identity");
+        assert_eq!(root_identity, result.root_identity.as_deref().unwrap());
         assert_eq!(result.observations.len(), 2);
         assert!(result
             .observations
             .iter()
             .any(|item| item.relative_path.ends_with("actual.pak")));
+        fs::remove_dir_all(root).expect("remove temporary fixture");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn production_adoption_wires_b5_identity_into_fresh_bound_assessment() {
+        let root = temporary_fixture();
+        File::create(root.join("Pal/Content/Paks/actual.pak")).expect("pak");
+        File::create(root.join("Pal/Binaries/Win64/loader.dll")).expect("dll");
+        fs::create_dir_all(root.join("Pal/Binaries/Win64/ue4ss/Mods/PalSchema/dlls"))
+            .expect("PalSchema root");
+        File::create(root.join("Pal/Binaries/Win64/ue4ss/Mods/PalSchema/dlls/main.dll"))
+            .expect("PalSchema file");
+
+        let scan = scan_steam_client(ScanRequest {
+            candidate_root: root.to_str().expect("ASCII synthetic root").to_owned(),
+        })
+        .expect("production scan");
+        let b5_identity = adoption_root_identity_from_scan(&scan).expect("B5 identity");
+        let plan = palschema_transaction::assess_palschema_adoption_bound(
+            &root,
+            None,
+            &[],
+            false,
+            false,
+            Some(&b5_identity),
+        );
+        assert!(!plan
+            .blockers
+            .contains(&"ROOT_OR_PALSCHEMA_IDENTITY_UNVERIFIED".to_owned()));
+        assert_eq!(
+            plan.status,
+            palschema_transaction::AdoptionAssessmentStatus::NoExactReleaseMatch
+        );
         fs::remove_dir_all(root).expect("remove temporary fixture");
     }
 

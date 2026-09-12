@@ -28,6 +28,7 @@ export interface PrerequisiteVersionStatus {
     | 'PALGUARD_MANAGED'
     | 'STEAM_WORKSHOP'
     | 'EXTERNAL_OR_UNKNOWN'
+    | 'MANAGED_STATE_INVALID'
     | 'NOT_DETECTED'
   readonly installed: {
     readonly state: PrerequisiteInstalledState
@@ -64,6 +65,58 @@ export interface PalSchemaReleaseEvidence {
     readonly digest: string | null
     readonly downloadUrl: string
   } | null
+}
+
+export type PalSchemaAdoptionStatus =
+  | 'ADOPTABLE_EXACT_MATCH'
+  | 'NO_EXACT_RELEASE_MATCH'
+  | 'AMBIGUOUS_RELEASE_MATCH'
+  | 'UNSUPPORTED_EDITION'
+  | 'WORKSHOP_MANAGED'
+  | 'UNSAFE_TARGET'
+  | 'MANAGED_STATE_INVALID'
+
+export interface PalSchemaAdoptionPlan {
+  readonly schema: string
+  readonly operationId: string
+  readonly installationRootIdentity: string | null
+  readonly palschemaRootIdentity: string | null
+  readonly currentManagementSource: string
+  readonly postAdoptionManagementSource: string
+  readonly status: PalSchemaAdoptionStatus
+  readonly edition: 'REGULAR' | 'DEV' | 'UNKNOWN'
+  readonly matchedRelease: {
+    readonly releaseId: number
+    readonly tag: string
+    readonly assetId: number
+    readonly assetName: string
+    readonly assetSha256: string
+  } | null
+  readonly managedFiles: readonly {
+    readonly relativePath: string
+    readonly size: number
+    readonly sha256: string
+  }[]
+  readonly protectedPrefixes: readonly string[]
+  readonly protectedFiles: readonly string[]
+  readonly unknownBlockingFiles: readonly string[]
+  readonly baselineBackupTargets: readonly string[]
+  readonly runtimeState: string
+  readonly approvalRequired: boolean
+  readonly blockers: readonly string[]
+}
+
+export function palschemaAdoptionStatusLabel(status: PalSchemaAdoptionStatus): string {
+  const labels: Readonly<Record<PalSchemaAdoptionStatus, string>> = {
+    ADOPTABLE_EXACT_MATCH: 'PalGuard管理へ移行可能',
+    NO_EXACT_RELEASE_MATCH: '公式リリース完全一致なし',
+    AMBIGUOUS_RELEASE_MATCH: '公式リリース候補が複数',
+    UNSUPPORTED_EDITION: '非対応edition',
+    WORKSHOP_MANAGED: 'Steam Workshop管理のため対象外',
+    UNSAFE_TARGET: '安全性を確認できません',
+    MANAGED_STATE_INVALID: '管理状態が不整合'
+  }
+  return labels[status]
 }
 
 export function prerequisiteInstalledLabel(state: PrerequisiteInstalledState): string {
@@ -103,6 +156,7 @@ export function prerequisiteManagementSourceLabel(
     PALGUARD_MANAGED: 'PalGuard管理対象',
     STEAM_WORKSHOP: 'Steam Workshop',
     EXTERNAL_OR_UNKNOWN: '外部 / 所有元不明',
+    MANAGED_STATE_INVALID: '管理状態が不整合',
     NOT_DETECTED: '未検出'
   }
   return labels[source]

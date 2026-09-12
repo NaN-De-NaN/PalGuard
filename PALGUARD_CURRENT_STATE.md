@@ -10,7 +10,7 @@
 ## 1. Current Decision
 
 ```text
-Current Track: PM12D_PALSCHEMA_MANAGED_VERSION_TRANSACTION_PASS / CLOSED
+Current Track: PM12E_PALSCHEMA_SAFE_ADOPTION_PASS / CLOSED
 Desktop Shell Decision: TAURI_2
 MVP Support Strategy: CURRENT_MAINTAINER_PC_FIRST
 Static Containment: ACTIVE_WITH_PM11_PM12A_PM12B_PM13_BOUNDED_WRITE
@@ -311,7 +311,39 @@ toggle, localized Evidence summaries, expandable technical details, and
 internal Stage labels hidden from normal UI. PM-12 remains `ACTIVE`.
 
 ```text
-Next: GO_COMMIT_PM12D_CLOSURE
+Next: separate authorization/design required
+```
+
+## 3E. PM-12E — Existing PalSchema Safe Adoption
+
+```text
+Result: PM12E_PALSCHEMA_SAFE_ADOPTION_PASS / CLOSED
+PM-12D: CLOSED
+Human Review: PASS
+Human Review reason: exact official release matchなしのため安全にBLOCK
+PalSchema: EXTERNAL_OR_UNKNOWN
+Installed version: VERSION_UNKNOWN
+Latest official release observed: 0.6.71
+Official exact release match: NONE
+Edition: UNKNOWN
+Managed files: 0
+PALGUARD_MANAGED authority: NOT GRANTED
+Real Adoption: NOT AUTHORIZED
+Real Environment Writes: 0
+```
+
+Human Review PASSはadoption可能を意味しない。既存PalSchemaのassessmentは
+read-onlyであり、target-side marker単独ではauthorityを付与しない。trusted
+app-data provenance、fresh Windows identityによるPalworld / PalSchema root
+identity検証を必要とし、stale / mismatch / reparse / forged marker、runtime
+unknown/unsafe、genuine unknown namespace collisionはfail-closedとする。
+Unrelated Workshop contentだけではPalSchema adoptionをBLOCKしないが、
+PalSchema/mods、config、generated、cache、logs等のuser/runtime contentは
+保護する。production adoption write surfaceは未公開である。
+
+```text
+FIX1/FIX2/FIX3: PM-12E内部の修正履歴として統合
+Next: separate authorization/design required
 ```
 
 ## 4. Latest Native Route Results
