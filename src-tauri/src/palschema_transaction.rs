@@ -162,6 +162,10 @@ pub(crate) struct PalSchemaAdoptionPlan {
     pub unknown_blocking_files: Vec<String>,
     pub baseline_backup_targets: Vec<String>,
     pub runtime_state: String,
+    pub required_ue4ss: Option<String>,
+    pub installed_ue4ss: prerequisite::InstalledVersionEvidence,
+    pub ue4ss_prerequisite: String,
+    pub adoption_readiness: String,
     pub approval_required: bool,
     pub blockers: Vec<String>,
 }
@@ -1315,10 +1319,64 @@ pub(crate) fn assess_palschema_adoption_bound_with_runtime(
     runtime_state: RuntimeSafetyState,
     validated_root_identity: Option<&str>,
 ) -> PalSchemaAdoptionPlan {
+    assess_palschema_adoption_bound_with_runtime_optional_ue4ss(
+        installation_root,
+        app_data,
+        candidates,
+        workshop_managed,
+        runtime_state,
+        validated_root_identity,
+        None,
+    )
+}
+
+/// PM-12F production assessment entrypoint. The installed evidence is already
+/// produced by the fresh bounded Palworld-root scan; this function only
+/// compares it with the requirement carried by the exact official release.
+pub(crate) fn assess_palschema_adoption_bound_with_runtime_and_ue4ss(
+    installation_root: &Path,
+    app_data: Option<&Path>,
+    candidates: &[PalSchemaReleasePackage],
+    workshop_managed: bool,
+    runtime_state: RuntimeSafetyState,
+    validated_root_identity: Option<&str>,
+    installed_ue4ss: prerequisite::InstalledVersionEvidence,
+) -> PalSchemaAdoptionPlan {
+    assess_palschema_adoption_bound_with_runtime_optional_ue4ss(
+        installation_root,
+        app_data,
+        candidates,
+        workshop_managed,
+        runtime_state,
+        validated_root_identity,
+        Some(installed_ue4ss),
+    )
+}
+
+fn assess_palschema_adoption_bound_with_runtime_optional_ue4ss(
+    installation_root: &Path,
+    app_data: Option<&Path>,
+    candidates: &[PalSchemaReleasePackage],
+    workshop_managed: bool,
+    runtime_state: RuntimeSafetyState,
+    validated_root_identity: Option<&str>,
+    ue4ss_input: Option<prerequisite::InstalledVersionEvidence>,
+) -> PalSchemaAdoptionPlan {
     let operation_id = format!(
         "pm12e-assess-{}",
         STAGING_COUNTER.fetch_add(1, Ordering::Relaxed)
     );
+    let ue4ss_input_supplied = ue4ss_input.is_some();
+    let installed_ue4ss = ue4ss_input.unwrap_or_else(|| prerequisite::InstalledVersionEvidence {
+        state: "DETECTED_VERSION_UNKNOWN".to_owned(),
+        version: None,
+        evidence: vec![
+            "UE4SS prerequisite evidence was not supplied by this legacy PM-12E helper.".to_owned(),
+        ],
+    });
+    let mut required_ue4ss = None;
+    let mut ue4ss_prerequisite = "UE4SS_PREREQUISITE_UNKNOWN".to_owned();
+    let mut adoption_readiness = "PALSCHEMA_ADOPTION_BLOCKED".to_owned();
     let palschema_root = installation_root
         .join("Pal")
         .join("Binaries")
@@ -1352,6 +1410,10 @@ pub(crate) fn assess_palschema_adoption_bound_with_runtime(
                 unknown_blocking_files: Vec::new(),
                 baseline_backup_targets: Vec::new(),
                 runtime_state: runtime_state_name(runtime_state).to_owned(),
+                required_ue4ss: None,
+                installed_ue4ss: installed_ue4ss.clone(),
+                ue4ss_prerequisite: ue4ss_prerequisite.clone(),
+                adoption_readiness: adoption_readiness.clone(),
                 approval_required: true,
                 blockers: adoption_runtime_blockers(
                     runtime_state,
@@ -1379,6 +1441,10 @@ pub(crate) fn assess_palschema_adoption_bound_with_runtime(
                 unknown_blocking_files: Vec::new(),
                 baseline_backup_targets: Vec::new(),
                 runtime_state: runtime_state_name(runtime_state).to_owned(),
+                required_ue4ss: None,
+                installed_ue4ss: installed_ue4ss.clone(),
+                ue4ss_prerequisite: ue4ss_prerequisite.clone(),
+                adoption_readiness: adoption_readiness.clone(),
                 approval_required: true,
                 blockers: adoption_runtime_blockers(runtime_state, vec![error]),
             };
@@ -1405,6 +1471,31 @@ pub(crate) fn assess_palschema_adoption_bound_with_runtime(
                 edition = PalSchemaEdition::Regular;
                 matched_release = Some(identity);
                 managed_files = files;
+                required_ue4ss = candidates
+                    .iter()
+                    .find(|candidate| {
+                        candidate.release.release_id
+                            == matched_release
+                                .as_ref()
+                                .map(|value| value.release_id)
+                                .unwrap_or(0)
+                            && candidate.release.asset.as_ref().map(|asset| asset.asset_id)
+                                == matched_release.as_ref().map(|value| value.asset_id)
+                    })
+                    .and_then(|candidate| candidate.release.required_ue4ss.clone());
+                if ue4ss_input_supplied {
+                    let assessment = prerequisite::assess_ue4ss_prerequisite(
+                        required_ue4ss.as_deref(),
+                        installed_ue4ss.clone(),
+                    );
+                    ue4ss_prerequisite = assessment.status;
+                    if required_ue4ss.is_none() {
+                        blockers.push("PALSCHEMA_REQUIRED_UE4SS_UNKNOWN".to_owned());
+                    }
+                    if ue4ss_prerequisite != "UE4SS_PREREQUISITE_MATCH" {
+                        blockers.push(ue4ss_prerequisite.clone());
+                    }
+                }
                 status = AdoptionAssessmentStatus::AdoptableExactMatch;
             }
             Err(value) => status = value,
@@ -1432,6 +1523,22 @@ pub(crate) fn assess_palschema_adoption_bound_with_runtime(
         blockers.push("UNKNOWN_PACKAGE_NAMESPACE_COLLISION".to_owned());
         if status == AdoptionAssessmentStatus::AdoptableExactMatch {
             status = AdoptionAssessmentStatus::NoExactReleaseMatch;
+        }
+    }
+    if ue4ss_input_supplied {
+        if !workshop_managed
+            && matched_release.is_none()
+            && status == AdoptionAssessmentStatus::NoExactReleaseMatch
+        {
+            blockers.push("PALSCHEMA_EXACT_OFFICIAL_RELEASE_UNKNOWN".to_owned());
+        }
+        if status == AdoptionAssessmentStatus::AdoptableExactMatch
+            && ue4ss_prerequisite == "UE4SS_PREREQUISITE_MATCH"
+            && blockers.is_empty()
+        {
+            adoption_readiness = "PALSCHEMA_ADOPTION_PREREQUISITES_READY".to_owned();
+        } else if status == AdoptionAssessmentStatus::AdoptableExactMatch {
+            status = AdoptionAssessmentStatus::UnsafeTarget;
         }
     }
     if status == AdoptionAssessmentStatus::UnsupportedEdition {
@@ -1462,6 +1569,10 @@ pub(crate) fn assess_palschema_adoption_bound_with_runtime(
         protected_files: protected,
         unknown_blocking_files,
         runtime_state: runtime_state_name(runtime_state).to_owned(),
+        required_ue4ss,
+        installed_ue4ss,
+        ue4ss_prerequisite,
+        adoption_readiness,
         approval_required: true,
         blockers,
     }
@@ -2199,6 +2310,7 @@ mod tests {
             repository: REPOSITORY.to_owned(),
             release_id: id,
             tag: tag.to_owned(),
+            required_ue4ss: Some("2281fa31".to_owned()),
             published_at: None,
             draft: false,
             prerelease: false,
@@ -2569,6 +2681,104 @@ mod tests {
             .iter()
             .any(|b| b == "UNKNOWN_PACKAGE_NAMESPACE_COLLISION"));
         assert!(no_match.unknown_blocking_files.is_empty());
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pm12f_readiness_requires_exact_required_and_installed_ue4ss_identity() {
+        let root = temporary_root("pm12f-readiness");
+        let bytes = archive("0.6.71", b"dll", None);
+        materialize_synthetic_install(&root, &bytes);
+        let package = inspect_archive(&bytes).expect("package");
+        let mut selected = release(2, "0.6.71", 2);
+        selected.asset.as_mut().expect("asset").digest =
+            Some(format!("sha256:{}", digest_hex(&Sha256::digest(&bytes))));
+        let candidate = PalSchemaReleasePackage {
+            release: selected,
+            package: package.manifest,
+            archive_sha256: digest_hex(&Sha256::digest(&bytes)),
+        };
+        let root_identity = verified_directory_identity(&root).expect("root identity");
+        let evidence =
+            |state: &str, version: Option<&str>| prerequisite::InstalledVersionEvidence {
+                state: state.to_owned(),
+                version: version.map(str::to_owned),
+                evidence: vec!["fresh bounded UE4SS evidence".to_owned()],
+            };
+        let ready = assess_palschema_adoption_bound_with_runtime_and_ue4ss(
+            &root,
+            None,
+            std::slice::from_ref(&candidate),
+            false,
+            RuntimeSafetyState::Stopped,
+            Some(&root_identity),
+            evidence("VERSION_KNOWN", Some("2281fa31")),
+        );
+        assert_eq!(ready.ue4ss_prerequisite, "UE4SS_PREREQUISITE_MATCH");
+        assert_eq!(
+            ready.adoption_readiness,
+            "PALSCHEMA_ADOPTION_PREREQUISITES_READY"
+        );
+        assert_eq!(ready.required_ue4ss.as_deref(), Some("2281fa31"));
+        assert_eq!(ready.installed_ue4ss.version.as_deref(), Some("2281fa31"));
+
+        for (state, version, expected) in [
+            (
+                "VERSION_KNOWN",
+                Some("deadbeef"),
+                "UE4SS_PREREQUISITE_MISMATCH",
+            ),
+            (
+                "DETECTED_VERSION_UNKNOWN",
+                None,
+                "UE4SS_PREREQUISITE_UNKNOWN",
+            ),
+            ("NOT_DETECTED", None, "UE4SS_NOT_DETECTED"),
+        ] {
+            let blocked = assess_palschema_adoption_bound_with_runtime_and_ue4ss(
+                &root,
+                None,
+                std::slice::from_ref(&candidate),
+                false,
+                RuntimeSafetyState::Stopped,
+                Some(&root_identity),
+                evidence(state, version),
+            );
+            assert_eq!(blocked.ue4ss_prerequisite, expected);
+            assert_eq!(blocked.adoption_readiness, "PALSCHEMA_ADOPTION_BLOCKED");
+            assert_eq!(blocked.status, AdoptionAssessmentStatus::UnsafeTarget);
+        }
+        let mut unknown_requirement = candidate.clone();
+        unknown_requirement.release.required_ue4ss = None;
+        let blocked = assess_palschema_adoption_bound_with_runtime_and_ue4ss(
+            &root,
+            None,
+            std::slice::from_ref(&unknown_requirement),
+            false,
+            RuntimeSafetyState::Stopped,
+            Some(&root_identity),
+            evidence("VERSION_KNOWN", Some("2281fa31")),
+        );
+        assert_eq!(blocked.ue4ss_prerequisite, "UE4SS_PREREQUISITE_UNKNOWN");
+        assert!(blocked
+            .blockers
+            .contains(&"PALSCHEMA_REQUIRED_UE4SS_UNKNOWN".to_owned()));
+        assert_eq!(blocked.status, AdoptionAssessmentStatus::UnsafeTarget);
+
+        let no_release = assess_palschema_adoption_bound_with_runtime_and_ue4ss(
+            &root,
+            None,
+            &[],
+            false,
+            RuntimeSafetyState::Stopped,
+            Some(&root_identity),
+            evidence("VERSION_KNOWN", Some("2281fa31")),
+        );
+        assert!(no_release
+            .blockers
+            .contains(&"PALSCHEMA_EXACT_OFFICIAL_RELEASE_UNKNOWN".to_owned()));
+        assert_eq!(no_release.adoption_readiness, "PALSCHEMA_ADOPTION_BLOCKED");
         fs::remove_dir_all(root).expect("cleanup");
     }
 

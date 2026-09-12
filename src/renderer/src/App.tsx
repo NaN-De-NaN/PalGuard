@@ -1485,6 +1485,25 @@ function App(): JSX.Element {
                                       {palSchemaAdoptionState.plan.protectedPrefixes.join(', ')}
                                     </dd>
                                   </div>
+                                  <div>
+                                    <dt>Required UE4SS</dt>
+                                    <dd>{palSchemaAdoptionState.plan.requiredUe4ss ?? 'UNKNOWN'}</dd>
+                                  </div>
+                                  <div>
+                                    <dt>Installed UE4SS</dt>
+                                    <dd>
+                                      {palSchemaAdoptionState.plan.installedUe4ss.version ??
+                                        palSchemaAdoptionState.plan.installedUe4ss.state}
+                                    </dd>
+                                  </div>
+                                  <div>
+                                    <dt>Prerequisite</dt>
+                                    <dd>{palSchemaAdoptionState.plan.ue4ssPrerequisite}</dd>
+                                  </div>
+                                  <div>
+                                    <dt>Adoption readiness</dt>
+                                    <dd>{palSchemaAdoptionState.plan.adoptionReadiness}</dd>
+                                  </div>
                                 </dl>
                                 {palSchemaAdoptionState.plan.matchedRelease !== null && (
                                   <p className="prerequisite-note">

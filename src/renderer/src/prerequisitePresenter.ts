@@ -55,6 +55,7 @@ export interface PalSchemaReleaseEvidence {
   readonly repository: string
   readonly releaseId: number
   readonly tag: string
+  readonly requiredUe4ss: string | null
   readonly publishedAt: string | null
   readonly draft: boolean
   readonly prerelease: boolean
@@ -102,6 +103,20 @@ export interface PalSchemaAdoptionPlan {
   readonly unknownBlockingFiles: readonly string[]
   readonly baselineBackupTargets: readonly string[]
   readonly runtimeState: string
+  readonly requiredUe4ss: string | null
+  readonly installedUe4ss: {
+    readonly state: PrerequisiteInstalledState
+    readonly version: string | null
+    readonly evidence: readonly string[]
+  }
+  readonly ue4ssPrerequisite:
+    | 'UE4SS_PREREQUISITE_MATCH'
+    | 'UE4SS_PREREQUISITE_MISMATCH'
+    | 'UE4SS_PREREQUISITE_UNKNOWN'
+    | 'UE4SS_NOT_DETECTED'
+  readonly adoptionReadiness:
+    | 'PALSCHEMA_ADOPTION_PREREQUISITES_READY'
+    | 'PALSCHEMA_ADOPTION_BLOCKED'
   readonly approvalRequired: boolean
   readonly blockers: readonly string[]
 }

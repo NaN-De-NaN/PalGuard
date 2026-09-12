@@ -1663,13 +1663,14 @@ async fn assess_palschema_adoption_command(
         }
     };
     Ok(
-        palschema_transaction::assess_palschema_adoption_bound_with_runtime(
+        palschema_transaction::assess_palschema_adoption_bound_with_runtime_and_ue4ss(
             &root,
             app_data.as_deref(),
             &candidates,
             workshop_managed,
             runtime_state,
             Some(&validated_root_identity),
+            prerequisite::installed_ue4ss_evidence(&scan.inventory),
         ),
     )
 }

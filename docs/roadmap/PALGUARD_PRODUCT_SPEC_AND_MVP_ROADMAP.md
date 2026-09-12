@@ -1471,6 +1471,32 @@ PM-12E: CLOSED
 Next: separate authorization/design required
 ```
 
+### PM-12F — PalSchema / UE4SS Prerequisite Assessment
+
+```text
+PM12F_UE4SS_PREREQUISITE_ASSESSMENT_PASS / CLOSED
+PM12F_HUMAN_REVIEW_PASS
+PalSchema exact official release: UNKNOWN / NOT PROVEN
+Installed UE4SS: VERSION_UNKNOWN
+Required UE4SS: UNKNOWN
+Prerequisite: UE4SS_PREREQUISITE_UNKNOWN
+Adoption Readiness: PALSCHEMA_ADOPTION_BLOCKED
+Real Adoption: NOT AUTHORIZED
+Real Environment Writes: 0
+```
+
+Human Review confirmed the expected fail-closed result: the real environment
+did not prove an exact official PalSchema release, and the installed UE4SS
+identity was unknown. PM-12F is assessment-only and does not authorize
+PalSchema adoption, an adoption plan, backup/apply, UE4SS update or
+replacement, configuration changes, ownership, or UI polish. PM-12E identity,
+provenance, runtime, namespace, and safe unknown/block semantics remain intact.
+
+```text
+PM-12F: CLOSED
+Next: separate authorization/design required
+```
+
 Deferred UX polish (no Stage assigned; implementation deferred):
 
 - restore Japanese / English display switching;
@@ -1572,7 +1598,7 @@ PM-12 Safe lifecycle expansion
 | Transaction foundation | Backup/verify/rollback exists | Supported path proven; broader expansion remains scoped | PASS / CLOSED |
 | First supported write | One bounded lifecycle operation available | Explicit/transactional | PASS / CLOSED |
 | Manual PAK batch enable/disable | Exact two-target transactional batch proven | Explicit/transactional | PASS / CLOSED |
-| Safe MOD lifecycle expansion | Additional supported lifecycle operations | Explicit/transactional | **ACTIVE; PM-12A PASS / CLOSED; PM-12B PASS / CLOSED; PM-12C PASS / CLOSED; PM-12D PASS / CLOSED; PM-12E PASS / CLOSED** |
+| Safe MOD lifecycle expansion | Additional supported lifecycle operations | Explicit/transactional | **ACTIVE; PM-12A PASS / CLOSED; PM-12B PASS / CLOSED; PM-12C PASS / CLOSED; PM-12D PASS / CLOSED; PM-12E PASS / CLOSED; PM-12F PASS / CLOSED** |
 | Safe MOD Manager | Supported lifecycle operations available | Explicit/transactional | Long-term |
 
 ---
@@ -1603,12 +1629,13 @@ PM-12 Safe lifecycle expansion
 The current PM-12 Stage remains active. PM-12B is closed on its exact,
 transaction-created target proof. PM-12C is closed as read-only prerequisite
 version intelligence after Human Review. PM-12D is closed on its synthetic
-PalSchema managed version transaction proof, and PM-12E is closed after the
-read-only Existing PalSchema Safe Adoption assessment and Human Review. No new
-Stage is assigned:
+PalSchema managed version transaction proof, PM-12E is closed after the
+read-only Existing PalSchema Safe Adoption assessment and Human Review, and
+PM-12F is closed after the read-only PalSchema / UE4SS prerequisite assessment
+and Human Review. No new Stage is assigned:
 
 ```text
-PM12E_PALSCHEMA_SAFE_ADOPTION_PASS / CLOSED
+PM12F_UE4SS_PREREQUISITE_ASSESSMENT_PASS / CLOSED
 ```
 
 The Stage should stop when the user can understand:

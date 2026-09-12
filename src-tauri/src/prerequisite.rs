@@ -113,6 +113,15 @@ pub struct InstalledVersionEvidence {
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct Ue4ssPrerequisiteAssessment {
+    pub status: String,
+    pub required_identity: Option<String>,
+    pub installed: InstalledVersionEvidence,
+    pub evidence: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct UpstreamReleaseEvidence {
     pub status: String,
     pub release_id: Option<u64>,
@@ -137,6 +146,7 @@ pub struct PalSchemaReleaseEvidence {
     pub repository: String,
     pub release_id: u64,
     pub tag: String,
+    pub required_ue4ss: Option<String>,
     pub published_at: Option<String>,
     pub draft: bool,
     pub prerelease: bool,
@@ -301,6 +311,19 @@ fn installed_for(
 }
 
 fn installed_evidence_for(inventory: &InventoryResult, component: Component) -> InstalledEvidence {
+    let detector_uncertain = matches!(component, Component::Ue4ssPalworld)
+        && (!inventory.complete
+            || inventory
+                .detectors
+                .iter()
+                .find(|detector| detector.detector == "ue4ss")
+                .is_some_and(|detector| {
+                    detector.status != crate::inventory::DetectorStatus::Complete
+                        || detector
+                            .diagnostics
+                            .iter()
+                            .any(|diagnostic| diagnostic == "AMBIGUOUS")
+                }));
     let matches = inventory
         .items
         .iter()
@@ -309,22 +332,146 @@ fn installed_evidence_for(inventory: &InventoryResult, component: Component) -> 
         .collect::<Vec<_>>();
     if matches.is_empty() {
         return InstalledEvidence {
-            state: "NOT_DETECTED",
+            state: if detector_uncertain {
+                "DETECTED_VERSION_UNKNOWN"
+            } else {
+                "NOT_DETECTED"
+            },
             version: None,
-            evidence: vec![format!(
-                "{} was not observed by the bounded detector.",
-                component.label()
-            )],
+            evidence: vec![if detector_uncertain {
+                format!(
+                    "{} identity is unknown because the bounded detector observation was incomplete or ambiguous.",
+                    component.label()
+                )
+            } else {
+                format!(
+                    "{} was not observed by the bounded detector.",
+                    component.label()
+                )
+            }],
         };
     }
     let mut evidence = matches
         .iter()
         .map(|item| bounded_evidence(&item.evidence_summary))
         .collect::<Vec<_>>();
+    if matches!(component, Component::Ue4ssPalworld) && !detector_uncertain {
+        let identities = matches
+            .iter()
+            .flat_map(|item| {
+                item.diagnostics
+                    .iter()
+                    .chain(std::iter::once(&item.evidence_summary))
+            })
+            .filter_map(|value| parse_ue4ss_identity(value))
+            .collect::<HashSet<_>>();
+        if identities.len() == 1 {
+            return InstalledEvidence {
+                state: "VERSION_KNOWN",
+                version: identities.into_iter().next(),
+                evidence: {
+                    evidence
+                        .push("Explicit bounded UE4SS build/release identity observed.".to_owned());
+                    evidence
+                },
+            };
+        }
+        if identities.len() > 1 {
+            evidence.push(
+                "Conflicting explicit UE4SS build/release identities were observed.".to_owned(),
+            );
+            evidence
+                .push("UE4SS identity is ambiguous and is not used for compatibility.".to_owned());
+        }
+    }
+    if detector_uncertain {
+        evidence.push(
+            "UE4SS identity is not authoritative because the fresh detector evidence is incomplete or ambiguous."
+                .to_owned(),
+        );
+    }
     evidence.push("Path and filename evidence is not treated as a version.".to_owned());
     InstalledEvidence {
         state: "DETECTED_VERSION_UNKNOWN",
         version: None,
+        evidence,
+    }
+}
+
+/// Extract only an explicitly labelled identity from already-bounded detector
+/// evidence. Layout, filenames, and arbitrary hexadecimal strings are never
+/// promoted to a UE4SS version/build authority.
+fn parse_ue4ss_identity(value: &str) -> Option<String> {
+    const MARKERS: [&str; 4] = [
+        "UE4SS_IDENTITY:",
+        "UE4SS_BUILD:",
+        "UE4SS_VERSION:",
+        "UE4SS_BUILD_RELEASE:",
+    ];
+    value.lines().find_map(|line| {
+        let line = line.trim();
+        let marker = MARKERS.iter().find(|marker| {
+            line.get(..marker.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(marker))
+                && line.len() > marker.len()
+        })?;
+        let identity = line[marker.len()..].trim();
+        if identity.len() > MAX_TAG_LENGTH
+            || identity.is_empty()
+            || !identity
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+        {
+            return None;
+        }
+        Some(identity.to_ascii_lowercase())
+    })
+}
+
+pub(crate) fn installed_ue4ss_evidence(inventory: &InventoryResult) -> InstalledVersionEvidence {
+    let evidence = installed_evidence_for(inventory, Component::Ue4ssPalworld);
+    InstalledVersionEvidence {
+        state: evidence.state.to_owned(),
+        version: evidence.version,
+        evidence: evidence.evidence,
+    }
+}
+
+pub(crate) fn assess_ue4ss_prerequisite(
+    required_identity: Option<&str>,
+    installed: InstalledVersionEvidence,
+) -> Ue4ssPrerequisiteAssessment {
+    let required_identity = required_identity.map(|value| value.to_ascii_lowercase());
+    let status = match (
+        required_identity.as_deref(),
+        installed.state.as_str(),
+        installed.version.as_deref(),
+    ) {
+        (_, "NOT_DETECTED", _) => "UE4SS_NOT_DETECTED",
+        (None, _, _) => "UE4SS_PREREQUISITE_UNKNOWN",
+        (_, "DETECTED_VERSION_UNKNOWN", _) => "UE4SS_PREREQUISITE_UNKNOWN",
+        (Some(required), "VERSION_KNOWN", Some(installed)) if required == installed => {
+            "UE4SS_PREREQUISITE_MATCH"
+        }
+        (Some(_), "VERSION_KNOWN", Some(_)) => "UE4SS_PREREQUISITE_MISMATCH",
+        _ => "UE4SS_PREREQUISITE_UNKNOWN",
+    };
+    let mut evidence = installed.evidence.clone();
+    if required_identity.is_some() {
+        evidence.push(
+            "Required identity is sourced only from the identified official PalSchema release."
+                .to_owned(),
+        );
+    } else {
+        evidence.push(
+            "The identified PalSchema release did not provide one unambiguous UE4SS identity."
+                .to_owned(),
+        );
+    }
+    Ue4ssPrerequisiteAssessment {
+        status: status.to_owned(),
+        required_identity,
+        installed,
         evidence,
     }
 }
@@ -593,6 +740,7 @@ async fn fetch_palschema_release_catalog(
                 repository: CATALOG[0].repository.to_owned(),
                 release_id: metadata.release_id,
                 tag: metadata.tag,
+                required_ue4ss: resolve_required_ue4ss(&metadata.body),
                 published_at: metadata.published_at,
                 draft: release.draft,
                 prerelease: release.prerelease,
@@ -1029,5 +1177,106 @@ mod tests {
             .error
             .as_deref()
             .is_some_and(|error| error.contains("client builder failure")));
+    }
+
+    #[test]
+    fn ue4ss_prerequisite_is_exact_and_fail_closed_for_all_identity_states() {
+        let known = |version: Option<&str>| InstalledVersionEvidence {
+            state: if version.is_some() {
+                "VERSION_KNOWN"
+            } else {
+                "DETECTED_VERSION_UNKNOWN"
+            }
+            .to_owned(),
+            version: version.map(str::to_owned),
+            evidence: vec!["bounded UE4SS evidence".to_owned()],
+        };
+        assert_eq!(
+            assess_ue4ss_prerequisite(Some("2281FA31"), known(Some("2281fa31"))).status,
+            "UE4SS_PREREQUISITE_MATCH"
+        );
+        assert_eq!(
+            assess_ue4ss_prerequisite(Some("2281fa31"), known(Some("deadbeef"))).status,
+            "UE4SS_PREREQUISITE_MISMATCH"
+        );
+        assert_eq!(
+            assess_ue4ss_prerequisite(Some("2281fa31"), known(None)).status,
+            "UE4SS_PREREQUISITE_UNKNOWN"
+        );
+        assert_eq!(
+            assess_ue4ss_prerequisite(
+                Some("2281fa31"),
+                InstalledVersionEvidence {
+                    state: "NOT_DETECTED".to_owned(),
+                    version: None,
+                    evidence: Vec::new(),
+                }
+            )
+            .status,
+            "UE4SS_NOT_DETECTED"
+        );
+        assert_eq!(
+            assess_ue4ss_prerequisite(None, known(Some("2281fa31"))).status,
+            "UE4SS_PREREQUISITE_UNKNOWN"
+        );
+    }
+
+    #[test]
+    fn installed_ue4ss_identity_requires_an_explicit_bounded_marker() {
+        let base = |summary: &str, diagnostics: Vec<String>| InventoryResult {
+            complete: true,
+            items: vec![InventoryItem {
+                id: "ue4ss:test".to_owned(),
+                technology_candidate: "ue4ss".to_owned(),
+                relative_path: "Pal\\Binaries\\Win64\\ue4ss".to_owned(),
+                kind: "directory".to_owned(),
+                validation_state: "structurally-observed".to_owned(),
+                evidence_summary: summary.to_owned(),
+                diagnostics,
+            }],
+            diagnostics: Vec::new(),
+            detectors: Vec::new(),
+            relationships: Vec::new(),
+        };
+        let known =
+            installed_ue4ss_evidence(&base("layout observed\nUE4SS_BUILD: 2281fa31", Vec::new()));
+        assert_eq!(known.state, "VERSION_KNOWN");
+        assert_eq!(known.version.as_deref(), Some("2281fa31"));
+
+        let layout_only =
+            installed_ue4ss_evidence(&base("UE4SS.dll and layout observed", Vec::new()));
+        assert_eq!(layout_only.state, "DETECTED_VERSION_UNKNOWN");
+        assert_eq!(layout_only.version, None);
+
+        let ambiguous = installed_ue4ss_evidence(&base(
+            "layout observed\nUE4SS_BUILD: 2281fa31",
+            vec!["UE4SS_IDENTITY: deadbeef".to_owned()],
+        ));
+        assert_eq!(ambiguous.state, "DETECTED_VERSION_UNKNOWN");
+        assert_eq!(ambiguous.version, None);
+        assert!(ambiguous
+            .evidence
+            .iter()
+            .any(|item| item.contains("ambiguous")));
+
+        let mut ambiguous_layout = base("layout observed\nUE4SS_BUILD: 2281fa31", Vec::new());
+        ambiguous_layout.detectors = vec![DetectorResult {
+            detector: "ue4ss".to_owned(),
+            status: DetectorStatus::Complete,
+            items: Vec::new(),
+            diagnostics: vec!["AMBIGUOUS".to_owned()],
+        }];
+        let ambiguous_layout = installed_ue4ss_evidence(&ambiguous_layout);
+        assert_eq!(ambiguous_layout.state, "DETECTED_VERSION_UNKNOWN");
+        assert_eq!(ambiguous_layout.version, None);
+
+        let absent = installed_ue4ss_evidence(&InventoryResult {
+            complete: true,
+            items: Vec::new(),
+            diagnostics: Vec::new(),
+            detectors: Vec::new(),
+            relationships: Vec::new(),
+        });
+        assert_eq!(absent.state, "NOT_DETECTED");
     }
 }
