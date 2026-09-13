@@ -44,10 +44,12 @@ import {
   canManagePalSchema,
   palSchemaManagementBlockMessage,
   palschemaAdoptionStatusLabel,
+  ue4ssUpdatePlanStatusLabel,
   type PalSchemaAdoptionPlan,
   type PalSchemaReleaseEvidence,
   type PrerequisiteVersionReport,
-  type Ue4ssManagementAssessment
+  type Ue4ssManagementAssessment,
+  type Ue4ssUpdatePlan
 } from './prerequisitePresenter.ts'
 
 type ScanViewState =
@@ -57,6 +59,8 @@ type ScanViewState =
   | { readonly kind: 'failure'; readonly rawMessage: string }
 
 type ReportFormat = 'markdown' | 'json'
+
+const LAST_PALWORLD_ROOT_STORAGE_KEY = 'palguard.lastPalworldRoot'
 
 type ReportExportState =
   | { readonly kind: 'idle' }
@@ -86,6 +90,12 @@ type PalSchemaAdoptionViewState =
   | { readonly kind: 'idle' }
   | { readonly kind: 'loading' }
   | { readonly kind: 'success'; readonly plan: PalSchemaAdoptionPlan }
+  | { readonly kind: 'failure'; readonly message: string }
+
+type Ue4ssUpdatePlanViewState =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'success'; readonly plan: Ue4ssUpdatePlan }
   | { readonly kind: 'failure'; readonly message: string }
 
 type DiagnosticTone = 'info' | 'attention' | 'problem'
@@ -751,7 +761,10 @@ function FailureState({ rawMessage }: { readonly rawMessage: string }): JSX.Elem
 
 function App(): JSX.Element {
   const [state, setState] = useState<ScanViewState>({ kind: 'idle' })
-  const [candidateRoot, setCandidateRoot] = useState<string | null>(null)
+  const [candidateRoot, setCandidateRoot] = useState<string | null>(() => {
+    const storedRoot = window.localStorage.getItem(LAST_PALWORLD_ROOT_STORAGE_KEY)
+    return storedRoot !== null && storedRoot.length > 0 ? storedRoot : null
+  })
   const [palworldStopped, setPalworldStopped] = useState(false)
   const [steamIdle, setSteamIdle] = useState(false)
   const [technologyFilter, setTechnologyFilter] = useState('all')
@@ -767,6 +780,9 @@ function App(): JSX.Element {
   })
   const [selectedPalSchemaReleaseId, setSelectedPalSchemaReleaseId] = useState<number | null>(null)
   const [palSchemaAdoptionState, setPalSchemaAdoptionState] = useState<PalSchemaAdoptionViewState>({
+    kind: 'idle'
+  })
+  const [ue4ssUpdatePlanState, setUe4ssUpdatePlanState] = useState<Ue4ssUpdatePlanViewState>({
     kind: 'idle'
   })
   const [previewItemId, setPreviewItemId] = useState<string | null>(null)
@@ -804,6 +820,7 @@ function App(): JSX.Element {
         setPrerequisiteState({ kind: 'idle' })
         setUe4ssAssessmentState({ kind: 'idle' })
         setPalSchemaAdoptionState({ kind: 'idle' })
+        setUe4ssUpdatePlanState({ kind: 'idle' })
         setPreviewItemId(null)
         setManualPakWriteStates(new Map())
         setManualPakBatchSelectedIds(new Set())
@@ -822,6 +839,11 @@ function App(): JSX.Element {
     setState({ kind: 'loading' })
     try {
       const result = await invoke<ScanResult>('scan_steam_client', { request: { candidateRoot } })
+      try {
+        window.localStorage.setItem(LAST_PALWORLD_ROOT_STORAGE_KEY, candidateRoot)
+      } catch {
+        // A preference write failure must not change the authoritative scan result.
+      }
       setTechnologyFilter('all')
       setAttentionOnly(false)
       setQuery('')
@@ -831,6 +853,7 @@ function App(): JSX.Element {
       setPalSchemaCatalogState({ kind: 'idle' })
       setSelectedPalSchemaReleaseId(null)
       setPalSchemaAdoptionState({ kind: 'idle' })
+      setUe4ssUpdatePlanState({ kind: 'idle' })
       setPreviewItemId(null)
       setManualPakWriteStates(new Map())
       setManualPakBatchSelectedIds(new Set())
@@ -852,6 +875,10 @@ function App(): JSX.Element {
       const report = await invoke<PrerequisiteVersionReport>('check_prerequisite_versions', {
         request: { candidateRoot: root }
       })
+      const palSchema = report.items.find((item) => item.component === 'PalSchema')
+      setSelectedPalSchemaReleaseId((current) =>
+        current ?? palSchema?.upstream.releaseCatalog[0]?.releaseId ?? null
+      )
       setPrerequisiteState({ kind: 'success', report })
     } catch (error: unknown) {
       setPrerequisiteState({ kind: 'failure', message: errorMessage(error) })
@@ -877,6 +904,7 @@ function App(): JSX.Element {
       const releases = await invoke<readonly PalSchemaReleaseEvidence[]>('list_palschema_releases')
       setPalSchemaCatalogState({ kind: 'success', releases })
       setSelectedPalSchemaReleaseId(releases[0]?.releaseId ?? null)
+      setUe4ssUpdatePlanState({ kind: 'idle' })
     } catch (error: unknown) {
       setPalSchemaCatalogState({ kind: 'failure', message: errorMessage(error) })
     }
@@ -892,6 +920,18 @@ function App(): JSX.Element {
       setPalSchemaAdoptionState({ kind: 'success', plan })
     } catch (error: unknown) {
       setPalSchemaAdoptionState({ kind: 'failure', message: errorMessage(error) })
+    }
+  }
+
+  const previewUe4ssUpdatePlan = async (root: string, releaseId: number): Promise<void> => {
+    setUe4ssUpdatePlanState({ kind: 'loading' })
+    try {
+      const plan = await invoke<Ue4ssUpdatePlan>('preview_ue4ss_update_plan', {
+        request: { candidateRoot: root, selectedPalSchemaReleaseId: releaseId }
+      })
+      setUe4ssUpdatePlanState({ kind: 'success', plan })
+    } catch (error: unknown) {
+      setUe4ssUpdatePlanState({ kind: 'failure', message: errorMessage(error) })
     }
   }
 
@@ -1552,39 +1592,137 @@ function App(): JSX.Element {
                             )}
                             {(palSchemaCatalogState.kind === 'success' ||
                               item.upstream.releaseCatalog.length > 0) && (
-                              <label className="palschema-version-selector">
-                                <span>Exact release</span>
-                                <select
-                                  value={
-                                    selectedPalSchemaReleaseId ??
-                                    (palSchemaCatalogState.kind === 'success'
-                                      ? palSchemaCatalogState.releases[0]?.releaseId ?? ''
-                                      : item.upstream.releaseCatalog[0]?.releaseId ?? '')
-                                  }
-                                  onChange={(event) =>
-                                    setSelectedPalSchemaReleaseId(
-                                      event.target.value.length > 0
-                                        ? Number(event.target.value)
-                                        : null
+                              <>
+                                <label className="palschema-version-selector">
+                                  <span>Exact release</span>
+                                  <select
+                                    value={
+                                      selectedPalSchemaReleaseId ??
+                                      (palSchemaCatalogState.kind === 'success'
+                                        ? palSchemaCatalogState.releases[0]?.releaseId ?? ''
+                                        : item.upstream.releaseCatalog[0]?.releaseId ?? '')
+                                    }
+                                    onChange={(event) => {
+                                      setSelectedPalSchemaReleaseId(
+                                        event.target.value.length > 0
+                                          ? Number(event.target.value)
+                                          : null
+                                      )
+                                      setUe4ssUpdatePlanState({ kind: 'idle' })
+                                    }}
+                                  >
+                                    {(palSchemaCatalogState.kind === 'success'
+                                      ? palSchemaCatalogState.releases
+                                      : item.upstream.releaseCatalog
+                                    ).map((release) => (
+                                      <option key={release.releaseId} value={release.releaseId}>
+                                        {release.tag} · {release.asset?.name ?? 'asset unavailable'}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </label>
+                                <button
+                                  className="button button-secondary"
+                                  type="button"
+                                  onClick={() =>
+                                    candidateRoot !== null &&
+                                    selectedPalSchemaReleaseId !== null &&
+                                    void previewUe4ssUpdatePlan(
+                                      candidateRoot,
+                                      selectedPalSchemaReleaseId
                                     )
                                   }
+                                  disabled={
+                                    candidateRoot === null ||
+                                    selectedPalSchemaReleaseId === null ||
+                                    ue4ssUpdatePlanState.kind === 'loading'
+                                  }
                                 >
-                                  {(palSchemaCatalogState.kind === 'success'
-                                    ? palSchemaCatalogState.releases
-                                    : item.upstream.releaseCatalog
-                                  ).map((release) => (
-                                    <option key={release.releaseId} value={release.releaseId}>
-                                      {release.tag} · {release.asset?.name ?? 'asset unavailable'}
-                                    </option>
-                                  ))}
-                                </select>
-                              </label>
+                                  {ue4ssUpdatePlanState.kind === 'loading'
+                                    ? 'UE4SS Previewを作成中…'
+                                    : 'UE4SS更新Previewを作成'}
+                                </button>
+                              </>
                             )}
                             {palSchemaCatalogState.kind === 'failure' && (
                               <p className="prerequisite-error">
                                 release候補を取得できませんでした。状態は不明として扱います。{' '}
                                 {palSchemaCatalogState.message}
                               </p>
+                            )}
+                            {ue4ssUpdatePlanState.kind === 'failure' && (
+                              <p className="prerequisite-error">
+                                UE4SS更新Previewに失敗しました。状態は不明として扱います。{' '}
+                                {ue4ssUpdatePlanState.message}
+                              </p>
+                            )}
+                            {ue4ssUpdatePlanState.kind === 'success' && (
+                              <article className="palschema-adoption-preview" aria-label="UE4SS update plan preview">
+                                <div className="prerequisite-card-heading">
+                                  <h3>UE4SS update plan · Preview Only</h3>
+                                  <span className="technology-pill">
+                                    {ue4ssUpdatePlanStatusLabel(
+                                      ue4ssUpdatePlanState.plan.planStatus
+                                    )}
+                                  </span>
+                                </div>
+                                <dl className="prerequisite-details">
+                                  <div>
+                                    <dt>Target PalSchema</dt>
+                                    <dd>
+                                      {ue4ssUpdatePlanState.plan.selectedPalSchemaRelease?.tag ??
+                                        'UNKNOWN'}
+                                    </dd>
+                                  </div>
+                                  <div>
+                                    <dt>Required UE4SS</dt>
+                                    <dd>
+                                      {ue4ssUpdatePlanState.plan.selectedPalSchemaRelease
+                                        ?.requiredUe4ss ?? 'UNKNOWN'}
+                                    </dd>
+                                  </div>
+                                  <div>
+                                    <dt>Target package</dt>
+                                    <dd>
+                                      {ue4ssUpdatePlanState.plan.targetUe4ss.tag ?? 'UNKNOWN'}
+                                    </dd>
+                                  </div>
+                                  <div>
+                                    <dt>Current UE4SS</dt>
+                                    <dd>
+                                      {ue4ssUpdatePlanState.plan.currentUe4ss.installed.version ??
+                                        ue4ssUpdatePlanState.plan.currentUe4ss.installed.state}
+                                    </dd>
+                                  </div>
+                                </dl>
+                                <ul className="prerequisite-evidence">
+                                  {ue4ssUpdatePlanState.plan.operations.map((operation) => (
+                                    <li key={`${operation.action}:${operation.relativePath}`}>
+                                      <code>{operation.action}</code> {operation.relativePath}
+                                    </li>
+                                  ))}
+                                </ul>
+                                <p className="prerequisite-note">
+                                  Affected targets: {ue4ssUpdatePlanState.plan.affectedTargets.length}{' '}
+                                  · Backup candidates:{' '}
+                                  {ue4ssUpdatePlanState.plan.backupCandidateRefs.length}
+                                </p>
+                                <p className="prerequisite-note">
+                                  Preserved protected: {ue4ssUpdatePlanState.plan.protectedRefs.length}{' '}
+                                  · Preserved unknown: {ue4ssUpdatePlanState.plan.unknownRefs.length}
+                                </p>
+                                {ue4ssUpdatePlanState.plan.blockers.length > 0 && (
+                                  <p className="prerequisite-error">
+                                    blocker: {ue4ssUpdatePlanState.plan.blockers.join(', ')}
+                                  </p>
+                                )}
+                                <p className="prerequisite-note">
+                                  Expected post-state: official core files match the target package;
+                                  protected/unknown content is preserved. Runtime compatibility is not
+                                  guaranteed. 適用権限: NOT_GRANTED · 所有権: NOT_GRANTED · 承認token: 未生成 ·
+                                  transaction: 未開始 · 実環境への変更: 0
+                                </p>
+                              </article>
                             )}
                           </div>
                         )}

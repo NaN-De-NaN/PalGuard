@@ -703,6 +703,59 @@ async fn fetch_latest_release(
     parse_release_payload(&body, entry)
 }
 
+async fn fetch_release_endpoint(
+    client: &reqwest::Client,
+    endpoint: &str,
+    entry: CatalogEntry,
+    user_agent: &str,
+) -> Result<ReleaseMetadata, String> {
+    let expected_prefix = format!(
+        "https://api.github.com/repos/{}/{}/releases/tags/",
+        entry.owner, entry.repository
+    );
+    if !endpoint.starts_with(&expected_prefix)
+        || endpoint.len() <= expected_prefix.len()
+        || !valid_ue4ss_identity(&endpoint[expected_prefix.len()..])
+    {
+        return Err("exact release endpoint validation failed".to_owned());
+    }
+    let response = client
+        .get(endpoint)
+        .header(ACCEPT, "application/vnd.github+json")
+        .header(USER_AGENT, user_agent)
+        .send()
+        .await
+        .map_err(|error| format!("network failure: {error}"))?;
+    if response.url().as_str() != endpoint {
+        return Err("redirected exact release endpoint rejected".to_owned());
+    }
+    if !response.status().is_success() {
+        return Err(format!(
+            "upstream HTTP status {}",
+            response.status().as_u16()
+        ));
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_RELEASE_RESPONSE_BYTES as u64)
+    {
+        return Err("release response exceeds the bounded size".to_owned());
+    }
+    let mut body = Vec::new();
+    let mut response = response;
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| format!("response read failure: {error}"))?
+    {
+        if body.len().saturating_add(chunk.len()) > MAX_RELEASE_RESPONSE_BYTES {
+            return Err("release response exceeds the bounded size".to_owned());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    parse_release_payload(&body, entry)
+}
+
 async fn fetch_palschema_release_catalog(
     client: &reqwest::Client,
 ) -> Result<Vec<PalSchemaReleaseEvidence>, String> {
@@ -752,7 +805,7 @@ async fn fetch_palschema_release_catalog(
             let metadata = validate_release(release, CATALOG[0])?;
             let asset = select_palschema_asset(release)?;
             Ok(PalSchemaReleaseEvidence {
-                repository: CATALOG[0].repository.to_owned(),
+                repository: format!("{}/{}", CATALOG[0].owner, CATALOG[0].repository),
                 release_id: metadata.release_id,
                 tag: metadata.tag,
                 required_ue4ss: resolve_required_ue4ss(&metadata.body),
@@ -955,6 +1008,32 @@ pub(crate) struct Ue4ssRuntimeAcquisition {
 pub(crate) async fn fetch_ue4ss_runtime_asset() -> Result<Ue4ssRuntimeAcquisition, String> {
     let client = build_http_client()?;
     let release = fetch_latest_release(&client, CATALOG[1]).await?;
+    download_ue4ss_runtime_asset(&client, release).await
+}
+
+/// Fetch the exact official Okaetsu runtime release selected by a validated
+/// PalSchema prerequisite.  The caller cannot provide an owner, repository,
+/// filename, or "latest" selector.
+pub(crate) async fn fetch_ue4ss_runtime_asset_for_target(
+    target: &str,
+) -> Result<Ue4ssRuntimeAcquisition, String> {
+    if !valid_ue4ss_identity(target) {
+        return Err("target UE4SS identity is invalid".to_owned());
+    }
+    let client = build_http_client()?;
+    let endpoint = format!("https://api.github.com/repos/Okaetsu/RE-UE4SS/releases/tags/{target}");
+    let release =
+        fetch_release_endpoint(&client, &endpoint, CATALOG[1], "PalGuard-PM12H/1").await?;
+    if !release.tag.eq_ignore_ascii_case(target) {
+        return Err("exact UE4SS release tag mismatch".to_owned());
+    }
+    download_ue4ss_runtime_asset(&client, release).await
+}
+
+async fn download_ue4ss_runtime_asset(
+    client: &reqwest::Client,
+    release: ReleaseMetadata,
+) -> Result<Ue4ssRuntimeAcquisition, String> {
     let asset = release
         .runtime_asset
         .clone()
@@ -1040,6 +1119,14 @@ pub(crate) async fn fetch_ue4ss_runtime_asset() -> Result<Ue4ssRuntimeAcquisitio
 }
 
 const MAX_ARCHIVE_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+
+fn valid_ue4ss_identity(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+}
 
 fn validate_ue4ss_asset_url(value: &str, tag: &str, asset_name: &str) -> Result<(), String> {
     let url = reqwest::Url::parse(value).map_err(|_| "UE4SS asset URL is malformed".to_owned())?;

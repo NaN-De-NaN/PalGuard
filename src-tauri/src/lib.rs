@@ -65,6 +65,13 @@ pub struct PalSchemaAdoptionAssessmentRequest {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Ue4ssUpdatePlanRequest {
+    pub candidate_root: String,
+    pub selected_pal_schema_release_id: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ExportDiagnosticReportRequest {
     pub format: String,
     pub content: String,
@@ -1656,6 +1663,99 @@ async fn assess_ue4ss_management_command(
     ))
 }
 
+/// PM-12H production surface: produce a backend-authoritative, read-only
+/// UE4SS update Preview from a fresh scan and an exact PalSchema release.
+/// Downloaded archive bytes are inspected in memory only; this command never
+/// creates an approval token, transaction, backup, or target mutation.
+#[tauri::command(rename = "preview_ue4ss_update_plan")]
+async fn preview_ue4ss_update_plan_command(
+    request: Ue4ssUpdatePlanRequest,
+) -> Result<ue4ss_management::Ue4ssUpdatePlan, String> {
+    let scan_request = ScanRequest {
+        candidate_root: request.candidate_root.clone(),
+    };
+    validate_request(&scan_request)?;
+    let scan = scan_steam_client(scan_request)?;
+    let installed_ue4ss = prerequisite::installed_ue4ss_evidence(&scan.inventory);
+    let package_unknown = ue4ss_management::unknown_package(
+        "OFFICIAL_UE4SS_TARGET_UNKNOWN: exact target package has not been inspected",
+    );
+    let releases = match prerequisite::list_palschema_releases().await {
+        Ok(releases) => releases,
+        Err(_) => {
+            let assessment = ue4ss_management::assess(
+                &scan.inventory,
+                &bounded_observations(&scan.observations),
+                installed_ue4ss.clone(),
+                None,
+                package_unknown,
+            );
+            return Ok(ue4ss_management::blocked_update_plan(
+                &request.candidate_root,
+                installed_ue4ss,
+                assessment,
+                "TARGET_PALSCHEMA_RELEASE_UNKNOWN",
+            ));
+        }
+    };
+    let selected = match ue4ss_management::select_exact_palschema_release(
+        &releases,
+        request.selected_pal_schema_release_id,
+    ) {
+        Ok(selected) => selected,
+        Err(blocker) => {
+            let assessment = ue4ss_management::assess(
+                &scan.inventory,
+                &bounded_observations(&scan.observations),
+                installed_ue4ss.clone(),
+                None,
+                package_unknown,
+            );
+            return Ok(ue4ss_management::blocked_update_plan(
+                &request.candidate_root,
+                installed_ue4ss,
+                assessment,
+                blocker,
+            ));
+        }
+    };
+    let package =
+        match prerequisite::fetch_ue4ss_runtime_asset_for_target(&selected.required_ue4ss).await {
+            Ok(acquisition) => match ue4ss_management::inspect_official_package(acquisition) {
+                Ok(package) => package,
+                Err(error) => ue4ss_management::unknown_package(format!(
+                    "OFFICIAL_UE4SS_TARGET_UNKNOWN:{error}"
+                )),
+            },
+            Err(error) => {
+                ue4ss_management::unknown_package(format!("OFFICIAL_UE4SS_TARGET_UNKNOWN:{error}"))
+            }
+        };
+    let assessment = ue4ss_management::assess(
+        &scan.inventory,
+        &bounded_observations(&scan.observations),
+        installed_ue4ss.clone(),
+        Some(selected.required_ue4ss.clone()),
+        package.clone(),
+    );
+    let root = if request.candidate_root == MVP1_FIXTURE_LOCATOR {
+        resolve_repository_fixture().map_err(|error| error.to_string())?
+    } else {
+        PathBuf::from(&request.candidate_root)
+    };
+    Ok(ue4ss_management::build_update_plan(
+        &root,
+        &request.candidate_root,
+        scan.complete,
+        &scan.inventory,
+        &bounded_observations(&scan.observations),
+        installed_ue4ss,
+        selected,
+        package,
+        assessment,
+    ))
+}
+
 /// PM-12E production surface: bounded, read-only assessment only.  Cached
 /// package bytes are read from PalGuard app-data when available; no download,
 /// target backup, marker, provenance, or PalSchema mutation is performed.
@@ -2015,6 +2115,7 @@ pub fn run() {
             scan_steam_client_command,
             check_prerequisite_versions_command,
             assess_ue4ss_management_command,
+            preview_ue4ss_update_plan_command,
             assess_palschema_adoption_command,
             list_palschema_releases_command,
             export_diagnostic_report_command,

@@ -73,6 +73,79 @@ export interface Ue4ssManagementAssessment {
   readonly realEnvironmentWrites: number
 }
 
+export type Ue4ssUpdatePlanStatus =
+  | 'UE4SS_UPDATE_PLAN_READY'
+  | 'UE4SS_UPDATE_PLAN_NO_CHANGE'
+  | 'UE4SS_UPDATE_PLAN_BLOCKED'
+
+export interface Ue4ssUpdatePlan {
+  readonly schema: string
+  readonly selectedPalSchemaRelease: {
+    readonly releaseId: number
+    readonly tag: string
+    readonly requiredUe4ss: string
+    readonly assetId: number
+    readonly assetName: string
+  } | null
+  readonly targetUe4ss: {
+    readonly releaseId: number | null
+    readonly tag: string | null
+    readonly assetId: number | null
+    readonly assetName: string | null
+    readonly archiveSha256: string | null
+    readonly members: readonly {
+      readonly relativePath: string
+      readonly entryType: string
+      readonly uncompressedSize: number
+      readonly sha256: string
+    }[]
+  }
+  readonly currentUe4ss: {
+    readonly rootRef: string
+    readonly installed: Ue4ssManagementAssessment['installed']
+    readonly managementSource: string
+    readonly observedFileCount: number
+  }
+  readonly rootRef: string
+  readonly planStatus: Ue4ssUpdatePlanStatus
+  readonly operations: readonly {
+    readonly action:
+      | 'KEEP'
+      | 'ADD'
+      | 'REPLACE'
+      | 'PRESERVE_PROTECTED'
+      | 'PRESERVE_UNKNOWN'
+    readonly relativePath: string
+    readonly currentSha256: string | null
+    readonly targetSha256: string | null
+  }[]
+  readonly affectedTargets: readonly string[]
+  readonly backupCandidateRefs: readonly string[]
+  readonly protectedRefs: readonly string[]
+  readonly unknownRefs: readonly string[]
+  readonly expectedPostState: readonly {
+    readonly relativePath: string
+    readonly state: string
+    readonly sha256: string | null
+  }[]
+  readonly blockers: readonly string[]
+  readonly freshAssessment: Ue4ssManagementAssessment
+  readonly applyAuthority: string
+  readonly ownership: string
+  readonly approvalTokenGenerated: boolean
+  readonly transactionStarted: boolean
+  readonly realEnvironmentWrites: number
+}
+
+export function ue4ssUpdatePlanStatusLabel(status: Ue4ssUpdatePlanStatus): string {
+  const labels: Readonly<Record<Ue4ssUpdatePlanStatus, string>> = {
+    UE4SS_UPDATE_PLAN_READY: '確認可能な更新Preview',
+    UE4SS_UPDATE_PLAN_NO_CHANGE: '変更不要',
+    UE4SS_UPDATE_PLAN_BLOCKED: '安全条件未成立（ブロック）'
+  }
+  return labels[status]
+}
+
 export interface PrerequisiteVersionStatus {
   readonly component: string
   readonly managementSource:

@@ -193,9 +193,11 @@ test('Tauri renderer exposes bounded scan and report export operations only', ()
   assert.match(app, /setPrerequisiteState\(\{ kind: 'loading' \}\)/)
   assert.match(app, /setPrerequisiteState\(\{ kind: 'failure', message: errorMessage\(error\) \}\)/)
   assert.match(app, /disabled=\{prerequisiteState\.kind === 'loading'\}/)
+  assert.match(app, /window\.localStorage\.getItem\(LAST_PALWORLD_ROOT_STORAGE_KEY\)/)
+  assert.match(app, /window\.localStorage\.setItem\(LAST_PALWORLD_ROOT_STORAGE_KEY, candidateRoot\)/)
   assert.doesNotMatch(
     app,
-    /(?:@tauri-apps\/plugin-(?:fs|shell|process)|ModList|Logs|Settings|UpdateNotification|Versions|useStore|window\.|fetch\(|localStorage|sessionStorage)/
+    /(?:@tauri-apps\/plugin-(?:fs|shell|process)|ModList|Logs|Settings|UpdateNotification|Versions|useStore|window\.(?!localStorage)|fetch\(|sessionStorage)/
   )
   assert.doesNotMatch(environment, /(?:interface Window|\belectron\b|\bapi\b|IAPI)/)
 })
@@ -237,6 +239,18 @@ test('Tauri backend keeps MVP-3 filesystem authority fixed, bounded, and read-on
   assert.doesNotMatch(runtime, /(?:Pal\\\\Saved|SaveGames)/)
   assert.doesNotMatch(inventory, /(?:Pal\\\\Saved|SaveGames|fs::|std::process|Command::new)/)
   assert.match(cargo, /tauri-plugin-dialog/)
+})
+
+test('Windows dev launcher scopes Cargo PATH to npm tauri:dev and forwards its exit code', () => {
+  const launcher = readRepositoryFile('dev-tauri.bat')
+
+  assert.match(launcher, /@echo off/)
+  assert.match(launcher, /setlocal/)
+  assert.match(launcher, /cd \/d "%~dp0"/)
+  assert.match(launcher, /set "PATH=%USERPROFILE%\\.cargo\\bin;%PATH%"/)
+  assert.match(launcher, /npm run tauri:dev/)
+  assert.match(launcher, /exit \/b %ERRORLEVEL%/)
+  assert.doesNotMatch(launcher, /(?:setx|reg(?:istry)?\s|rustup\s|npm install|PowerShell)/i)
 })
 
 test('document language metadata is initialized and synchronized with the selected language', () => {

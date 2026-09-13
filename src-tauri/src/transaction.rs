@@ -1660,6 +1660,10 @@ fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
 
 fn sha256_file(path: &Path) -> io::Result<[u8; 32]> {
     let mut file = open_locked_regular(path, false)?;
+    sha256_open_file(&mut file)
+}
+
+fn sha256_open_file(file: &mut File) -> io::Result<[u8; 32]> {
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 8192];
     loop {
@@ -1669,6 +1673,16 @@ fn sha256_file(path: &Path) -> io::Result<[u8; 32]> {
         }
         hasher.update(&buffer[..read]);
     }
+}
+
+/// Read and hash one already-authorized regular file without following a
+/// reparse link.  This is intentionally a small read-only adapter around the
+/// transaction file primitive; callers do not receive write authority.
+pub(crate) fn read_only_file_digest(path: &Path) -> io::Result<(u64, String)> {
+    let mut file = open_locked_regular(path, false)?;
+    let size = file.metadata()?.len();
+    let digest = sha256_open_file(&mut file)?;
+    Ok((size, digest_hex(&digest)))
 }
 
 fn digest_hex(digest: &[u8; 32]) -> String {

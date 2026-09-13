@@ -401,6 +401,47 @@ Blocker:
 Next: separate authorization/design required
 ```
 
+## 3H. PM-12H — UE4SS Update Plan Preview Human Review Closure
+
+```text
+PM12H_UE4SS_UPDATE_PLAN_PREVIEW_PASS
+PM12H_HUMAN_REVIEW_PASS
+PM-12H: CLOSED
+
+Target PalSchema: 0.6.71
+Required UE4SS: 2281fa31
+Plan: BLOCKED
+Apply Authority: NOT_GRANTED
+Real Environment Writes: 0
+```
+
+Human Review時の `OFFICIAL_UE4SS_TARGET_UNKNOWN` は transient acquisition
+failureであり、Planのfail-closedを変えない。後続確認ではexact official
+archiveの取得、digest、ZIP validationを確認できた。
+
+PM-12HはUE4SS Update Plan authorityのStageとしてCLOSEDであり、Cargo PATH
+やPalworld root UXの変更を統合しない。
+
+## 3I. Independent UX Stages
+
+```text
+PALGUARD-DEV-LAUNCH-CARGO-PATH-FIX: PASS / CLOSED
+PALGUARD-LAST-ROOT-CANDIDATE-RESTORE: PASS / CLOSED
+```
+
+`PALGUARD-DEV-LAUNCH-CARGO-PATH-FIX` はWindows dev launcherのprocess-local
+Cargo PATH補正だけを扱う。`%USERPROFILE%\\.cargo\\bin` はBATの子プロセスへだけ追加し、User/System PATH、Rust、registry、PowerShell profile、npm依存関係は変更しない。
+
+`PALGUARD-LAST-ROOT-CANDIDATE-RESTORE` はrenderer localStorageの
+`palguard.lastPalworldRoot` に、backend scanが成功したrootだけを保存する。
+last root is candidate only / fresh backend validation required。保存値は
+authority、ownership、validation proof、write authorizationではなく、復元時も
+Palworld停止確認、Steam idle確認、ユーザーのScan操作、Rust backend validationを
+必要とし、auto-scanしない。許可された新しい永続writeはこのUI preferenceだけである。
+
+この2 StageはPM-12Hのrelease/package/security semanticsとは独立しているため、
+PM-12Hを再openせず、1 Stage = 1問題の境界を維持する。
+
 ## 4. Latest Native Route Results
 
 ### Stage 2-NR-B4
