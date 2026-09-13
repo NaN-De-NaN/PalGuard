@@ -10,13 +10,13 @@
 ## 1. Current Decision
 
 ```text
-Current Track: PM12I_UE4SS_BOUNDED_UPDATE_TRANSACTION_PASS / CLOSED
+Current Track: PM12J_UE4SS_UNKNOWN_EVIDENCE_ASSESSMENT_PASS / CLOSED
 Desktop Shell Decision: TAURI_2
 MVP Support Strategy: CURRENT_MAINTAINER_PC_FIRST
 Static Containment: ACTIVE_WITH_PM11_PM12A_PM12B_PM13_BOUNDED_WRITE
 Real Palworld Writes: OPERATION-SPECIFIC_ONLY
 Save/User-data Writes: PROHIBITED
-PM-12: ACTIVE
+PM-12: CLOSED
 ```
 
 PM-12B is closed on the supplied exact real proof. Further lifecycle expansion remains operation-specific, explicitly authorized, backed up, verified, and fail-closed; save/user-data writes remain prohibited. The next PM-12 lifecycle operation has not been selected.
@@ -439,15 +439,55 @@ Real Environment Writes: 0
 ```
 
 PM-12I closure records the bounded update transaction and FIX1 Human Review
-result only. The remaining `OFFICIAL_UE4SS_TARGET_UNKNOWN`,
-`INSTALLED_UE4SS_VERSION_UNKNOWN`, `OFFICIAL_RUNTIME_PACKAGE_UNKNOWN`, and
-`TARGET_UE4SS_UNKNOWN_FROM_EXACT_PALSCHEMA_RELEASE` evidence remain unresolved
-blockers for a subsequent investigation; they are not PM-12I failure results.
+result only. The four retained UNKNOWN states were subsequently assessed and
+classified by PM-12J; they are not PM-12I failure results.
 
 No code, tests, dependency, UI, or transaction schema changes were made for
 this closure sync. PM-12I does not authorize a real UE4SS apply.
 
-## 3J. Independent UX Stages
+## 3J. PM-12J — UE4SS UNKNOWN Evidence Resolution Assessment
+
+```text
+PM12J_UE4SS_UNKNOWN_EVIDENCE_ASSESSMENT_PASS
+PM12J_CLOSURE_SYNC_PASS
+PM-12J: CLOSED
+
+OFFICIAL_UE4SS_TARGET_UNKNOWN:
+  HISTORICAL_TRANSIENT_INSTANCE / CURRENTLY_RESOLVED
+  The past observed instance is resolved by current evidence; the diagnostic
+  contract remains valid for future exact acquisition failures.
+  Needs Fix: NO
+
+OFFICIAL_RUNTIME_PACKAGE_UNKNOWN:
+  TRANSIENT
+  Fail-closed when acquisition, network, or package verification fails.
+  Needs Fix: NO
+
+TARGET_UE4SS_UNKNOWN_FROM_EXACT_PALSCHEMA_RELEASE:
+  LEGITIMATE_UNKNOWN
+  Selected PalSchema exact UE4SS identity is not proven.
+  Needs Fix: NO
+
+INSTALLED_UE4SS_VERSION_UNKNOWN:
+  LEGITIMATE_UNKNOWN
+  No explicit bounded installed-identity evidence is available.
+  Needs Fix: NO
+
+Selected PalSchema 0.6.71 -> required UE4SS 2281fa31:
+  exact official release, stable runtime package, bounded download, and
+  digest/archive validation are established by the production exact-target
+  route.
+
+Code Fix Required: NO
+Real UE4SS Apply: NOT AUTHORIZED
+Real Environment Writes: 0
+```
+
+This assessment resolves the classification of the four retained UNKNOWN
+states without treating the diagnostic itself as obsolete. No code, tests,
+dependency, UI, or schema changes are required.
+
+## 3K. Independent UX Stages
 
 ```text
 PALGUARD-DEV-LAUNCH-CARGO-PATH-FIX: PASS / CLOSED

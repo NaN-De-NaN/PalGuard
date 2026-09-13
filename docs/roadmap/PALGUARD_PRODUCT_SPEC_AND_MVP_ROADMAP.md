@@ -1563,11 +1563,40 @@ Real Environment Writes: 0
 ```
 
 PM-12I is a documentation-only closure of the existing PM-12 bounded update
-transaction. `OFFICIAL_UE4SS_TARGET_UNKNOWN`,
-`INSTALLED_UE4SS_VERSION_UNKNOWN`, `OFFICIAL_RUNTIME_PACKAGE_UNKNOWN`, and
-`TARGET_UE4SS_UNKNOWN_FROM_EXACT_PALSCHEMA_RELEASE` remain unresolved blockers
-for subsequent investigation and are not PM-12I failure results. No new PM-12J
-or real-apply Stage is introduced.
+transaction. The four retained UNKNOWN states were assessed and closed by
+PM-12J; they are not PM-12I failure results.
+
+### PM-12J — UE4SS UNKNOWN Evidence Resolution Assessment
+
+```text
+PM12J_UE4SS_UNKNOWN_EVIDENCE_ASSESSMENT_PASS
+PM12J_CLOSURE_SYNC_PASS
+PM-12J: CLOSED
+
+OFFICIAL_UE4SS_TARGET_UNKNOWN: HISTORICAL_TRANSIENT_INSTANCE / CURRENTLY_RESOLVED
+OFFICIAL_RUNTIME_PACKAGE_UNKNOWN: TRANSIENT
+TARGET_UE4SS_UNKNOWN_FROM_EXACT_PALSCHEMA_RELEASE: LEGITIMATE_UNKNOWN
+INSTALLED_UE4SS_VERSION_UNKNOWN: LEGITIMATE_UNKNOWN
+
+4 UNKNOWN classifications resolved
+Needs Fix: NO (all four)
+Code Fix Required: NO
+Real UE4SS Apply: NOT AUTHORIZED
+Real Environment Writes: 0
+```
+
+`OFFICIAL_UE4SS_TARGET_UNKNOWN` is not an obsolete diagnostic. The instance
+observed in the past was transient and is currently resolved by the available
+evidence; the diagnostic contract remains valid for future exact acquisition
+failures. The other UNKNOWN states remain explicit fail-closed or legitimate
+unknown classifications when their bounded evidence is absent.
+
+The selected PalSchema `0.6.71` requires UE4SS `2281fa31`; the exact official
+release, stable runtime package, bounded download, and digest/archive
+validation are established by the production exact-target route.
+
+This is a documentation-only PM-12 closure. No new Stage or next-stage name is
+introduced, and no real UE4SS apply is authorized.
 
 ### Independent UX Stages
 
@@ -1718,7 +1747,7 @@ PM-12 Safe lifecycle expansion
 
 ## 18. Immediate Next Action
 
-The current PM-12 Stage remains active. PM-12H is closed on its human-reviewed,
+PM-12 is closed through PM-12J. PM-12H is closed on its human-reviewed,
 fail-closed UE4SS update-plan result. PM-12B is closed on its exact,
 transaction-created target proof. PM-12C is closed as read-only prerequisite
 version intelligence after Human Review. PM-12D is closed on its synthetic
@@ -1730,6 +1759,7 @@ and Human Review. The two independent UX stages are recorded above:
 ```text
 PM12H_UE4SS_UPDATE_PLAN_PREVIEW_PASS / CLOSED
 PM12I_UE4SS_BOUNDED_UPDATE_TRANSACTION_PASS / CLOSED
+PM12J_UE4SS_UNKNOWN_EVIDENCE_ASSESSMENT_PASS / CLOSED
 PALGUARD-DEV-LAUNCH-CARGO-PATH-FIX / CLOSED
 PALGUARD-LAST-ROOT-CANDIDATE-RESTORE / CLOSED
 ```
