@@ -333,6 +333,29 @@ fn is_ue4ss_marker(observation: &BoundedObservation, path: &str, root: &str) -> 
         )
 }
 
+fn has_legacy_core_evidence(observations: &[BoundedObservation], root: &str) -> bool {
+    let root = normalized(root);
+    observations.iter().any(|observation| {
+        let path = normalized(&observation.relative_path);
+        is_direct_child(&path, &root)
+            && is_file_observation(observation)
+            && matches!(
+                basename(&path),
+                "ue4ss.dll" | "ue4ss-settings.ini" | "membervariablelayout.ini"
+            )
+    })
+}
+
+fn has_current_core_evidence(observations: &[BoundedObservation], root: &str) -> bool {
+    let root = normalized(root);
+    observations.iter().any(|observation| {
+        let path = normalized(&observation.relative_path);
+        is_direct_child(&path, &root)
+            && is_file_observation(observation)
+            && basename(&path) == "ue4ss.dll"
+    })
+}
+
 fn ue4ss_marker_evidence(observations: &[BoundedObservation], root: &str) -> Vec<String> {
     let root = normalized(root);
     observations
@@ -403,8 +426,13 @@ fn append_duplicate_loader_explanation(
 }
 
 fn ue4ss_item(observations: &[BoundedObservation], root: &str) -> Option<InventoryItem> {
-    let marker = has_marker_in_root(observations, root);
-    if !has_directory_path(observations, root) && !marker {
+    let legacy = normalized(root) == normalized(LEGACY_UE4SS_ROOT);
+    let marker = if legacy {
+        has_legacy_core_evidence(observations, root)
+    } else {
+        has_current_core_evidence(observations, root)
+    };
+    if !marker {
         return None;
     }
     let fork_shaped = has_file_path(observations, MEMBER_VARIABLE_LAYOUT);
@@ -981,6 +1009,7 @@ mod tests {
         let result = detect_ue4ss(&[
             observation("Pal\\Binaries\\Win64\\UE4SS.dll", "native-loader"),
             observation("Pal\\Binaries\\Win64\\ue4ss", "directory"),
+            observation("Pal\\Binaries\\Win64\\ue4ss\\UE4SS.dll", "native-loader"),
             observation("Pal\\Binaries\\Win64\\ue4ss\\UE4SS-settings.ini", "file"),
         ]);
         assert_eq!(result.items.len(), 2);
@@ -1007,7 +1036,7 @@ mod tests {
                 "Legacy-flat UE4SS-shaped candidate root: pal\\binaries\\win64",
                 "marker evidence: Pal\\Binaries\\Win64\\UE4SS.dll",
                 "Current UE4SS-shaped candidate root: pal\\binaries\\win64\\ue4ss",
-                "marker evidence: Pal\\Binaries\\Win64\\ue4ss\\UE4SS-settings.ini",
+                "marker evidence: Pal\\Binaries\\Win64\\ue4ss\\UE4SS.dll",
                 "Multiple loader-shaped candidate evidence matched the existing predicates",
                 "Runtime loading remains unverified",
                 "conflict is not established",
@@ -1023,9 +1052,54 @@ mod tests {
     }
 
     #[test]
+    fn ue4ss_win64_directory_alone_is_not_legacy_evidence() {
+        let result = detect_ue4ss(&[observation("Pal\\Binaries\\Win64", "directory")]);
+        assert!(result.items.is_empty());
+        assert!(!result.diagnostics.contains(&"AMBIGUOUS".to_owned()));
+    }
+
+    #[test]
+    fn ue4ss_current_layout_with_parent_shim_is_single_current_candidate() {
+        let result = detect_ue4ss(&[
+            observation("Pal\\Binaries\\Win64", "directory"),
+            observation("Pal\\Binaries\\Win64\\dwmapi.dll", "native-loader"),
+            observation("Pal\\Binaries\\Win64\\ue4ss", "directory"),
+            observation("Pal\\Binaries\\Win64\\ue4ss\\UE4SS.dll", "native-loader"),
+            observation("Pal\\Binaries\\Win64\\ue4ss\\UE4SS-settings.ini", "file"),
+        ]);
+        assert_eq!(result.items.len(), 1);
+        assert_eq!(result.items[0].relative_path, r"pal\binaries\win64\ue4ss");
+        assert!(!result.diagnostics.contains(&"AMBIGUOUS".to_owned()));
+        assert!(!result
+            .diagnostics
+            .contains(&"DUPLICATE_LOADER_CANDIDATE".to_owned()));
+    }
+
+    #[test]
+    fn ue4ss_legacy_core_evidence_is_single_legacy_candidate() {
+        let result = detect_ue4ss(&[
+            observation("Pal\\Binaries\\Win64", "directory"),
+            observation("Pal\\Binaries\\Win64\\UE4SS.dll", "native-loader"),
+        ]);
+        assert_eq!(result.items.len(), 1);
+        assert_eq!(result.items[0].relative_path, r"pal\binaries\win64");
+        assert!(!result.diagnostics.contains(&"AMBIGUOUS".to_owned()));
+    }
+
+    #[test]
+    fn ue4ss_parent_dwmapi_shim_alone_does_not_create_legacy_candidate() {
+        let result = detect_ue4ss(&[
+            observation("Pal\\Binaries\\Win64", "directory"),
+            observation("Pal\\Binaries\\Win64\\dwmapi.dll", "native-loader"),
+        ]);
+        assert!(result.items.is_empty());
+    }
+
+    #[test]
     fn ue4ss_explains_manual_and_nativemods_duplicate_evidence() {
         let result = detect_ue4ss(&[
             observation("Pal\\Binaries\\Win64\\ue4ss", "directory"),
+            observation("Pal\\Binaries\\Win64\\ue4ss\\UE4SS.dll", "native-loader"),
             observation("Pal\\Binaries\\Win64\\ue4ss\\UE4SS-settings.ini", "file"),
             observation(
                 "Pal\\Binaries\\Win64\\Mods\\NativeMods\\UE4SS\\UE4SS.dll",
@@ -1051,18 +1125,41 @@ mod tests {
     }
 
     #[test]
-    fn ue4ss_single_candidate_does_not_invent_duplicate_explanation() {
+    fn ue4ss_current_layout_metadata_without_core_is_not_a_loader_candidate() {
         let result = detect_ue4ss(&[
             observation("Pal\\Binaries\\Win64\\ue4ss", "directory"),
+            observation(
+                "Pal\\Binaries\\Win64\\ue4ss\\MemberVariableLayout.ini",
+                "file",
+            ),
+            observation("Pal\\Binaries\\Win64\\ue4ss\\Mods", "directory"),
+            observation("Pal\\Binaries\\Win64\\ue4ss\\LICENSE", "file"),
+            observation("Pal\\Binaries\\Win64\\ue4ss\\UE4SS.log", "file"),
             observation("Pal\\Binaries\\Win64\\ue4ss\\UE4SS-settings.ini", "file"),
         ]);
+        assert!(result.items.is_empty());
+        assert!(result.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn ue4ss_legacy_core_with_current_metadata_is_single_legacy_candidate() {
+        let result = detect_ue4ss(&[
+            observation("Pal\\Binaries\\Win64", "directory"),
+            observation("Pal\\Binaries\\Win64\\UE4SS.dll", "native-loader"),
+            observation("Pal\\Binaries\\Win64\\UE4SS-settings.ini", "file"),
+            observation("Pal\\Binaries\\Win64\\Mods", "directory"),
+            observation("Pal\\Binaries\\Win64\\ue4ss", "directory"),
+            observation(
+                "Pal\\Binaries\\Win64\\ue4ss\\MemberVariableLayout.ini",
+                "file",
+            ),
+            observation("Pal\\Binaries\\Win64\\ue4ss\\Mods", "directory"),
+            observation("Pal\\Binaries\\Win64\\ue4ss\\LICENSE", "file"),
+            observation("Pal\\Binaries\\Win64\\ue4ss\\UE4SS.log", "file"),
+        ]);
         assert_eq!(result.items.len(), 1);
-        assert!(!result
-            .diagnostics
-            .contains(&"DUPLICATE_LOADER_CANDIDATE".to_owned()));
-        assert!(!result.items[0]
-            .evidence_summary
-            .contains("DUPLICATE_LOADER_CANDIDATE"));
+        assert_eq!(result.items[0].relative_path, r"pal\binaries\win64");
+        assert!(result.diagnostics.is_empty());
     }
 
     #[test]
@@ -1129,6 +1226,7 @@ mod tests {
         let result = detect_all(&[
             observation("Pal\\Binaries\\Win64\\UE4SS.dll", "native-loader"),
             observation("Pal\\Binaries\\Win64\\ue4ss", "directory"),
+            observation("Pal\\Binaries\\Win64\\ue4ss\\UE4SS.dll", "native-loader"),
             observation("Pal\\Binaries\\Win64\\ue4ss\\UE4SS-settings.ini", "file"),
         ]);
         assert!(result
@@ -1154,6 +1252,7 @@ mod tests {
     fn relationship_nativemods_evidence_stays_unresolved_and_bounded() {
         let result = detect_all(&[
             observation("Pal\\Binaries\\Win64\\ue4ss", "directory"),
+            observation("Pal\\Binaries\\Win64\\ue4ss\\UE4SS.dll", "native-loader"),
             observation("Pal\\Binaries\\Win64\\ue4ss\\UE4SS-settings.ini", "file"),
             observation(
                 "Pal\\Binaries\\Win64\\Mods\\NativeMods\\UE4SS\\UE4SS.dll",
@@ -1405,10 +1504,8 @@ mod tests {
                 "file",
             ),
         ]);
-        assert_eq!(nested_marker.items[0].validation_state, "candidate");
-        assert!(!nested_marker.items[0]
-            .evidence_summary
-            .contains("Palworld-fork-shaped"));
+        assert!(nested_marker.items.is_empty());
+        assert!(nested_marker.diagnostics.is_empty());
     }
 
     #[test]

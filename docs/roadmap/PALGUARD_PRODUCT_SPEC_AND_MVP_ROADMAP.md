@@ -1546,6 +1546,29 @@ archiveの取得、digest、ZIP validationを確認できた。
 PM-12HはUE4SS Update Plan authorityのStageとしてCLOSEDであり、Cargo PATH
 やPalworld root UXの変更を統合しない。
 
+### PM-12I — UE4SS Bounded Update Transaction
+
+```text
+PM12I_UE4SS_BOUNDED_UPDATE_TRANSACTION_PASS
+PM12I_FIX1_RESIDUAL_CURRENT_LAYOUT_FALSE_AMBIGUITY_PASS
+PM12I_FIX1_HUMAN_REVIEW_PASS
+PM-12I: CLOSED
+
+false current-layout duplicate: CLOSED
+genuine duplicate semantics: PRESERVED
+DUPLICATE_OR_AMBIGUOUS_UE4SS_LOADER_SOURCE: ABSENT after real-root rescan
+production Apply surface: ABSENT
+Real UE4SS Apply: NOT AUTHORIZED
+Real Environment Writes: 0
+```
+
+PM-12I is a documentation-only closure of the existing PM-12 bounded update
+transaction. `OFFICIAL_UE4SS_TARGET_UNKNOWN`,
+`INSTALLED_UE4SS_VERSION_UNKNOWN`, `OFFICIAL_RUNTIME_PACKAGE_UNKNOWN`, and
+`TARGET_UE4SS_UNKNOWN_FROM_EXACT_PALSCHEMA_RELEASE` remain unresolved blockers
+for subsequent investigation and are not PM-12I failure results. No new PM-12J
+or real-apply Stage is introduced.
+
 ### Independent UX Stages
 
 ```text
@@ -1706,6 +1729,7 @@ and Human Review. The two independent UX stages are recorded above:
 
 ```text
 PM12H_UE4SS_UPDATE_PLAN_PREVIEW_PASS / CLOSED
+PM12I_UE4SS_BOUNDED_UPDATE_TRANSACTION_PASS / CLOSED
 PALGUARD-DEV-LAUNCH-CARGO-PATH-FIX / CLOSED
 PALGUARD-LAST-ROOT-CANDIDATE-RESTORE / CLOSED
 ```

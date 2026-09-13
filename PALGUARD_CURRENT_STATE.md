@@ -10,7 +10,7 @@
 ## 1. Current Decision
 
 ```text
-Current Track: PM12F_UE4SS_PREREQUISITE_ASSESSMENT_PASS / CLOSED
+Current Track: PM12I_UE4SS_BOUNDED_UPDATE_TRANSACTION_PASS / CLOSED
 Desktop Shell Decision: TAURI_2
 MVP Support Strategy: CURRENT_MAINTAINER_PC_FIRST
 Static Containment: ACTIVE_WITH_PM11_PM12A_PM12B_PM13_BOUNDED_WRITE
@@ -422,7 +422,32 @@ archiveの取得、digest、ZIP validationを確認できた。
 PM-12HはUE4SS Update Plan authorityのStageとしてCLOSEDであり、Cargo PATH
 やPalworld root UXの変更を統合しない。
 
-## 3I. Independent UX Stages
+## 3I. PM-12I — UE4SS Bounded Update Transaction
+
+```text
+PM12I_UE4SS_BOUNDED_UPDATE_TRANSACTION_PASS
+PM12I_FIX1_RESIDUAL_CURRENT_LAYOUT_FALSE_AMBIGUITY_PASS
+PM12I_FIX1_HUMAN_REVIEW_PASS
+PM-12I: CLOSED
+
+false current-layout duplicate: CLOSED
+genuine duplicate semantics: PRESERVED
+DUPLICATE_OR_AMBIGUOUS_UE4SS_LOADER_SOURCE: ABSENT after real-root rescan
+production Apply surface: ABSENT
+Real UE4SS Apply: NOT AUTHORIZED
+Real Environment Writes: 0
+```
+
+PM-12I closure records the bounded update transaction and FIX1 Human Review
+result only. The remaining `OFFICIAL_UE4SS_TARGET_UNKNOWN`,
+`INSTALLED_UE4SS_VERSION_UNKNOWN`, `OFFICIAL_RUNTIME_PACKAGE_UNKNOWN`, and
+`TARGET_UE4SS_UNKNOWN_FROM_EXACT_PALSCHEMA_RELEASE` evidence remain unresolved
+blockers for a subsequent investigation; they are not PM-12I failure results.
+
+No code, tests, dependency, UI, or transaction schema changes were made for
+this closure sync. PM-12I does not authorize a real UE4SS apply.
+
+## 3J. Independent UX Stages
 
 ```text
 PALGUARD-DEV-LAUNCH-CARGO-PATH-FIX: PASS / CLOSED

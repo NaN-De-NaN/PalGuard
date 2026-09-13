@@ -2703,3 +2703,8 @@ mod tests {
         fs::remove_dir_all(reports_directory).expect("remove temporary report directory");
     }
 }
+
+// PM-12I is deliberately proof-only.  No production command can reach its
+// synthetic transaction mechanics or grant real-target write authority.
+#[cfg(test)]
+mod ue4ss_transaction;

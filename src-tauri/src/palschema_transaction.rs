@@ -349,6 +349,25 @@ pub(crate) fn inspect_bounded_archive_entries(bytes: &[u8]) -> Result<Vec<Packag
     Ok(inspect_archive_members(bytes)?.manifest.entries)
 }
 
+/// Return the already-validated archive manifest together with the exact
+/// bytes read by the bounded member parser.  Callers still decide which
+/// component-specific members, if any, are eligible for staging.
+pub(crate) fn inspect_bounded_archive_files(
+    bytes: &[u8],
+) -> Result<Vec<(PackageEntry, Vec<u8>)>, String> {
+    let package = inspect_archive_members(bytes)?;
+    let files = package.files;
+    Ok(package
+        .manifest
+        .entries
+        .into_iter()
+        .map(|entry| {
+            let bytes = files.get(&entry.relative_path).cloned().unwrap_or_default();
+            (entry, bytes)
+        })
+        .collect())
+}
+
 fn inspect_archive(bytes: &[u8]) -> Result<ArchivePackage, String> {
     let package = inspect_archive_members(bytes)?;
     validate_package_layout(&package.manifest.entries)?;
