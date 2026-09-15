@@ -107,6 +107,21 @@ body { overflow: hidden; background: #07111e; user-select: none; }
 .prerequisite-details code, .prerequisite-asset code { color: #b9e5f5; font-size: .72rem; }
 .prerequisite-evidence { display: grid; gap: 4px; border-top: 1px solid #203650; padding: 9px 0 0 17px; color: var(--muted); font-size: .7rem; line-height: 1.45; }
 .prerequisite-asset { color: #b6c6d7; font-size: .72rem; }
+.prerequisite-authority { display: grid; gap: 5px; border-left: 3px solid #73b8da; padding: 9px 0 9px 11px; color: #d8e5ef; font-size: .76rem; line-height: 1.5; }
+.prerequisite-authority p { color: var(--muted); }
+.prerequisite-authority strong { color: var(--accent-strong); }
+.prerequisite-causal-note { margin: 0; border-left: 3px solid #73b8da; padding-left: 11px; color: #d8e5ef; font-size: .78rem; line-height: 1.5; }
+.prerequisite-assessment-summary { margin: 0; color: #f0c56e; font-size: .82rem; font-weight: 750; line-height: 1.5; }
+.prerequisite-update-state { margin: 0; border-top: 1px solid #203650; padding-top: 9px; color: #cfe7f2; font-size: .76rem; line-height: 1.5; }
+.prerequisite-update-state strong { color: var(--accent-strong); }
+.prerequisite-blockers { display: grid; gap: 6px; border-left: 3px solid #e7bb57; padding: 9px 0 9px 11px; color: #f0c56e; font-size: .76rem; line-height: 1.5; }
+.prerequisite-blockers ul { display: grid; gap: 7px; margin: 0; padding-left: 17px; }
+.prerequisite-blockers li { display: grid; gap: 2px; }
+.prerequisite-blockers small { color: var(--muted); font-size: .72rem; }
+.prerequisite-technical-details { border-top: 1px solid #203650; padding-top: 8px; }
+.prerequisite-technical-details summary { color: var(--accent); cursor: pointer; font-size: .72rem; }
+.prerequisite-technical-details p { margin-top: 7px; color: var(--muted); font-size: .7rem; line-height: 1.45; overflow-wrap: anywhere; }
+.prerequisite-technical-details code { color: #b9e5f5; font-size: .68rem; overflow-wrap: anywhere; }
 .palschema-version-transition { display: grid; gap: 9px; border-top: 1px solid #203650; padding-top: 10px; }
 .palschema-version-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .palschema-version-selector { display: grid; grid-template-columns: 96px 1fr; gap: 8px; align-items: center; color: var(--faint); font-size: .72rem; }

@@ -592,7 +592,39 @@ authority、ownership、validation proof、write authorizationではなく、復
 Palworld停止確認、Steam idle確認、ユーザーのScan操作、Rust backend validationを
 必要とし、auto-scanしない。許可された新しい永続writeはこのUI preferenceだけである。
 
-この2 StageはPM-12Hのrelease/package/security semanticsとは独立しているため、
+## 3L. PM-17 — Prerequisite Update UX Integration
+
+```text
+Result: PM17_FIX1_HUMAN_UI_REVIEW_PASS
+PM-17: CLOSED
+Scope: renderer presentation only
+Human Review: PASS
+Management assessment: explicitly read-only
+PalSchema -> UE4SS Preview causality: explicit
+Internal values: Japanese primary labels; raw authority/evidence retained in technical details
+Authority / transaction semantics: unchanged
+Apply surface: ABSENT
+REAL_UPDATE_APPLY_NOT_AUTHORIZED
+Real Environment Writes: 0
+Save/User-data Writes: 0
+PalSchema mutation: 0
+UE4SS mutation: 0
+Validation: focused renderer tests 4/4; typecheck; changed-scope ESLint; web build; diff check
+Commit / Push: NOT PERFORMED
+```
+
+Human Review:
+
+```text
+PalSchema / UE4SS current state: understandable
+Management authority / BLOCK reason: understandable
+PalSchema -> required UE4SS Preview flow: understandable
+Read-only management-assessment wording: PASS
+Raw backend terminology isolation: PASS
+Real Apply surface: ABSENT
+```
+
+これらのStageはPM-12Hのrelease/package/security semanticsとは独立しているため、
 PM-12Hを再openせず、1 Stage = 1問題の境界を維持する。
 
 ## 4. Latest Native Route Results

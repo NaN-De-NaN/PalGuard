@@ -14,6 +14,19 @@ export type PrerequisiteCompatibilityStatus =
   | 'COMPATIBILITY_MISMATCH'
   | 'COMPATIBILITY_UNKNOWN'
 
+export type PrerequisiteManagementSource =
+  | 'PALGUARD_MANAGED'
+  | 'STEAM_WORKSHOP'
+  | 'EXTERNAL_OR_UNKNOWN'
+  | 'MANAGED_STATE_INVALID'
+  | 'NOT_DETECTED'
+
+export interface PrerequisiteManagementPresentation {
+  readonly label: string
+  readonly explanation: string
+  readonly nextAction: string
+}
+
 export interface PrerequisiteVersionReport {
   readonly status: string
   readonly writeCapability: string
@@ -49,12 +62,7 @@ export interface Ue4ssManagementAssessment {
     }[]
     readonly error: string | null
   }
-  readonly managementSource:
-    | 'PALGUARD_MANAGED'
-    | 'STEAM_WORKSHOP'
-    | 'EXTERNAL_OR_UNKNOWN'
-    | 'MANAGED_STATE_INVALID'
-    | 'NOT_DETECTED'
+  readonly managementSource: PrerequisiteManagementSource
   readonly files: readonly {
     readonly relativePath: string
     readonly classification:
@@ -146,14 +154,46 @@ export function ue4ssUpdatePlanStatusLabel(status: Ue4ssUpdatePlanStatus): strin
   return labels[status]
 }
 
+export function ue4ssAssessmentStatusLabel(status: string): string {
+  const labels: Readonly<Record<string, string>> = {
+    UE4SS_MANAGEMENT_ASSESSMENT_READY: '更新Previewを確認できます',
+    UNKNOWN: '状態を確認できません',
+    BLOCKED: '更新条件未成立',
+    PALSCHEMA_ADOPTION_BLOCKED: '現在はPalGuard管理へ移行できません'
+  }
+  return labels[status] ?? '更新条件を確認できません'
+}
+
+export function prerequisiteVersionValueLabel(value: string | null): string {
+  if (
+    value === null ||
+    value === 'UNKNOWN' ||
+    value === 'VERSION_UNKNOWN' ||
+    value === 'DETECTED_VERSION_UNKNOWN'
+  ) {
+    return '確認できません'
+  }
+  return value
+}
+
+export function prerequisiteTargetStatusLabel(status: Ue4ssManagementAssessment['targetStatus']): string {
+  const labels: Readonly<Record<Ue4ssManagementAssessment['targetStatus'], string>> = {
+    MATCH: '必要版と一致',
+    CHANGE_REQUIRED: '必要版との差分あり',
+    UNKNOWN: '比較できません'
+  }
+  return labels[status]
+}
+
+export function prerequisiteOfficialPackageStatusLabel(
+  status: Ue4ssManagementAssessment['officialPackage']['status']
+): string {
+  return status === 'VERIFIED' ? '検証済み' : '確認できません'
+}
+
 export interface PrerequisiteVersionStatus {
   readonly component: string
-  readonly managementSource:
-    | 'PALGUARD_MANAGED'
-    | 'STEAM_WORKSHOP'
-    | 'EXTERNAL_OR_UNKNOWN'
-    | 'MANAGED_STATE_INVALID'
-    | 'NOT_DETECTED'
+  readonly managementSource: PrerequisiteManagementSource
   readonly installed: {
     readonly state: PrerequisiteInstalledState
     readonly version: string | null
@@ -247,15 +287,50 @@ export interface PalSchemaAdoptionPlan {
 
 export function palschemaAdoptionStatusLabel(status: PalSchemaAdoptionStatus): string {
   const labels: Readonly<Record<PalSchemaAdoptionStatus, string>> = {
-    ADOPTABLE_EXACT_MATCH: 'PalGuard管理へ移行可能',
+    ADOPTABLE_EXACT_MATCH: '管理移行の条件を確認済み（読み取りのみ）',
     NO_EXACT_RELEASE_MATCH: '公式リリース完全一致なし',
     AMBIGUOUS_RELEASE_MATCH: '公式リリース候補が複数',
-    UNSUPPORTED_EDITION: '非対応edition',
+    UNSUPPORTED_EDITION: '対応外の構成',
     WORKSHOP_MANAGED: 'Steam Workshop管理のため対象外',
     UNSAFE_TARGET: '安全性を確認できません',
     MANAGED_STATE_INVALID: '管理状態が不整合'
   }
   return labels[status]
+}
+
+export function palschemaAdoptionAssessmentLabel(status: PalSchemaAdoptionStatus): string {
+  return status === 'ADOPTABLE_EXACT_MATCH'
+    ? '管理移行の条件を確認しました（読み取りのみ）'
+    : '管理移行: 現在はできません'
+}
+
+export function prerequisiteEditionLabel(edition: PalSchemaAdoptionPlan['edition']): string {
+  const labels: Readonly<Record<PalSchemaAdoptionPlan['edition'], string>> = {
+    REGULAR: '通常版',
+    DEV: '開発版',
+    UNKNOWN: '構成を確認できません'
+  }
+  return labels[edition]
+}
+
+export function prerequisiteUe4ssPrerequisiteLabel(
+  status: PalSchemaAdoptionPlan['ue4ssPrerequisite']
+): string {
+  const labels: Readonly<Record<PalSchemaAdoptionPlan['ue4ssPrerequisite'], string>> = {
+    UE4SS_PREREQUISITE_MATCH: '必要版と一致',
+    UE4SS_PREREQUISITE_MISMATCH: '必要版と不一致',
+    UE4SS_PREREQUISITE_UNKNOWN: '必要版を確認できません',
+    UE4SS_NOT_DETECTED: '必要なUE4SSは未検出'
+  }
+  return labels[status]
+}
+
+export function prerequisiteAdoptionReadinessLabel(
+  readiness: PalSchemaAdoptionPlan['adoptionReadiness']
+): string {
+  return readiness === 'PALSCHEMA_ADOPTION_PREREQUISITES_READY'
+    ? '事前条件を確認済み（読み取りのみ）'
+    : '事前条件未成立'
 }
 
 export function prerequisiteInstalledLabel(state: PrerequisiteInstalledState): string {
@@ -289,26 +364,198 @@ export function prerequisiteCompatibilityLabel(
 }
 
 export function prerequisiteManagementSourceLabel(
-  source: PrerequisiteVersionStatus['managementSource']
+  source: PrerequisiteManagementSource
 ): string {
-  const labels: Readonly<Record<PrerequisiteVersionStatus['managementSource'], string>> = {
-    PALGUARD_MANAGED: 'PalGuard管理対象',
-    STEAM_WORKSHOP: 'Steam Workshop',
-    EXTERNAL_OR_UNKNOWN: '外部 / 所有元不明',
-    MANAGED_STATE_INVALID: '管理状態が不整合',
-    NOT_DETECTED: '未検出'
-  }
-  return labels[source]
+  return prerequisiteManagementPresentation(source).label
 }
 
-export function canManagePalSchema(source: PrerequisiteVersionStatus['managementSource']): boolean {
+export function normalizePrerequisiteManagementSource(source: string): PrerequisiteManagementSource {
+  switch (source) {
+    case 'PALGUARD_MANAGED':
+    case 'STEAM_WORKSHOP':
+    case 'EXTERNAL_OR_UNKNOWN':
+    case 'MANAGED_STATE_INVALID':
+    case 'NOT_DETECTED':
+      return source
+    default:
+      return 'EXTERNAL_OR_UNKNOWN'
+  }
+}
+
+export function prerequisiteManagementPresentation(
+  source: PrerequisiteManagementSource
+): PrerequisiteManagementPresentation {
+  const presentations: Readonly<
+    Record<PrerequisiteManagementSource, PrerequisiteManagementPresentation>
+  > = {
+    PALGUARD_MANAGED: {
+      label: 'PalGuard管理対象',
+      explanation: 'PalGuardが管理した記録と、現在の対象状態を確認できます。',
+      nextAction: '既存の更新計画基盤でPreviewを確認できます。実環境への適用はこの画面では行いません。'
+    },
+    STEAM_WORKSHOP: {
+      label: 'Steam Workshop管理',
+      explanation: 'Steam Workshop由来の管理状態です。PalGuardの更新権限は付与しません。',
+      nextAction: 'この画面では変更せず、必要ならWorkshop側の更新手段を確認してください。'
+    },
+    EXTERNAL_OR_UNKNOWN: {
+      label: '外部 / 所有元不明',
+      explanation: 'PalGuardがインストールしたことを確認できないため、現在このファイルを更新する権限はありません。',
+      nextAction: 'ファイルを変更せず、PalGuard管理へ移行できる条件を読み取りのみで確認してください。'
+    },
+    MANAGED_STATE_INVALID: {
+      label: '管理状態を確認できません',
+      explanation: 'PalGuardの管理記録と現在のファイル状態が一致しないため、更新権限を付与しません。',
+      nextAction: 'この状態では更新せず、再スキャンして管理記録と対象状態を確認してください。'
+    },
+    NOT_DETECTED: {
+      label: '未検出',
+      explanation: '対象を検出できないため、更新対象とは判断できません。',
+      nextAction: '対象を変更せず、Palworldの選択先と検出範囲を確認してください。'
+    }
+  }
+  return presentations[source]
+}
+
+export function canManagePalSchema(source: PrerequisiteManagementSource): boolean {
   return source === 'PALGUARD_MANAGED'
 }
 
 export function palSchemaManagementBlockMessage(
-  source: PrerequisiteVersionStatus['managementSource']
+  source: PrerequisiteManagementSource
 ): string | null {
   return canManagePalSchema(source)
     ? null
     : 'PalGuard管理外または所有元不明です。更新するにはPalGuard管理への移行が必要です。'
+}
+
+export interface PrerequisiteBlockerPresentation {
+  readonly reason: string
+  readonly nextAction: string
+}
+
+export function prerequisiteBlockerPresentation(code: string): PrerequisiteBlockerPresentation {
+  const presentations: Readonly<Record<string, PrerequisiteBlockerPresentation>> = {
+    UNKNOWN: {
+      reason: '更新計画の安全条件を確認できません。',
+      nextAction: '不明な状態のまま更新せず、技術詳細を確認して再スキャンしてください。'
+    },
+    PALSCHEMA_ADOPTION_BLOCKED: {
+      reason: '現在のPalSchemaはPalGuard管理へ移行できる条件を満たしていません。',
+      nextAction: '条件が確認できるまで、管理移行や更新を行いません。'
+    },
+    TARGET_PALSCHEMA_RELEASE_UNKNOWN: {
+      reason: '選択したPalSchemaの公式リリースを一意に確認できません。',
+      nextAction: '公式リリース候補を再確認し、確定できる候補だけをPreviewしてください。'
+    },
+    TARGET_REQUIRED_UE4SS_UNKNOWN: {
+      reason: '選択したPalSchemaが必要とするUE4SSの版を確認できません。',
+      nextAction: '必要版が確定するまで更新計画を確定しません。'
+    },
+    OFFICIAL_RUNTIME_PACKAGE_UNKNOWN: {
+      reason: '対象UE4SSの公式パッケージを検証できません。',
+      nextAction: '公式パッケージの取得・digest・archive検証が成立するまで更新しません。'
+    },
+    OFFICIAL_UE4SS_TARGET_UNKNOWN: {
+      reason: '選択した必要版に対応するUE4SS公式パッケージを確認できません。',
+      nextAction: '対象版が確定するまで更新計画を確定しません。'
+    },
+    INSTALLED_UE4SS_VERSION_UNKNOWN: {
+      reason: '現在のUE4SS版を確定できません。',
+      nextAction: '版が確定するまで現在と更新先の比較を行いません。'
+    },
+    UE4SS_TARGET_COMPARISON_UNKNOWN: {
+      reason: '現在のUE4SSと必要版の比較結果を確定できません。',
+      nextAction: '現在版と必要版の両方が確認できるまで更新しません。'
+    },
+    DUPLICATE_OR_AMBIGUOUS_UE4SS_LOADER_SOURCE: {
+      reason: 'UE4SSの候補が複数または曖昧で、対象を一つに確定できません。',
+      nextAction: '候補を自動選択せず、対象が一つに確定するまで更新しません。'
+    },
+    UNKNOWN_UE4SS_CONTENT: {
+      reason: '公式パッケージに含まれないUE4SS内のファイルを確認しました。',
+      nextAction: '不明なファイルを削除・置換せず、そのまま保護して更新を止めます。'
+    },
+    FRESH_SCAN_INCOMPLETE: {
+      reason: '更新計画に必要な最新スキャンが完了していません。',
+      nextAction: '対象を変更せず、完全な再スキャンを行ってください。'
+    },
+    CURRENT_UE4SS_FILE_CHANGED_DURING_PREVIEW: {
+      reason: 'Preview中に現在のUE4SSファイルが変化しました。',
+      nextAction: '古いPreviewを破棄し、再スキャンしてから確認してください。'
+    },
+    CURRENT_UE4SS_FILE_HASH_UNKNOWN: {
+      reason: '現在のUE4SSファイルのdigestを確認できません。',
+      nextAction: 'digestが確認できるまで対象ファイルを変更しません。'
+    },
+    UNSAFE_UE4SS_ROOT_MAPPING: {
+      reason: 'UE4SSの対象パスを安全なルート内へ対応付けできません。',
+      nextAction: 'パスを自動補正せず、更新計画を止めます。'
+    },
+    UNSAFE_UE4SS_CURRENT_MAPPING: {
+      reason: '現在のUE4SSファイルを安全に対象付けできません。',
+      nextAction: 'パスを自動補正せず、更新計画を止めます。'
+    },
+    UNSAFE_UE4SS_TARGET_MEMBER: {
+      reason: '公式パッケージ内に安全に扱えない対象エントリがあります。',
+      nextAction: 'そのエントリを展開・置換せず、更新計画を止めます。'
+    },
+    ADOPTION_BLOCKED_STEAM_WORKSHOP: {
+      reason: 'Steam Workshop管理の対象と確認されたため、PalGuard管理へ移行しません。',
+      nextAction: 'この状態では変更せず、Workshop側の管理を確認してください。'
+    },
+    PALSCHEMA_EXACT_OFFICIAL_RELEASE_UNKNOWN: {
+      reason: '現在のPalSchemaと一致する公式リリースを確認できません。',
+      nextAction: '一致が確認できるまで管理移行・更新を行いません。'
+    },
+    PALSCHEMA_REQUIRED_UE4SS_UNKNOWN: {
+      reason: 'PalSchemaが必要とするUE4SS版が不明です。',
+      nextAction: '必要版が確認できるまで管理移行・更新を行いません。'
+    },
+    UE4SS_PREREQUISITE_MISMATCH: {
+      reason: '現在のUE4SSがPalSchemaの必要版と一致しません。',
+      nextAction: 'UE4SSの更新Previewで対象と差分を確認してください。'
+    },
+    UE4SS_PREREQUISITE_UNKNOWN: {
+      reason: 'UE4SSの必要版との一致を確認できません。',
+      nextAction: '現在版と必要版が確定するまで変更しません。'
+    },
+    UE4SS_NOT_DETECTED: {
+      reason: '必要なUE4SSを検出できません。',
+      nextAction: '対象を変更せず、UE4SSの検出状態を確認してください。'
+    },
+    UNKNOWN_PACKAGE_NAMESPACE_COLLISION: {
+      reason: '公式パッケージと判定できないファイルが同じ範囲にあります。',
+      nextAction: '不明なファイルを削除・置換せず、管理移行を止めます。'
+    },
+    ROOT_OR_PALSCHEMA_IDENTITY_UNVERIFIED: {
+      reason: 'PalworldまたはPalSchemaの対象identityを確認できません。',
+      nextAction: '対象を変更せず、再スキャンでidentityを確認してください。'
+    },
+    RUNTIME_RUNNING: {
+      reason: 'Palworldまたは関連runtimeが動作中です。',
+      nextAction: 'runtimeを停止してから、必要なら再スキャンしてください。'
+    },
+    RUNTIME_STATE_UNKNOWN: {
+      reason: 'runtimeが停止していることを確認できません。',
+      nextAction: '状態が確認できるまで変更しません。'
+    }
+  }
+  return (
+    presentations[code] ?? {
+      reason: '更新計画の安全条件を満たしていません。',
+      nextAction: 'この状態では更新せず、技術詳細の理由を確認して再スキャンしてください。'
+    }
+  )
+}
+
+export function prerequisiteOperationLabel(action: Ue4ssUpdatePlan['operations'][number]['action']): string {
+  const labels: Readonly<Record<typeof action, string>> = {
+    KEEP: '変更なし',
+    ADD: '追加候補',
+    REPLACE: '置換候補',
+    PRESERVE_PROTECTED: '保護して維持',
+    PRESERVE_UNKNOWN: '不明として維持'
+  }
+  return labels[action]
 }

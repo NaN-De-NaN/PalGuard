@@ -55,9 +55,19 @@ import {
   prerequisiteComparisonLabel,
   prerequisiteInstalledLabel,
   prerequisiteManagementSourceLabel,
-  canManagePalSchema,
-  palSchemaManagementBlockMessage,
+  prerequisiteManagementPresentation,
+  normalizePrerequisiteManagementSource,
+  prerequisiteBlockerPresentation,
+  prerequisiteOperationLabel,
+  prerequisiteAdoptionReadinessLabel,
+  prerequisiteEditionLabel,
+  prerequisiteOfficialPackageStatusLabel,
+  prerequisiteTargetStatusLabel,
+  prerequisiteUe4ssPrerequisiteLabel,
+  prerequisiteVersionValueLabel,
   palschemaAdoptionStatusLabel,
+  palschemaAdoptionAssessmentLabel,
+  ue4ssAssessmentStatusLabel,
   ue4ssUpdatePlanStatusLabel,
   type PalSchemaAdoptionPlan,
   type PalSchemaReleaseEvidence,
@@ -1656,18 +1666,22 @@ function App(): JSX.Element {
               {prerequisiteState.kind === 'idle' || prerequisiteState.kind === 'loading' ? (
                 <p className="prerequisite-note">
                   {prerequisiteState.kind === 'loading'
-                    ? '固定された upstream release metadata を確認しています…'
-                    : 'upstream release metadata は未確認です。'}
+                    ? '公式リリース情報を確認しています…'
+                    : '公式リリース情報は未確認です。'}
                 </p>
               ) : prerequisiteState.kind === 'failure' ? (
-                <p className="prerequisite-error">
-                  前提ツールの確認に失敗しました。状態は不明として扱います。 {prerequisiteState.message}
-                </p>
+                <div className="prerequisite-error">
+                  前提ツールの確認に失敗しました。状態は不明として扱います。
+                  <details className="prerequisite-technical-details">
+                    <summary>技術詳細</summary>
+                    <code>{prerequisiteState.message}</code>
+                  </details>
+                </div>
               ) : (
                 <>
                   <p className="prerequisite-note">
-                    UE4SSはversion intelligenceと互換性前提としてのみ参照します。PalSchemaのversion
-                    transitionは選択・Previewまでで、実targetへの適用はこのStageでは行いません。
+                    ここでは前提ツールの状態と、既存の確認処理が作成する更新Previewだけを確認できます。
+                    ブロックは故障ではなく、安全条件が未成立という意味です。Previewは実環境を変更せず、この画面では更新を適用しません。
                   </p>
                   <div className="prerequisite-list">
                     {prerequisiteState.report.items.map((item) => (
@@ -1680,13 +1694,13 @@ function App(): JSX.Element {
                         </div>
                         <dl className="prerequisite-details">
                           <div>
-                            <dt>Installed</dt>
+                            <dt>検出状態 / 版</dt>
                             <dd>
                               {item.installed.version ?? prerequisiteInstalledLabel(item.installed.state)}
                             </dd>
                           </div>
                           <div>
-                            <dt>Latest</dt>
+                            <dt>最新版候補</dt>
                             <dd>{item.upstream.tag ?? '確認できません'}</dd>
                           </div>
                           <div>
@@ -1697,28 +1711,65 @@ function App(): JSX.Element {
                             <dt>互換性</dt>
                             <dd>{prerequisiteCompatibilityLabel(item.compatibilityStatus)}</dd>
                           </div>
+                          <div>
+                            <dt>管理状態</dt>
+                            <dd>{prerequisiteManagementPresentation(item.managementSource).label}</dd>
+                          </div>
                           {item.requiredUe4ss !== null && (
                             <div>
-                              <dt>Required UE4SS</dt>
-                              <dd><code>{item.requiredUe4ss}</code></dd>
+                              <dt>必要なUE4SS</dt>
+                              <dd><code>{prerequisiteVersionValueLabel(item.requiredUe4ss)}</code></dd>
                             </div>
                           )}
                         </dl>
+                        <div className="prerequisite-authority">
+                          <strong>
+                            管理状態: {prerequisiteManagementPresentation(item.managementSource).label}
+                          </strong>
+                          <p>{prerequisiteManagementPresentation(item.managementSource).explanation}</p>
+                          <p>
+                            <strong>今すること:</strong>{' '}
+                            {prerequisiteManagementPresentation(item.managementSource).nextAction}
+                          </p>
+                        </div>
                         {item.upstream.error !== null && (
-                          <p className="prerequisite-error">upstream: {item.upstream.error}</p>
+                          <div className="prerequisite-error">
+                            最新版を確認できません。状態は不明として扱います。
+                            <details className="prerequisite-technical-details">
+                              <summary>技術詳細</summary>
+                              <code>{item.upstream.error}</code>
+                            </details>
+                          </div>
                         )}
-                        <ul className="prerequisite-evidence">
-                          {[...item.installed.evidence, ...item.evidence].slice(0, 6).map((evidence) => (
-                            <li key={evidence}>{evidence}</li>
-                          ))}
-                        </ul>
+                        <details className="prerequisite-technical-details">
+                          <summary>技術詳細（authority / evidence）</summary>
+                          <p>
+                            authority: <code>{item.managementSource}</code>
+                          </p>
+                          <ul className="prerequisite-evidence">
+                            {[...item.installed.evidence, ...item.evidence].slice(0, 6).map((evidence) => (
+                              <li key={evidence}>{evidence}</li>
+                            ))}
+                          </ul>
+                        </details>
+                        <p className="prerequisite-update-state">
+                          <strong>更新:</strong>{' '}
+                          {item.managementSource === 'PALGUARD_MANAGED'
+                            ? '既存の更新計画基盤でPreviewを確認できます。実環境への適用は未公開です。'
+                            : '現在PalGuardからは更新できません。管理状態が確認できるまで変更しません。'}
+                        </p>
                         {item.component === 'UE4SS for Palworld' && item.upstream.runtimeAsset !== null && (
                           <p className="prerequisite-asset">
-                            runtime asset candidate: <code>{item.upstream.runtimeAsset.name}</code>
+                            UE4SSの更新候補パッケージ:{' '}
+                            <code>{item.upstream.runtimeAsset.name}</code>
                           </p>
                         )}
                         {item.component === 'PalSchema' && (
                           <div className="palschema-version-transition">
+                            <p className="prerequisite-causal-note">
+                              選択したPalSchemaが必要とするUE4SSとの差を確認するため、更新Previewを作成できます。
+                              ここで確認するだけで、実環境は変更しません。
+                            </p>
                             <div className="palschema-version-actions">
                               <button
                                 className="button button-secondary"
@@ -1731,19 +1782,8 @@ function App(): JSX.Element {
                                 }
                               >
                                 {palSchemaAdoptionState.kind === 'loading'
-                                  ? '管理移行を確認中…'
-                                  : '管理移行を確認'}
-                              </button>
-                              <button
-                                className="button button-secondary"
-                                type="button"
-                                disabled={!canManagePalSchema(item.managementSource)}
-                                title={
-                                  palSchemaManagementBlockMessage(item.managementSource) ??
-                                  'Synthetic preview only'
-                                }
-                              >
-                                最新版へ更新
+                                  ? '管理移行できるか確認中…'
+                                  : 'PalGuard管理へ移行できるか確認（読み取りのみ）'}
                               </button>
                               <button
                                 className="button button-secondary"
@@ -1757,77 +1797,164 @@ function App(): JSX.Element {
                               </button>
                             </div>
                             {palSchemaAdoptionState.kind === 'failure' && (
-                              <p className="prerequisite-error">
-                                管理移行のread-only assessmentに失敗しました。{' '}
-                                {palSchemaAdoptionState.message}
-                              </p>
+                              <div className="prerequisite-error">
+                                管理移行できるかの読み取り確認に失敗しました。
+                                <details className="prerequisite-technical-details">
+                                  <summary>技術詳細</summary>
+                                  <code>{palSchemaAdoptionState.message}</code>
+                                </details>
+                              </div>
                             )}
                             {palSchemaAdoptionState.kind === 'success' && (
                               <div className="palschema-adoption-preview">
                                 <dl className="prerequisite-details">
                                   <div>
+                                    <dt>現在</dt>
+                                    <dd>
+                                      {item.installed.version ?? prerequisiteInstalledLabel(item.installed.state)}
+                                    </dd>
+                                  </div>
+                                  <div>
+                                    <dt>更新先候補</dt>
+                                    <dd>
+                                      {palSchemaAdoptionState.plan.matchedRelease?.tag ??
+                                        item.upstream.tag ??
+                                        '確認できません'}
+                                    </dd>
+                                  </div>
+                                  <div>
+                                    <dt>対象パッケージ</dt>
+                                    <dd>
+                                      {palSchemaAdoptionState.plan.matchedRelease?.assetName ??
+                                        item.upstream.runtimeAsset?.name ??
+                                        '確認できません'}
+                                    </dd>
+                                  </div>
+                                  <div>
+                                    <dt>管理状態</dt>
+                                    <dd>
+                                      {prerequisiteManagementSourceLabel(
+                                        normalizePrerequisiteManagementSource(
+                                          palSchemaAdoptionState.plan.currentManagementSource
+                                        )
+                                      )}
+                                    </dd>
+                                  </div>
+                                  <div>
+                                    <dt>構成</dt>
+                                    <dd>{prerequisiteEditionLabel(palSchemaAdoptionState.plan.edition)}</dd>
+                                  </div>
+                                  <div>
                                     <dt>判定</dt>
                                     <dd>{palschemaAdoptionStatusLabel(palSchemaAdoptionState.plan.status)}</dd>
                                   </div>
                                   <div>
-                                    <dt>Edition</dt>
-                                    <dd>{palSchemaAdoptionState.plan.edition}</dd>
-                                  </div>
-                                  <div>
                                     <dt>管理対象</dt>
-                                    <dd>{palSchemaAdoptionState.plan.managedFiles.length} files</dd>
+                                    <dd>{palSchemaAdoptionState.plan.managedFiles.length}件</dd>
                                   </div>
                                   <div>
-                                    <dt>保護</dt>
+                                    <dt>Backup候補</dt>
+                                    <dd>{palSchemaAdoptionState.plan.baselineBackupTargets.length}件</dd>
+                                  </div>
+                                  <div>
+                                    <dt>保護対象</dt>
                                     <dd>
-                                      {palSchemaAdoptionState.plan.protectedPrefixes.join(', ')}
+                                      {palSchemaAdoptionState.plan.protectedFiles.length}件
                                     </dd>
                                   </div>
                                   <div>
-                                    <dt>Required UE4SS</dt>
-                                    <dd>{palSchemaAdoptionState.plan.requiredUe4ss ?? 'UNKNOWN'}</dd>
+                                    <dt>必要なUE4SS</dt>
+                                    <dd>
+                                      {prerequisiteVersionValueLabel(
+                                        palSchemaAdoptionState.plan.requiredUe4ss
+                                      )}
+                                    </dd>
                                   </div>
                                   <div>
-                                    <dt>Installed UE4SS</dt>
+                                    <dt>UE4SS状態</dt>
                                     <dd>
                                       {palSchemaAdoptionState.plan.installedUe4ss.version ??
-                                        palSchemaAdoptionState.plan.installedUe4ss.state}
+                                        prerequisiteInstalledLabel(
+                                          palSchemaAdoptionState.plan.installedUe4ss.state
+                                        )}
                                     </dd>
                                   </div>
                                   <div>
-                                    <dt>Prerequisite</dt>
-                                    <dd>{palSchemaAdoptionState.plan.ue4ssPrerequisite}</dd>
+                                    <dt>前提条件の判定</dt>
+                                    <dd>
+                                      {prerequisiteUe4ssPrerequisiteLabel(
+                                        palSchemaAdoptionState.plan.ue4ssPrerequisite
+                                      )}
+                                    </dd>
                                   </div>
                                   <div>
-                                    <dt>Adoption readiness</dt>
-                                    <dd>{palSchemaAdoptionState.plan.adoptionReadiness}</dd>
+                                    <dt>確認結果</dt>
+                                    <dd>
+                                      {prerequisiteAdoptionReadinessLabel(
+                                        palSchemaAdoptionState.plan.adoptionReadiness
+                                      )}
+                                    </dd>
                                   </div>
                                 </dl>
+                                <p className="prerequisite-assessment-summary">
+                                  {palschemaAdoptionAssessmentLabel(
+                                    palSchemaAdoptionState.plan.status
+                                  )}
+                                </p>
                                 {palSchemaAdoptionState.plan.matchedRelease !== null && (
                                   <p className="prerequisite-note">
-                                    検出したバージョン: {palSchemaAdoptionState.plan.matchedRelease.tag}（公式Regular版と完全一致）
+                                    検出したバージョン: {palSchemaAdoptionState.plan.matchedRelease.tag}（公式の通常版と完全一致）
                                   </p>
                                 )}
                                 {palSchemaAdoptionState.plan.blockers.length > 0 && (
-                                  <p className="prerequisite-error">
-                                    blocker: {palSchemaAdoptionState.plan.blockers.join(', ')}
-                                  </p>
+                                  <div className="prerequisite-blockers">
+                                    <strong>更新できない理由</strong>
+                                    <ul>
+                                      {palSchemaAdoptionState.plan.blockers.map((blocker) => {
+                                        const explanation = prerequisiteBlockerPresentation(blocker)
+                                        return (
+                                          <li key={blocker}>
+                                            <span>{explanation.reason}</span>
+                                            <small>今すること: {explanation.nextAction}</small>
+                                          </li>
+                                        )
+                                      })}
+                                    </ul>
+                                  </div>
                                 )}
                                 <p className="prerequisite-note">
-                                  この画面はassessment/Previewのみです。production adoption writeは未公開です。
+                                  この画面は読み取り確認とPreviewのみです。実環境への更新・移行はこの画面から行えません。
                                 </p>
+                                <details className="prerequisite-technical-details">
+                                  <summary>技術詳細（authority / evidence）</summary>
+                                  <p>
+                                    current authority: <code>{palSchemaAdoptionState.plan.currentManagementSource}</code>
+                                    {' · '}post-adoption authority:{' '}
+                                    <code>{palSchemaAdoptionState.plan.postAdoptionManagementSource}</code>
+                                  </p>
+                                  <p>
+                                    edition: <code>{palSchemaAdoptionState.plan.edition}</code>
+                                    {' · '}runtime: <code>{palSchemaAdoptionState.plan.runtimeState}</code>
+                                  </p>
+                                  <p>
+                                    ue4ss prerequisite: <code>{palSchemaAdoptionState.plan.ue4ssPrerequisite}</code>
+                                    {' · '}adoption readiness:{' '}
+                                    <code>{palSchemaAdoptionState.plan.adoptionReadiness}</code>
+                                  </p>
+                                  <p>
+                                    protected prefixes: <code>{palSchemaAdoptionState.plan.protectedPrefixes.join(', ')}</code>
+                                  </p>
+                                  <p>
+                                    blockers: <code>{palSchemaAdoptionState.plan.blockers.join(', ') || 'NONE'}</code>
+                                  </p>
+                                </details>
                               </div>
-                            )}
-                            {palSchemaManagementBlockMessage(item.managementSource) !== null && (
-                              <p className="prerequisite-error">
-                                {palSchemaManagementBlockMessage(item.managementSource)}
-                              </p>
                             )}
                             {(palSchemaCatalogState.kind === 'success' ||
                               item.upstream.releaseCatalog.length > 0) && (
                               <>
                                 <label className="palschema-version-selector">
-                                  <span>Exact release</span>
+                                  <span>対象リリース</span>
                                   <select
                                     value={
                                       selectedPalSchemaReleaseId ??
@@ -1849,7 +1976,7 @@ function App(): JSX.Element {
                                       : item.upstream.releaseCatalog
                                     ).map((release) => (
                                       <option key={release.releaseId} value={release.releaseId}>
-                                        {release.tag} · {release.asset?.name ?? 'asset unavailable'}
+                                        {release.tag} · {release.asset?.name ?? 'パッケージ情報なし'}
                                       </option>
                                     ))}
                                   </select>
@@ -1872,27 +1999,33 @@ function App(): JSX.Element {
                                   }
                                 >
                                   {ue4ssUpdatePlanState.kind === 'loading'
-                                    ? 'UE4SS Previewを作成中…'
-                                    : 'UE4SS更新Previewを作成'}
+                                    ? '必要なUE4SSの更新Previewを確認中…'
+                                    : '必要なUE4SSの更新Previewを確認'}
                                 </button>
                               </>
                             )}
                             {palSchemaCatalogState.kind === 'failure' && (
-                              <p className="prerequisite-error">
-                                release候補を取得できませんでした。状態は不明として扱います。{' '}
-                                {palSchemaCatalogState.message}
-                              </p>
+                              <div className="prerequisite-error">
+                                リリース候補を取得できませんでした。状態は不明として扱います。
+                                <details className="prerequisite-technical-details">
+                                  <summary>技術詳細</summary>
+                                  <code>{palSchemaCatalogState.message}</code>
+                                </details>
+                              </div>
                             )}
                             {ue4ssUpdatePlanState.kind === 'failure' && (
-                              <p className="prerequisite-error">
-                                UE4SS更新Previewに失敗しました。状態は不明として扱います。{' '}
-                                {ue4ssUpdatePlanState.message}
-                              </p>
+                              <div className="prerequisite-error">
+                                このPalSchemaに必要なUE4SSとの差を確認しましたが、現在は更新計画を確定できません。
+                                <details className="prerequisite-technical-details">
+                                  <summary>技術詳細</summary>
+                                  <code>{ue4ssUpdatePlanState.message}</code>
+                                </details>
+                              </div>
                             )}
                             {ue4ssUpdatePlanState.kind === 'success' && (
-                              <article className="palschema-adoption-preview" aria-label="UE4SS update plan preview">
+                              <article className="palschema-adoption-preview" aria-label="UE4SS更新Preview">
                                 <div className="prerequisite-card-heading">
-                                  <h3>UE4SS update plan · Preview Only</h3>
+                                  <h3>UE4SS更新Preview（PalSchemaの必要版に基づく）</h3>
                                   <span className="technology-pill">
                                     {ue4ssUpdatePlanStatusLabel(
                                       ue4ssUpdatePlanState.plan.planStatus
@@ -1901,60 +2034,113 @@ function App(): JSX.Element {
                                 </div>
                                 <dl className="prerequisite-details">
                                   <div>
-                                    <dt>Target PalSchema</dt>
+                                    <dt>現在の前提</dt>
                                     <dd>
                                       {ue4ssUpdatePlanState.plan.selectedPalSchemaRelease?.tag ??
-                                        'UNKNOWN'}
+                                        '確認できません'}
                                     </dd>
                                   </div>
                                   <div>
-                                    <dt>Required UE4SS</dt>
+                                    <dt>必要なUE4SS</dt>
                                     <dd>
                                       {ue4ssUpdatePlanState.plan.selectedPalSchemaRelease
-                                        ?.requiredUe4ss ?? 'UNKNOWN'}
+                                        ?.requiredUe4ss ?? '確認できません'}
                                     </dd>
                                   </div>
                                   <div>
-                                    <dt>Target package</dt>
+                                    <dt>更新先パッケージ</dt>
                                     <dd>
-                                      {ue4ssUpdatePlanState.plan.targetUe4ss.tag ?? 'UNKNOWN'}
+                                      {ue4ssUpdatePlanState.plan.targetUe4ss.assetName ??
+                                        ue4ssUpdatePlanState.plan.targetUe4ss.tag ??
+                                        '確認できません'}
                                     </dd>
                                   </div>
                                   <div>
-                                    <dt>Current UE4SS</dt>
+                                    <dt>現在のUE4SS</dt>
                                     <dd>
                                       {ue4ssUpdatePlanState.plan.currentUe4ss.installed.version ??
-                                        ue4ssUpdatePlanState.plan.currentUe4ss.installed.state}
+                                        prerequisiteInstalledLabel(
+                                          ue4ssUpdatePlanState.plan.currentUe4ss.installed.state
+                                        )}
+                                    </dd>
+                                  </div>
+                                  <div>
+                                    <dt>管理状態</dt>
+                                    <dd>
+                                      {prerequisiteManagementSourceLabel(
+                                        normalizePrerequisiteManagementSource(
+                                          ue4ssUpdatePlanState.plan.currentUe4ss.managementSource
+                                        )
+                                      )}
+                                    </dd>
+                                  </div>
+                                  <div>
+                                    <dt>対象ファイル</dt>
+                                    <dd>{ue4ssUpdatePlanState.plan.affectedTargets.length}件</dd>
+                                  </div>
+                                  <div>
+                                    <dt>Backup対象</dt>
+                                    <dd>{ue4ssUpdatePlanState.plan.backupCandidateRefs.length}件</dd>
+                                  </div>
+                                  <div>
+                                    <dt>事前条件</dt>
+                                    <dd>
+                                      {ue4ssUpdatePlanState.plan.blockers.length === 0
+                                        ? '成立（Previewのみ）'
+                                        : '未成立'}
                                     </dd>
                                   </div>
                                 </dl>
                                 <ul className="prerequisite-evidence">
                                   {ue4ssUpdatePlanState.plan.operations.map((operation) => (
                                     <li key={`${operation.action}:${operation.relativePath}`}>
-                                      <code>{operation.action}</code> {operation.relativePath}
+                                      <strong>{prerequisiteOperationLabel(operation.action)}</strong>{' '}
+                                      {operation.relativePath}
                                     </li>
                                   ))}
                                 </ul>
                                 <p className="prerequisite-note">
-                                  Affected targets: {ue4ssUpdatePlanState.plan.affectedTargets.length}{' '}
-                                  · Backup candidates:{' '}
-                                  {ue4ssUpdatePlanState.plan.backupCandidateRefs.length}
-                                </p>
-                                <p className="prerequisite-note">
-                                  Preserved protected: {ue4ssUpdatePlanState.plan.protectedRefs.length}{' '}
-                                  · Preserved unknown: {ue4ssUpdatePlanState.plan.unknownRefs.length}
+                                  保護して維持する対象: {ue4ssUpdatePlanState.plan.protectedRefs.length}件
+                                  {' · '}確認できないため維持する対象: {ue4ssUpdatePlanState.plan.unknownRefs.length}件
                                 </p>
                                 {ue4ssUpdatePlanState.plan.blockers.length > 0 && (
-                                  <p className="prerequisite-error">
-                                    blocker: {ue4ssUpdatePlanState.plan.blockers.join(', ')}
-                                  </p>
+                                  <div className="prerequisite-blockers">
+                                    <strong>更新計画を確定できない理由</strong>
+                                    <ul>
+                                      {ue4ssUpdatePlanState.plan.blockers.map((blocker) => {
+                                        const explanation = prerequisiteBlockerPresentation(blocker)
+                                        return (
+                                          <li key={blocker}>
+                                            <span>{explanation.reason}</span>
+                                            <small>今すること: {explanation.nextAction}</small>
+                                          </li>
+                                        )
+                                      })}
+                                    </ul>
+                                  </div>
                                 )}
                                 <p className="prerequisite-note">
-                                  Expected post-state: official core files match the target package;
-                                  protected/unknown content is preserved. Runtime compatibility is not
-                                  guaranteed. 適用権限: NOT_GRANTED · 所有権: NOT_GRANTED · 承認token: 未生成 ·
-                                  transaction: 未開始 · 実環境への変更: 0
+                                  このPalSchemaに必要なUE4SSとの差を確認しました。Previewで示す変更候補は、公式ファイルを更新先パッケージへ合わせ、保護・確認できない内容を維持する想定です。
+                                  runtime互換性はこの画面では確認しません。実環境への適用は未公開です。
                                 </p>
+                                <details className="prerequisite-technical-details">
+                                  <summary>技術詳細（authority / transaction / evidence）</summary>
+                                  <p>
+                                    plan: <code>{ue4ssUpdatePlanState.plan.planStatus}</code>
+                                    {' · '}apply authority:{' '}
+                                    <code>{ue4ssUpdatePlanState.plan.applyAuthority}</code>
+                                    {' · '}ownership: <code>{ue4ssUpdatePlanState.plan.ownership}</code>
+                                  </p>
+                                  <p>
+                                    approval token: <code>{String(ue4ssUpdatePlanState.plan.approvalTokenGenerated)}</code>
+                                    {' · '}transaction started:{' '}
+                                    <code>{String(ue4ssUpdatePlanState.plan.transactionStarted)}</code>
+                                    {' · '}real writes: <code>{ue4ssUpdatePlanState.plan.realEnvironmentWrites}</code>
+                                  </p>
+                                  <p>
+                                    blockers: <code>{ue4ssUpdatePlanState.plan.blockers.join(', ') || 'NONE'}</code>
+                                  </p>
+                                </details>
                               </article>
                             )}
                           </div>
@@ -1963,40 +2149,57 @@ function App(): JSX.Element {
                     ))}
                   </div>
                   {ue4ssAssessmentState.kind === 'failure' && (
-                    <p className="prerequisite-error">
-                      UE4SS management assessmentに失敗しました。状態は不明として扱います。{' '}
-                      {ue4ssAssessmentState.message}
-                    </p>
+                    <div className="prerequisite-error">
+                      UE4SSの管理状態を読み取り確認できませんでした。状態は不明として扱います。
+                      <details className="prerequisite-technical-details">
+                        <summary>技術詳細</summary>
+                        <code>{ue4ssAssessmentState.message}</code>
+                      </details>
+                    </div>
                   )}
                   {ue4ssAssessmentState.kind === 'success' && (
-                    <article className="prerequisite-card" aria-label="UE4SS management assessment">
+                    <article className="prerequisite-card" aria-label="UE4SS管理状態の読み取り確認">
                       <div className="prerequisite-card-heading">
-                        <h3>UE4SS management assessment</h3>
+                        <h3>UE4SSの管理状態</h3>
                         <span className="technology-pill">
-                          {ue4ssAssessmentState.assessment.assessment}
+                          {ue4ssAssessmentStatusLabel(ue4ssAssessmentState.assessment.assessment)}
                         </span>
                       </div>
                       <dl className="prerequisite-details">
                         <div>
-                          <dt>Installed</dt>
+                          <dt>検出状態 / 版</dt>
                           <dd>
                             {ue4ssAssessmentState.assessment.installed.version ??
                               prerequisiteInstalledLabel(ue4ssAssessmentState.assessment.installed.state)}
                           </dd>
                         </div>
                         <div>
-                          <dt>Target Required</dt>
-                          <dd>{ue4ssAssessmentState.assessment.targetRequiredUe4ss ?? 'UNKNOWN'}</dd>
+                          <dt>必要版</dt>
+                          <dd>
+                            {prerequisiteVersionValueLabel(
+                              ue4ssAssessmentState.assessment.targetRequiredUe4ss
+                            )}
+                          </dd>
                         </div>
                         <div>
-                          <dt>Official Package</dt>
+                          <dt>必要版との比較</dt>
                           <dd>
-                            {ue4ssAssessmentState.assessment.officialPackage.status}{' '}
+                            {prerequisiteTargetStatusLabel(
+                              ue4ssAssessmentState.assessment.targetStatus
+                            )}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt>公式パッケージ</dt>
+                          <dd>
+                            {prerequisiteOfficialPackageStatusLabel(
+                              ue4ssAssessmentState.assessment.officialPackage.status
+                            )}{' '}
                             {ue4ssAssessmentState.assessment.officialPackage.assetName ?? ''}
                           </dd>
                         </div>
                         <div>
-                          <dt>Management Source</dt>
+                          <dt>管理状態</dt>
                           <dd>
                             {prerequisiteManagementSourceLabel(
                               ue4ssAssessmentState.assessment.managementSource
@@ -2004,23 +2207,63 @@ function App(): JSX.Element {
                           </dd>
                         </div>
                         <div>
-                          <dt>Protected / Unknown</dt>
+                          <dt>保護 / 不明な内容</dt>
                           <dd>
                             {ue4ssAssessmentState.assessment.protectedContentCount} /{' '}
                             {ue4ssAssessmentState.assessment.unknownContentCount}
                           </dd>
                         </div>
+                        <div>
+                          <dt>更新</dt>
+                          <dd>
+                            {ue4ssAssessmentState.assessment.assessment ===
+                            'UE4SS_MANAGEMENT_ASSESSMENT_READY'
+                              ? '既存のUE4SS更新Previewを確認できます（適用不可）'
+                              : '現在PalGuardからは更新できません'}
+                          </dd>
+                        </div>
                       </dl>
                       {ue4ssAssessmentState.assessment.blockers.length > 0 && (
-                        <p className="prerequisite-error">
-                          blocker: {ue4ssAssessmentState.assessment.blockers.join(', ')}
-                        </p>
+                        <div className="prerequisite-blockers">
+                          <strong>更新できない理由</strong>
+                          <ul>
+                            {ue4ssAssessmentState.assessment.blockers.map((blocker) => {
+                              const explanation = prerequisiteBlockerPresentation(blocker)
+                              return (
+                                <li key={blocker}>
+                                  <span>{explanation.reason}</span>
+                                  <small>今すること: {explanation.nextAction}</small>
+                                </li>
+                              )
+                            })}
+                          </ul>
+                        </div>
                       )}
                       <p className="prerequisite-note">
-                        Apply authority: {ue4ssAssessmentState.assessment.applyAuthority}; ownership:{' '}
-                        {ue4ssAssessmentState.assessment.ownership}; real writes:{' '}
-                        {ue4ssAssessmentState.assessment.realEnvironmentWrites}
+                        UE4SS固有の管理状態と、PalSchemaが必要とする版の判定は別々に表示しています。
+                        この画面は読み取り確認とPreviewのみで、実環境への更新は行いません。
                       </p>
+                      <details className="prerequisite-technical-details">
+                        <summary>技術詳細（authority / evidence）</summary>
+                        <p>
+                          assessment: <code>{ue4ssAssessmentState.assessment.assessment}</code>
+                          {' · '}target status: <code>{ue4ssAssessmentState.assessment.targetStatus}</code>
+                        </p>
+                        <p>
+                          authority: <code>{ue4ssAssessmentState.assessment.applyAuthority}</code>
+                          {' · '}ownership: <code>{ue4ssAssessmentState.assessment.ownership}</code>
+                          {' · '}real writes:{' '}
+                          <code>{ue4ssAssessmentState.assessment.realEnvironmentWrites}</code>
+                        </p>
+                        <ul className="prerequisite-evidence">
+                          {ue4ssAssessmentState.assessment.installed.evidence.slice(0, 6).map((evidence) => (
+                            <li key={evidence}>{evidence}</li>
+                          ))}
+                        </ul>
+                        <p>
+                          blockers: <code>{ue4ssAssessmentState.assessment.blockers.join(', ') || 'NONE'}</code>
+                        </p>
+                      </details>
                     </article>
                   )}
                 </>

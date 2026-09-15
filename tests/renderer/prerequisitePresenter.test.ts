@@ -5,6 +5,18 @@ import {
   prerequisiteComparisonLabel,
   prerequisiteInstalledLabel,
   prerequisiteManagementSourceLabel,
+  prerequisiteManagementPresentation,
+  normalizePrerequisiteManagementSource,
+  prerequisiteBlockerPresentation,
+  prerequisiteOperationLabel,
+  prerequisiteAdoptionReadinessLabel,
+  prerequisiteEditionLabel,
+  prerequisiteOfficialPackageStatusLabel,
+  prerequisiteTargetStatusLabel,
+  prerequisiteUe4ssPrerequisiteLabel,
+  prerequisiteVersionValueLabel,
+  palschemaAdoptionAssessmentLabel,
+  ue4ssAssessmentStatusLabel,
   canManagePalSchema,
   palSchemaManagementBlockMessage
 } from '../../src/renderer/src/prerequisitePresenter.ts'
@@ -27,4 +39,48 @@ test('presents PM-12C comparison and compatibility states without mutation langu
     'PalGuard管理外または所有元不明です。更新するにはPalGuard管理への移行が必要です。'
   )
   assert.equal(palSchemaManagementBlockMessage('PALGUARD_MANAGED'), null)
+})
+
+test('explains management authority and next action without promoting ownership', () => {
+  const external = prerequisiteManagementPresentation('EXTERNAL_OR_UNKNOWN')
+  assert.equal(external.label, '外部 / 所有元不明')
+  assert.match(external.explanation, /インストールしたことを確認できない/)
+  assert.match(external.explanation, /更新する権限はありません/)
+  assert.match(external.nextAction, /変更せず/)
+
+  const managed = prerequisiteManagementPresentation('PALGUARD_MANAGED')
+  assert.match(managed.nextAction, /Preview/)
+  assert.match(managed.nextAction, /実環境への適用は.*行いません/)
+  assert.equal(normalizePrerequisiteManagementSource('untrusted-value'), 'EXTERNAL_OR_UNKNOWN')
+})
+
+test('turns backend blocker codes into actionable Japanese without hiding raw identifiers', () => {
+  const blocker = prerequisiteBlockerPresentation('UNKNOWN_UE4SS_CONTENT')
+  assert.match(blocker.reason, /公式パッケージに含まれない/)
+  assert.match(blocker.nextAction, /削除・置換せず/)
+  assert.match(prerequisiteBlockerPresentation('future-code').reason, /安全条件/)
+  assert.equal(prerequisiteOperationLabel('REPLACE'), '置換候補')
+  assert.equal(ue4ssAssessmentStatusLabel('UE4SS_MANAGEMENT_ASSESSMENT_READY'), '更新Previewを確認できます')
+})
+
+test('keeps prerequisite raw values out of primary labels', () => {
+  assert.equal(prerequisiteVersionValueLabel(null), '確認できません')
+  assert.equal(prerequisiteVersionValueLabel('UNKNOWN'), '確認できません')
+  assert.equal(prerequisiteVersionValueLabel('DETECTED_VERSION_UNKNOWN'), '確認できません')
+  assert.equal(prerequisiteVersionValueLabel('2281fa31'), '2281fa31')
+  assert.equal(prerequisiteTargetStatusLabel('CHANGE_REQUIRED'), '必要版との差分あり')
+  assert.equal(prerequisiteOfficialPackageStatusLabel('UNKNOWN'), '確認できません')
+  assert.equal(prerequisiteEditionLabel('UNKNOWN'), '構成を確認できません')
+  assert.equal(
+    prerequisiteUe4ssPrerequisiteLabel('UE4SS_PREREQUISITE_UNKNOWN'),
+    '必要版を確認できません'
+  )
+  assert.equal(
+    prerequisiteAdoptionReadinessLabel('PALSCHEMA_ADOPTION_BLOCKED'),
+    '事前条件未成立'
+  )
+  assert.equal(
+    palschemaAdoptionAssessmentLabel('NO_EXACT_RELEASE_MATCH'),
+    '管理移行: 現在はできません'
+  )
 })
