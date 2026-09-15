@@ -10,10 +10,10 @@
 ## 1. Current Decision
 
 ```text
-Current Track: PM12J_UE4SS_UNKNOWN_EVIDENCE_ASSESSMENT_PASS / CLOSED
+Current Track: PM15_MANUAL_PAK_BATCH_UNINSTALL_IMPLEMENTATION_PASS / REAL_BATCH_UNINSTALL_PROOF_REQUIRED
 Desktop Shell Decision: TAURI_2
 MVP Support Strategy: CURRENT_MAINTAINER_PC_FIRST
-Static Containment: ACTIVE_WITH_PM11_PM12A_PM12B_PM13_BOUNDED_WRITE
+Static Containment: ACTIVE_WITH_PM11_PM12A_PM12B_PM13_PM14_BOUNDED_WRITE / PM15_SYNTHETIC_ONLY
 Real Palworld Writes: OPERATION-SPECIFIC_ONLY
 Save/User-data Writes: PROHIBITED
 PM-12: CLOSED
@@ -43,7 +43,7 @@ PM-11B Real Target Writes:
 Final Environment: RESTORED_TO_DISABLED_STATE
 ```
 
-PM-12 is `ACTIVE`; PM-12B is closed on its supplied exact real proof. The
+PM-12 is `CLOSED`; PM-12B is closed on its supplied exact real proof. The
 closure did not access the real Palworld environment or perform any additional
 mutation.
 PM-13 is the completed batch expansion recorded below.
@@ -95,6 +95,69 @@ The exercised failure path fail-closed, never treated partial apply as committed
 and succeeded after identity-bound recovery correction. The final proof had no
 unfinished journal. `RESIDUAL_PROCESS_START_MICRORACE` remains an explicit
 warning; in-game runtime effect and ownership are `UNVERIFIED`.
+
+## 3D. PM-14 — Manual PAK Batch Install
+
+```text
+Result: PM14_MANUAL_PAK_BATCH_INSTALL_IMPLEMENTATION_PASS
+Real Batch Install Proof: REQUIRED / NOT PERFORMED
+Supported Operation: BOUNDED_EXTERNAL_MANUAL_PAK_BATCH_INSTALL
+Batch Bound: 2..64 sources
+Transaction: OPERATION-SPECIFIC DURABLE JOURNAL
+Apply: VERIFIED BACKUP -> OPERATION-BOUND STAGE -> NO-REPLACE PUBLISH
+Failure Handling: IDENTITY-BOUND ROLLBACK / RECOVERY_REQUIRED
+Cross-operation Interlock: PM-11 / PM-12A / PM-12B / PM-13 / PM-14
+Save/User-data Writes: NONE
+Real Environment Writes: NONE
+Commit / Push: NOT PERFORMED
+```
+
+PM-14 implementation and synthetic validation cover exact batch preview and
+approval binding, source identity/size/SHA-256 evidence, backend-derived
+destinations, destination collision rejection, verified backups, operation-bound
+staging, no-replace publication, all-or-nothing rollback, durable restart
+recovery, fail-closed journal handling, runtime safety gating, and strict
+renderer response parsing. Directory boundaries are identity-checked and held
+through apply/recovery on the supported Windows path.
+
+This result does not prove a real Palworld batch install. No PM-14 Execute was
+run against a real Palworld target. PM-14 remains open pending separately
+authorized bounded real proof; PM-12A, PM-12B, and PM-13 historical closures
+remain unchanged.
+
+## PM-15 — Manual PAK Batch Uninstall
+
+```text
+Result: PM15_MANUAL_PAK_BATCH_UNINSTALL_IMPLEMENTATION_PASS
+Real Batch Uninstall Proof: REQUIRED / NOT PERFORMED
+Supported Operation: PROVENANCE-ONLY MANUAL PAK BATCH UNINSTALL
+Batch Bound: 2..64 managed installed targets
+Authority: committed PM-12A or committed PM-14 target provenance only
+Preview: ordered exact target set, root/Paks identity, target identity/size/SHA-256
+Approval: operation-bound exact digest / single-use
+Mutation: backup-all-before-delete; identity-bound delete; verified no-replace restore
+Recovery: durable PM-15 journal; corrupt/ambiguous state fail-closed
+Cross-operation Interlock: PM-11 / PM-12A / PM-12B / PM-13 / PM-14 / PM-15
+Synthetic Temp-root Proof: PASS
+Real Environment Writes: NONE
+Commit / Push: NOT PERFORMED
+```
+
+PM-15 accepts only opaque managed-install provenance references. Renderer paths,
+inventory items, filenames, present `.pak`/`.pak.disabled`, Workshop inference,
+and unknown/manual pre-existing MODs never grant uninstall authority. The
+implementation backs up and verifies every target before the first delete,
+revalidates held identity/parent/size/digest before each delete, and restores
+only from operation-bound verified backups without replacement. A restore
+collision or incomplete/corrupt journal remains `RECOVERY_REQUIRED` and blocks
+other mutation operations. Synthetic validation covered the bounded contract,
+exact approval binding, two-target execute/commit, and restore-collision
+no-overwrite behavior.
+
+This result does not prove a real Palworld batch uninstall. No real PM-15
+execute, PAK delete, PAK restore, save/user-data write, PM-14 real proof, commit,
+or push was performed. PM-15 remains open pending separately authorized real
+proof.
 
 ## 3A. PM-12A — Single Manual PAK Install
 
@@ -190,7 +253,7 @@ Save/User-data writes:
 NONE
 
 PM-12B: CLOSED
-PM-12: ACTIVE
+PM-12: CLOSED
 ```
 
 The proven chain is limited to PM-12A exact committed provenance, fresh exact

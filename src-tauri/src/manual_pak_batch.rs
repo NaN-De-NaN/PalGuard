@@ -20,7 +20,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Runtime, State};
 
 const BATCH_DIRECTORY: &str = "manual-pak-batch-v1";
 const MAX_SELECTED_ITEMS: usize = 64;
@@ -2374,10 +2374,51 @@ fn discover_recovery(directory: &Path) -> Result<Option<BatchRecord>, String> {
     Ok(incomplete_records(directory)?.pop())
 }
 
-pub(crate) fn prepare_manual_pak_batch(
-    app: &AppHandle,
+#[cfg(test)]
+pub(crate) fn write_test_unfinished_batch_for_interlock(
+    state_directory: &Path,
+) -> Result<(), String> {
+    let directory = batch_directory(state_directory)?;
+    let record = BatchRecord {
+        version: "palguard.manual-pak-batch.v1".into(),
+        operation_id: next_operation_id(),
+        root_ref: "C:\\Pal".into(),
+        direction: "disable".into(),
+        root_identity: "root".into(),
+        paks_identity: "paks".into(),
+        state_identity: "state".into(),
+        backup_directory_identity: String::new(),
+        journal_identity: String::new(),
+        ancestor_identities: Vec::new(),
+        targets: vec![BatchTarget {
+            source_ref: "Pal\\Content\\Paks\\A.pak".into(),
+            destination_ref: "Pal\\Content\\Paks\\A.pak.disabled".into(),
+            source_identity: "source".into(),
+            source_byte_size: 1,
+            source_last_write_time: 1,
+            source_digest: String::new(),
+            backup_digest: String::new(),
+            backup_verified: false,
+            applied: false,
+        }],
+        phase: "prepared".into(),
+    };
+    append_record(&directory, &record, true)
+}
+
+pub(crate) fn prepare_manual_pak_batch<R: Runtime>(
+    app: &AppHandle<R>,
     state: &ManualPakWriteState,
     request: PrepareManualPakBatchRequest,
+) -> Result<ManualPakBatchResponse, String> {
+    let state_directory = transaction_state_directory(app)?;
+    prepare_manual_pak_batch_at_state(state, request, state_directory)
+}
+
+pub(crate) fn prepare_manual_pak_batch_at_state(
+    state: &ManualPakWriteState,
+    request: PrepareManualPakBatchRequest,
+    state_directory: PathBuf,
 ) -> Result<ManualPakBatchResponse, String> {
     let _operation_gate = state
         .operation_gate
@@ -2399,6 +2440,16 @@ pub(crate) fn prepare_manual_pak_batch(
             .lock()
             .map_err(|_| "STATE_LOCK_FAILED".to_string())?
             .is_some()
+        || state
+            .batch_install_pending
+            .lock()
+            .map_err(|_| "STATE_LOCK_FAILED".to_string())?
+            .is_some()
+        || state
+            .batch_uninstall_pending
+            .lock()
+            .map_err(|_| "STATE_LOCK_FAILED".to_string())?
+            .is_some()
     {
         return Ok(response(
             "blocked",
@@ -2410,10 +2461,11 @@ pub(crate) fn prepare_manual_pak_batch(
             vec!["PENDING_ACTION_EXISTS".into()],
         ));
     }
-    let state_directory = transaction_state_directory(app)?;
     let _state_boundary = transaction::lock_directories(&[&state_directory])?;
     let directory = batch_directory(&state_directory)?;
-    if crate::manual_pak_install::has_unfinished_install(&state_directory)? {
+    if crate::manual_pak_write::real_recovery_blocks_new_operation(&state_directory)
+        || crate::manual_pak_install::has_unfinished_install(&state_directory)?
+    {
         return Ok(response(
             "blocked",
             "none",
@@ -2425,6 +2477,28 @@ pub(crate) fn prepare_manual_pak_batch(
         ));
     }
     if crate::manual_pak_uninstall::has_unfinished_uninstall(&state_directory)? {
+        return Ok(response(
+            "blocked",
+            "none",
+            None,
+            &request.requested_action,
+            None,
+            false,
+            vec!["RECOVERY_BLOCKED".into()],
+        ));
+    }
+    if crate::manual_pak_batch_install::has_unfinished_batch_install(&state_directory)? {
+        return Ok(response(
+            "blocked",
+            "none",
+            None,
+            &request.requested_action,
+            None,
+            false,
+            vec!["RECOVERY_BLOCKED".into()],
+        ));
+    }
+    if crate::manual_pak_batch_uninstall::has_unfinished_batch_uninstall(&state_directory)? {
         return Ok(response(
             "blocked",
             "none",

@@ -19,7 +19,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Runtime, State};
 
 const INSTALL_DIRECTORY: &str = "manual-pak-install-v1";
 const JOURNAL_NAME: &str = "journal.jsonl";
@@ -280,8 +280,7 @@ fn metadata_is_reparse(metadata: &fs::Metadata) -> bool {
     metadata.file_type().is_symlink()
 }
 
-fn install_state_directory(app: &AppHandle) -> Result<PathBuf, String> {
-    let rename_state = transaction_state_directory(app)?;
+fn ensure_install_state_directory(rename_state: &Path) -> Result<PathBuf, String> {
     let directory = install_state_path(&rename_state);
     match fs::symlink_metadata(&directory) {
         Ok(metadata) if metadata.is_dir() && !metadata_is_reparse(&metadata) => Ok(directory),
@@ -652,6 +651,74 @@ pub(crate) fn committed_install_provenance(
         source_size: record.source_size,
         source_sha256: record.source_sha256,
     })
+}
+
+#[cfg(test)]
+pub(crate) fn write_test_committed_install_for_collision(
+    rename_state: &Path,
+    root: &Path,
+    source: &Path,
+) -> Result<String, String> {
+    let source_locator = source.to_string_lossy();
+    let source_name = source_leaf_from_locator(&source_locator)
+        .ok_or_else(|| "TEST_FIXTURE_SOURCE_FAILED".to_string())?
+        .to_owned();
+    let paks = root.join("Pal").join("Content").join("Paks");
+    let target = paks.join(&source_name);
+    fs::copy(source, &target).map_err(|_| "TEST_FIXTURE_COPY_FAILED".to_string())?;
+
+    let (_, root_identity) = transaction::open_verified_directory(root)?;
+    let (_, paks_identity) = transaction::open_verified_directory(&paks)?;
+    let (mut source_file, source_identity) = transaction::open_verified_regular(source)?;
+    let source_size = source_file
+        .metadata()
+        .map_err(|_| "TEST_FIXTURE_SOURCE_FAILED")?
+        .len();
+    let source_sha256 = digest_hex(
+        &transaction::digest_handle(&mut source_file)
+            .map_err(|_| "TEST_FIXTURE_SOURCE_FAILED".to_string())?,
+    );
+    let (_, target_identity) = transaction::open_verified_regular(&target)?;
+    let state_directory = ensure_install_state_directory(rename_state)?;
+    let operation_id = next_operation_id();
+    let directory = create_operation_directory(&state_directory, &operation_id)?;
+    let (_, backup_root_identity) = transaction::open_verified_directory(&directory)?;
+    let common = InstallRecord {
+        version: "palguard.manual-pak-install.v1".into(),
+        operation_id: operation_id.clone(),
+        candidate_root: root.to_string_lossy().into_owned(),
+        source_path: source.to_string_lossy().into_owned(),
+        root_identity: transaction::identity_string(&root_identity),
+        paks_identity: transaction::identity_string(&paks_identity),
+        source_identity: transaction::identity_string(&source_identity),
+        source_size,
+        source_sha256,
+        backup_root_identity: transaction::identity_string(&backup_root_identity),
+        destination_ref: destination_ref(&source_name),
+        staging_name: staging_name(&source_name, &operation_id),
+        staging_identity: None,
+        published_identity: None,
+        backup_identity: None,
+        phase: "prepared".into(),
+    };
+    append_record(&directory, &common, true)?;
+    let target_identity = transaction::identity_string(&target_identity);
+    let backup_identity = transaction::identity_string(&source_identity);
+    let mut record = common;
+    record.backup_identity = Some(backup_identity);
+    record.phase = "backup-verified".into();
+    append_record(&directory, &record, false)?;
+    record.staging_identity = Some(target_identity.clone());
+    record.phase = "staging-created".into();
+    append_record(&directory, &record, false)?;
+    record.phase = "staging-verified".into();
+    append_record(&directory, &record, false)?;
+    record.published_identity = Some(target_identity);
+    for phase in ["published", "verified", "committed"] {
+        record.phase = phase.into();
+        append_record(&directory, &record, false)?;
+    }
+    Ok(operation_id)
 }
 
 pub(crate) fn install_state_directory_from_state(state: &Path) -> Result<PathBuf, String> {
@@ -1149,10 +1216,19 @@ fn recover_windows(
     Err("UNSUPPORTED_HOST".into())
 }
 
-pub(crate) fn prepare_manual_pak_install(
-    app: &AppHandle,
+pub(crate) fn prepare_manual_pak_install<R: Runtime>(
+    app: &AppHandle<R>,
     state: &ManualPakWriteState,
     request: PrepareManualPakInstallRequest,
+) -> Result<ManualPakInstallResponse, String> {
+    let rename_state = transaction_state_directory(app)?;
+    prepare_manual_pak_install_at_state(state, request, rename_state)
+}
+
+pub(crate) fn prepare_manual_pak_install_at_state(
+    state: &ManualPakWriteState,
+    request: PrepareManualPakInstallRequest,
+    rename_state: PathBuf,
 ) -> Result<ManualPakInstallResponse, String> {
     let _operation_gate = state
         .operation_gate
@@ -1179,6 +1255,16 @@ pub(crate) fn prepare_manual_pak_install(
             .lock()
             .map_err(|_| "STATE_LOCK_FAILED".to_string())?
             .is_some()
+        || state
+            .batch_install_pending
+            .lock()
+            .map_err(|_| "STATE_LOCK_FAILED".to_string())?
+            .is_some()
+        || state
+            .batch_uninstall_pending
+            .lock()
+            .map_err(|_| "STATE_LOCK_FAILED".to_string())?
+            .is_some()
     {
         return Ok(response(
             "blocked",
@@ -1188,8 +1274,7 @@ pub(crate) fn prepare_manual_pak_install(
             vec!["PENDING_ACTION_EXISTS".into()],
         ));
     }
-    let rename_state = transaction_state_directory(app)?;
-    if transaction::discover_real_recovery(&rename_state).is_err() {
+    if crate::manual_pak_write::real_recovery_blocks_new_operation(&rename_state) {
         return Ok(response(
             "blocked",
             None,
@@ -1216,7 +1301,25 @@ pub(crate) fn prepare_manual_pak_install(
             vec!["RECOVERY_BLOCKED".into()],
         ));
     }
-    let state_directory = install_state_directory(app)?;
+    if crate::manual_pak_batch_install::has_unfinished_batch_install(&rename_state)? {
+        return Ok(response(
+            "blocked",
+            None,
+            None,
+            false,
+            vec!["RECOVERY_BLOCKED".into()],
+        ));
+    }
+    if crate::manual_pak_batch_uninstall::has_unfinished_batch_uninstall(&rename_state)? {
+        return Ok(response(
+            "blocked",
+            None,
+            None,
+            false,
+            vec!["RECOVERY_BLOCKED".into()],
+        ));
+    }
+    let state_directory = ensure_install_state_directory(&rename_state)?;
     if let Some(recovery) = discover_recovery(&state_directory)? {
         let pending = PendingManualPakInstall {
             operation_id: recovery.operation_id.clone(),

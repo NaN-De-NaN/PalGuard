@@ -21,7 +21,12 @@ const INSTALL_STATE_DIRECTORY: &str = "manual-pak-install-v1";
 // operation-specific discovery code. They are not rename transaction IDs and
 // must not be parsed as though they contain plan.json. Their contents remain
 // fail-closed through manual_pak_batch::has_unfinished_batch.
-const NON_RENAME_STATE_DIRECTORIES: &[&str] = &["manual-pak-batch-v1", "manual-pak-uninstall-v1"];
+const NON_RENAME_STATE_DIRECTORIES: &[&str] = &[
+    "manual-pak-batch-v1",
+    "manual-pak-batch-install-v1",
+    "manual-pak-batch-uninstall-v1",
+    "manual-pak-uninstall-v1",
+];
 
 /// The live authority used by PM-13.  FileId64 is intentionally the
 /// NTFS/Windows handle identity, not a path or a renderer-provided token.

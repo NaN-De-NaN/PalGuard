@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager, Runtime, State};
 
 const TRANSACTION_DIRECTORY: &str = "write-transactions";
 const MANUAL_PAK_STATE_DIRECTORY: &str = "manual-pak-disable-v1";
@@ -68,6 +68,10 @@ pub(crate) struct ManualPakWriteState {
     pending: Mutex<Option<PendingManualPakAction>>,
     pub(crate) batch_pending: Mutex<Option<crate::manual_pak_batch::PendingManualPakBatch>>,
     pub(crate) install_pending: Mutex<Option<crate::manual_pak_install::PendingManualPakInstall>>,
+    pub(crate) batch_install_pending:
+        Mutex<Option<crate::manual_pak_batch_install::PendingManualPakBatchInstall>>,
+    pub(crate) batch_uninstall_pending:
+        Mutex<Option<crate::manual_pak_batch_uninstall::PendingManualPakBatchUninstall>>,
     pub(crate) uninstall_pending:
         Mutex<Option<crate::manual_pak_uninstall::PendingManualPakUninstall>>,
     pub(crate) operation_gate: Mutex<()>,
@@ -166,7 +170,9 @@ fn next_operation_id() -> String {
     format!("pm11-{timestamp:x}-{counter:x}")
 }
 
-pub(crate) fn transaction_state_directory(app: &AppHandle) -> Result<PathBuf, String> {
+pub(crate) fn transaction_state_directory<R: Runtime>(
+    app: &AppHandle<R>,
+) -> Result<PathBuf, String> {
     let app_data = app
         .path()
         .app_data_dir()
@@ -306,12 +312,26 @@ fn process_state() -> ProcessState {
     }
 }
 
-pub(crate) fn process_blocker() -> Option<String> {
-    match process_state() {
+fn process_blocker_for_state(state: ProcessState) -> Option<String> {
+    match state {
         ProcessState::Stopped => None,
         ProcessState::Running => Some("WRITE_BLOCKED_GAME_RUNNING".into()),
         ProcessState::Unknown => Some("WRITE_BLOCKED_PROCESS_STATE_UNVERIFIED".into()),
     }
+}
+
+pub(crate) fn process_blocker() -> Option<String> {
+    process_blocker_for_state(process_state())
+}
+
+/// A valid unfinished PM-11 transaction and any unreadable/ambiguous
+/// transaction state block a new operation. PM-11 itself handles its own
+/// recovery path separately; every other mutation boundary uses this gate.
+pub(crate) fn real_recovery_blocks_new_operation(state: &Path) -> bool {
+    matches!(
+        transaction::discover_real_recovery(state),
+        Ok(Some(_)) | Err(_)
+    )
 }
 
 pub(crate) fn runtime_safety_state() -> RuntimeSafetyState {
@@ -449,12 +469,29 @@ fn clear_pending_on_terminal(
     Ok(())
 }
 
-fn prepare_manual_pak_action(
-    app: &AppHandle,
+fn prepare_manual_pak_action<R: Runtime>(
+    app: &AppHandle<R>,
     state: &ManualPakWriteState,
     candidate_root_text: String,
     selected_item_id: String,
     enable: bool,
+) -> Result<ManualPakWriteResponse, String> {
+    let state_directory = transaction_state_directory(app)?;
+    prepare_manual_pak_action_at_state(
+        state,
+        candidate_root_text,
+        selected_item_id,
+        enable,
+        state_directory,
+    )
+}
+
+pub(crate) fn prepare_manual_pak_action_at_state(
+    state: &ManualPakWriteState,
+    candidate_root_text: String,
+    selected_item_id: String,
+    enable: bool,
+    state_directory: PathBuf,
 ) -> Result<ManualPakWriteResponse, String> {
     let _operation_gate = state
         .operation_gate
@@ -466,7 +503,6 @@ fn prepare_manual_pak_action(
         return Err("INVALID_REQUEST".into());
     }
     let candidate_root = PathBuf::from(&candidate_root_text);
-    let state_directory = transaction_state_directory(app)?;
     let mut pending = state
         .pending
         .lock()
@@ -484,6 +520,16 @@ fn prepare_manual_pak_action(
             .is_some()
         || state
             .uninstall_pending
+            .lock()
+            .map_err(|_| "STATE_LOCK_FAILED".to_string())?
+            .is_some()
+        || state
+            .batch_install_pending
+            .lock()
+            .map_err(|_| "STATE_LOCK_FAILED".to_string())?
+            .is_some()
+        || state
+            .batch_uninstall_pending
             .lock()
             .map_err(|_| "STATE_LOCK_FAILED".to_string())?
             .is_some()
@@ -510,6 +556,28 @@ fn prepare_manual_pak_action(
         ));
     }
     if crate::manual_pak_uninstall::has_unfinished_uninstall(&state_directory)? {
+        return Ok(response(
+            "blocked",
+            "none",
+            None,
+            None,
+            None,
+            false,
+            vec!["RECOVERY_BLOCKED".into()],
+        ));
+    }
+    if crate::manual_pak_batch_install::has_unfinished_batch_install(&state_directory)? {
+        return Ok(response(
+            "blocked",
+            "none",
+            None,
+            None,
+            None,
+            false,
+            vec!["RECOVERY_BLOCKED".into()],
+        ));
+    }
+    if crate::manual_pak_batch_uninstall::has_unfinished_batch_uninstall(&state_directory)? {
         return Ok(response(
             "blocked",
             "none",
@@ -627,8 +695,8 @@ fn prepare_manual_pak_action(
     ))
 }
 
-pub(crate) fn prepare_manual_pak_disable(
-    app: &AppHandle,
+pub(crate) fn prepare_manual_pak_disable<R: Runtime>(
+    app: &AppHandle<R>,
     state: &ManualPakWriteState,
     request: PrepareManualPakDisableRequest,
 ) -> Result<ManualPakWriteResponse, String> {
@@ -641,8 +709,8 @@ pub(crate) fn prepare_manual_pak_disable(
     )
 }
 
-pub(crate) fn prepare_manual_pak_enable(
-    app: &AppHandle,
+pub(crate) fn prepare_manual_pak_enable<R: Runtime>(
+    app: &AppHandle<R>,
     state: &ManualPakWriteState,
     request: PrepareManualPakEnableRequest,
 ) -> Result<ManualPakWriteResponse, String> {
@@ -994,5 +1062,18 @@ mod tests {
                 "ROLLED_BACK".to_string()
             ]
         );
+    }
+
+    #[test]
+    fn runtime_running_and_unknown_are_fail_closed_mutation_blockers() {
+        assert_eq!(
+            process_blocker_for_state(ProcessState::Running).as_deref(),
+            Some("WRITE_BLOCKED_GAME_RUNNING")
+        );
+        assert_eq!(
+            process_blocker_for_state(ProcessState::Unknown).as_deref(),
+            Some("WRITE_BLOCKED_PROCESS_STATE_UNVERIFIED")
+        );
+        assert!(process_blocker_for_state(ProcessState::Stopped).is_none());
     }
 }

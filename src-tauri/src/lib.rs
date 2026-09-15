@@ -1,5 +1,7 @@
 mod inventory;
 mod manual_pak_batch;
+mod manual_pak_batch_install;
+mod manual_pak_batch_uninstall;
 mod manual_pak_install;
 mod manual_pak_uninstall;
 mod manual_pak_write;
@@ -2127,6 +2129,10 @@ pub fn run() {
             manual_pak_batch::execute_manual_pak_batch_command,
             manual_pak_install::prepare_manual_pak_install_command,
             manual_pak_install::execute_manual_pak_install_command,
+            manual_pak_batch_install::prepare_manual_pak_batch_install_command,
+            manual_pak_batch_install::execute_manual_pak_batch_install_command,
+            manual_pak_batch_uninstall::prepare_manual_pak_batch_uninstall_command,
+            manual_pak_batch_uninstall::execute_manual_pak_batch_uninstall_command,
             manual_pak_uninstall::prepare_manual_pak_uninstall_command,
             manual_pak_uninstall::execute_manual_pak_uninstall_command
         ])

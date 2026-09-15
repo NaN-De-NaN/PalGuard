@@ -5,6 +5,7 @@
 //! backs up and deletes that exact current identity through a held handle.
 
 use crate::manual_pak_batch;
+use crate::manual_pak_batch_install;
 use crate::manual_pak_install::{self, CommittedManualPakInstall};
 #[cfg(not(test))]
 use crate::manual_pak_write::process_blocker;
@@ -20,7 +21,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Runtime, State};
 
 const UNINSTALL_DIRECTORY: &str = "manual-pak-uninstall-v1";
 const JOURNAL_NAME: &str = "journal.jsonl";
@@ -170,8 +171,7 @@ fn metadata_is_reparse(metadata: &fs::Metadata) -> bool {
     metadata.file_type().is_symlink()
 }
 
-fn uninstall_state_directory(app: &AppHandle) -> Result<PathBuf, String> {
-    let existing = transaction_state_directory(app)?;
+fn ensure_uninstall_state_directory(existing: &Path) -> Result<PathBuf, String> {
     let parent = existing
         .parent()
         .ok_or_else(|| "TRANSACTION_STATE_UNSAFE".to_string())?;
@@ -717,9 +717,11 @@ fn peer_recovery_blocked(state_directory: &Path) -> Result<bool, String> {
         .parent()
         .ok_or_else(|| "RECOVERY_BLOCKED".to_string())?;
     let rename_state = parent.join("manual-pak-disable-v1");
-    Ok(transaction::discover_real_recovery(&rename_state).is_err()
-        || manual_pak_batch::has_unfinished_batch(&rename_state)?
-        || manual_pak_install::has_unfinished_install(&rename_state)?)
+    Ok(
+        crate::manual_pak_write::real_recovery_blocks_new_operation(&rename_state)
+            || manual_pak_batch::has_unfinished_batch(&rename_state)?
+            || manual_pak_install::has_unfinished_install(&rename_state)?,
+    )
 }
 
 fn provenance_matches_record(
@@ -1043,10 +1045,19 @@ fn recover_windows(
     Err("UNSUPPORTED_HOST".into())
 }
 
-pub(crate) fn prepare_manual_pak_uninstall(
-    app: &AppHandle,
+pub(crate) fn prepare_manual_pak_uninstall<R: Runtime>(
+    app: &AppHandle<R>,
     state: &ManualPakWriteState,
     request: PrepareManualPakUninstallRequest,
+) -> Result<ManualPakUninstallResponse, String> {
+    let rename_state = transaction_state_directory(app)?;
+    prepare_manual_pak_uninstall_at_state(state, request, rename_state)
+}
+
+pub(crate) fn prepare_manual_pak_uninstall_at_state(
+    state: &ManualPakWriteState,
+    request: PrepareManualPakUninstallRequest,
+    rename_state: PathBuf,
 ) -> Result<ManualPakUninstallResponse, String> {
     let _operation_gate = state
         .operation_gate
@@ -1071,6 +1082,16 @@ pub(crate) fn prepare_manual_pak_uninstall(
             .lock()
             .map_err(|_| "STATE_LOCK_FAILED".to_string())?
             .is_some()
+        || state
+            .batch_install_pending
+            .lock()
+            .map_err(|_| "STATE_LOCK_FAILED".to_string())?
+            .is_some()
+        || state
+            .batch_uninstall_pending
+            .lock()
+            .map_err(|_| "STATE_LOCK_FAILED".to_string())?
+            .is_some()
     {
         return Ok(response(
             "blocked",
@@ -1080,10 +1101,11 @@ pub(crate) fn prepare_manual_pak_uninstall(
             vec!["PENDING_ACTION_EXISTS".into()],
         ));
     }
-    let rename_state = transaction_state_directory(app)?;
-    if transaction::discover_real_recovery(&rename_state).is_err()
+    if crate::manual_pak_write::real_recovery_blocks_new_operation(&rename_state)
         || manual_pak_batch::has_unfinished_batch(&rename_state)?
         || manual_pak_install::has_unfinished_install(&rename_state)?
+        || manual_pak_batch_install::has_unfinished_batch_install(&rename_state)?
+        || crate::manual_pak_batch_uninstall::has_unfinished_batch_uninstall(&rename_state)?
         || has_unfinished_uninstall(&rename_state)?
     {
         return Ok(response(
@@ -1094,7 +1116,7 @@ pub(crate) fn prepare_manual_pak_uninstall(
             vec!["RECOVERY_BLOCKED".into()],
         ));
     }
-    let state_directory = uninstall_state_directory(app)?;
+    let state_directory = ensure_uninstall_state_directory(&rename_state)?;
     if let Some(recovery) = discover_recovery(&state_directory)? {
         *state
             .uninstall_pending

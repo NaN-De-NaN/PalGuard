@@ -33,9 +33,17 @@ import {
   type ManualPakInstallResponse
 } from './manualPakInstallContract.ts'
 import {
+  parseManualPakBatchInstallResponse,
+  type ManualPakBatchInstallResponse
+} from './manualPakBatchInstallContract.ts'
+import {
   parseManualPakUninstallResponse,
   type ManualPakUninstallResponse
 } from './manualPakUninstallContract.ts'
+import {
+  parseManualPakBatchUninstallResponse,
+  type ManualPakBatchUninstallResponse
+} from './manualPakBatchUninstallContract.ts'
 import {
   prerequisiteCompatibilityLabel,
   prerequisiteComparisonLabel,
@@ -124,11 +132,25 @@ type ManualPakInstallUiState =
   | { readonly kind: 'result'; readonly response: ManualPakInstallResponse }
   | { readonly kind: 'failure'; readonly message: string }
 
+type ManualPakBatchInstallUiState =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'preparing' }
+  | { readonly kind: 'executing'; readonly response: ManualPakBatchInstallResponse }
+  | { readonly kind: 'result'; readonly response: ManualPakBatchInstallResponse }
+  | { readonly kind: 'failure'; readonly message: string }
+
 type ManualPakUninstallUiState =
   | { readonly kind: 'idle' }
   | { readonly kind: 'preparing' }
   | { readonly kind: 'executing'; readonly response: ManualPakUninstallResponse }
   | { readonly kind: 'result'; readonly response: ManualPakUninstallResponse }
+  | { readonly kind: 'failure'; readonly message: string }
+
+type ManualPakBatchUninstallUiState =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'preparing' }
+  | { readonly kind: 'executing'; readonly response: ManualPakBatchUninstallResponse }
+  | { readonly kind: 'result'; readonly response: ManualPakBatchUninstallResponse }
   | { readonly kind: 'failure'; readonly message: string }
 
 function isBatchEligible(item: InventoryItem, action: 'disable' | 'enable'): boolean {
@@ -800,8 +822,17 @@ function App(): JSX.Element {
   const [manualPakInstallState, setManualPakInstallState] = useState<ManualPakInstallUiState>({
     kind: 'idle'
   })
+  const [manualPakBatchInstallSources, setManualPakBatchInstallSources] = useState<readonly string[]>([])
+  const [manualPakBatchInstallState, setManualPakBatchInstallState] =
+    useState<ManualPakBatchInstallUiState>({ kind: 'idle' })
   const [manualPakUninstallState, setManualPakUninstallState] =
     useState<ManualPakUninstallUiState>({ kind: 'idle' })
+  const [manualPakBatchUninstallRefs, setManualPakBatchUninstallRefs] = useState<ReadonlySet<string>>(
+    new Set()
+  )
+  const [manualPakBatchUninstallApproved, setManualPakBatchUninstallApproved] = useState(false)
+  const [manualPakBatchUninstallState, setManualPakBatchUninstallState] =
+    useState<ManualPakBatchUninstallUiState>({ kind: 'idle' })
   const [recentManualPakOperations, setRecentManualPakOperations] = useState<
     readonly { time: string; direction: string; count: number; status: string }[]
   >([])
@@ -827,6 +858,8 @@ function App(): JSX.Element {
         setManualPakBatchState({ kind: 'idle' })
         setManualPakInstallSource(null)
         setManualPakInstallState({ kind: 'idle' })
+        setManualPakBatchInstallSources([])
+        setManualPakBatchInstallState({ kind: 'idle' })
         setManualPakUninstallState({ kind: 'idle' })
       }
     } catch (error: unknown) {
@@ -860,7 +893,12 @@ function App(): JSX.Element {
       setManualPakBatchState({ kind: 'idle' })
       setManualPakInstallSource(null)
       setManualPakInstallState({ kind: 'idle' })
+      setManualPakBatchInstallSources([])
+      setManualPakBatchInstallState({ kind: 'idle' })
       setManualPakUninstallState({ kind: 'idle' })
+      setManualPakBatchUninstallRefs(new Set())
+      setManualPakBatchUninstallApproved(false)
+      setManualPakBatchUninstallState({ kind: 'idle' })
       setState({ kind: 'success', result })
       void checkPrerequisiteReleaseMetadata(candidateRoot)
       void assessUe4ssManagement(candidateRoot)
@@ -1078,6 +1116,98 @@ function App(): JSX.Element {
     }
   }
 
+  const chooseManualPakBatchInstallSources = async (): Promise<void> => {
+    try {
+      const selected = await open({
+        directory: false,
+        multiple: true,
+        title: '一括インストールするManual PAKを選択',
+        filters: [{ name: 'PAK', extensions: ['pak'] }]
+      })
+      if (Array.isArray(selected) && selected.every((path): path is string => typeof path === 'string')) {
+        setManualPakBatchInstallSources(selected)
+        setManualPakBatchInstallState({ kind: 'idle' })
+      }
+    } catch (error: unknown) {
+      setManualPakBatchInstallState({ kind: 'failure', message: errorMessage(error) })
+    }
+  }
+
+  const prepareManualPakBatchInstall = async (): Promise<void> => {
+    if (candidateRoot === null || manualPakBatchInstallSources.length < 2) return
+    setManualPakBatchInstallState({ kind: 'preparing' })
+    try {
+      const raw = await invoke<unknown>('prepare_manual_pak_batch_install', {
+        request: { candidateRoot, sourcePaths: [...manualPakBatchInstallSources] }
+      })
+      setManualPakBatchInstallState({
+        kind: 'result',
+        response: parseManualPakBatchInstallResponse(raw)
+      })
+    } catch (error: unknown) {
+      setManualPakBatchInstallState({ kind: 'failure', message: errorMessage(error) })
+    }
+  }
+
+  const executeManualPakBatchInstall = async (operationId: string): Promise<void> => {
+    if (manualPakBatchInstallState.kind !== 'result') return
+    const preview = manualPakBatchInstallState.response
+    setManualPakBatchInstallState({ kind: 'executing', response: preview })
+    try {
+      const raw = await invoke<unknown>('execute_manual_pak_batch_install', {
+        request: {
+          operationId,
+          approved: true,
+          approvalDigest: preview.approvalDigest ?? ''
+        }
+      })
+      setManualPakBatchInstallState({
+        kind: 'result',
+        response: parseManualPakBatchInstallResponse(raw)
+      })
+    } catch (error: unknown) {
+      setManualPakBatchInstallState({ kind: 'failure', message: errorMessage(error) })
+    }
+  }
+
+  const prepareManualPakBatchUninstall = async (): Promise<void> => {
+    if (manualPakBatchUninstallRefs.size < 2 || manualPakBatchUninstallState.kind !== 'idle') return
+    setManualPakBatchUninstallState({ kind: 'preparing' })
+    setManualPakBatchUninstallApproved(false)
+    try {
+      const raw = await invoke<unknown>('prepare_manual_pak_batch_uninstall', {
+        request: { managedInstallRefs: [...manualPakBatchUninstallRefs] }
+      })
+      setManualPakBatchUninstallState({
+        kind: 'result',
+        response: parseManualPakBatchUninstallResponse(raw)
+      })
+    } catch (error: unknown) {
+      setManualPakBatchUninstallState({ kind: 'failure', message: errorMessage(error) })
+    }
+  }
+
+  const executeManualPakBatchUninstall = async (operationId: string): Promise<void> => {
+    if (manualPakBatchUninstallState.kind !== 'result') return
+    const preview = manualPakBatchUninstallState.response
+    setManualPakBatchUninstallState({ kind: 'executing', response: preview })
+    try {
+      const raw = await invoke<unknown>('execute_manual_pak_batch_uninstall', {
+        request: {
+          operationId,
+          approved: true,
+          approvalDigest: preview.approvalDigest ?? ''
+        }
+      })
+      setManualPakBatchUninstallState({
+        kind: 'result',
+        response: parseManualPakBatchUninstallResponse(raw)
+      })
+    } catch (error: unknown) {
+      setManualPakBatchUninstallState({ kind: 'failure', message: errorMessage(error) })
+    }
+  }
+
   const prepareManualPakUninstall = async (): Promise<void> => {
     if (
       manualPakInstallState.kind !== 'result' ||
@@ -1203,6 +1333,33 @@ function App(): JSX.Element {
         : result.inventory.items.filter((item) => isBatchEligible(item, manualPakBatchAction)),
     [manualPakBatchAction, result]
   )
+  const manualPakBatchUninstallCandidates = useMemo((): readonly { ref: string; label: string }[] => {
+    const candidates: { ref: string; label: string }[] = []
+    if (
+      manualPakInstallState.kind === 'result' &&
+      manualPakInstallState.response.status === 'committed' &&
+      manualPakInstallState.response.operationId !== null &&
+      manualPakInstallState.response.destinationRef !== null
+    ) {
+      candidates.push({
+        ref: manualPakInstallState.response.operationId,
+        label: `PM-12A · ${manualPakInstallState.response.destinationRef}`
+      })
+    }
+    if (
+      manualPakBatchInstallState.kind === 'result' &&
+      manualPakBatchInstallState.response.status === 'committed' &&
+      manualPakBatchInstallState.response.operationId !== null
+    ) {
+      manualPakBatchInstallState.response.targets.forEach((target, index) => {
+        candidates.push({
+          ref: `${manualPakBatchInstallState.response.operationId}#${index}`,
+          label: `PM-14 · ${target.destinationRef}`
+        })
+      })
+    }
+    return candidates
+  }, [manualPakBatchInstallState, manualPakInstallState])
   const toggleManualPakBatchSelection = (itemId: string): void => {
     setManualPakBatchSelectedIds((current) => {
       const next = new Set(current)
@@ -2079,6 +2236,177 @@ function App(): JSX.Element {
                         <p>Status: {manualPakUninstallState.response.status}</p>
                       </div>
                     )}
+                  </div>
+                )}
+              </section>
+              <section className="manual-pak-install" aria-labelledby="manual-pak-batch-install-title">
+                <p className="section-kicker">PM-14 Batch Manual PAK Install</p>
+                <h3 id="manual-pak-batch-install-title">複数のManual PAKを一括インストール</h3>
+                <div className="manual-pak-install-actions">
+                  <button type="button" onClick={() => void chooseManualPakBatchInstallSources()}>
+                    複数PAKを選択
+                  </button>
+                  <span>{manualPakBatchInstallSources.length}件選択中（2〜64件）</span>
+                  <button
+                    type="button"
+                    disabled={
+                      manualPakBatchInstallSources.length < 2 ||
+                      manualPakBatchInstallState.kind === 'preparing'
+                    }
+                    onClick={() => void prepareManualPakBatchInstall()}
+                  >
+                    Preview
+                  </button>
+                </div>
+                {manualPakBatchInstallState.kind === 'preparing' && <p>一括対象を検証中…</p>}
+                {manualPakBatchInstallState.kind === 'failure' && (
+                  <p>{manualPakBatchInstallState.message}</p>
+                )}
+                {(manualPakBatchInstallState.kind === 'result' ||
+                  manualPakBatchInstallState.kind === 'executing') && (
+                  <div className="manual-pak-install-preview">
+                    <p>
+                      対象: {manualPakBatchInstallState.response.selectedCount}件 · Backup:{' '}
+                      {manualPakBatchInstallState.response.backupVerifiedCount}件 · Published:{' '}
+                      {manualPakBatchInstallState.response.publishedCount}件
+                    </p>
+                    <ul>
+                      {manualPakBatchInstallState.response.targets.map((target) => (
+                        <li key={`${target.sourceRef}-${target.destinationRef}`}>
+                          <code>{target.sourceRef}</code> → <code>{target.destinationRef}</code>
+                        </li>
+                      ))}
+                    </ul>
+                    {manualPakBatchInstallState.response.blockers.length > 0 && (
+                      <p>
+                        Blockers: {manualPakBatchInstallState.response.blockers.join(', ')}
+                      </p>
+                    )}
+                    {manualPakBatchInstallState.response.approvalRequired &&
+                      manualPakBatchInstallState.response.operationId !== null &&
+                      manualPakBatchInstallState.response.approvalDigest !== null && (
+                        <button
+                          type="button"
+                          disabled={manualPakBatchInstallState.kind === 'executing'}
+                          onClick={() =>
+                            void executeManualPakBatchInstall(
+                              manualPakBatchInstallState.response.operationId ?? ''
+                            )
+                          }
+                        >
+                          exact対象を明示Approvalして実行
+                        </button>
+                      )}
+                    {manualPakBatchInstallState.response.status === 'committed' && (
+                      <p>一括インストール完了。fresh rescan required（backup/journalは保持）</p>
+                    )}
+                    {manualPakBatchInstallState.response.status === 'recovery-required' && (
+                      <p>Recovery required。解決するまで他のmutationはブロックされます。</p>
+                    )}
+                    <p>Status: {manualPakBatchInstallState.response.status}</p>
+                  </div>
+                )}
+              </section>
+              <section className="manual-pak-install" aria-labelledby="manual-pak-batch-uninstall-title">
+                <p className="section-kicker">PM-15 Batch Manual PAK Uninstall</p>
+                <h3 id="manual-pak-batch-uninstall-title">PalGuard管理済みManual PAKを一括アンインストール</h3>
+                <p className="manual-pak-plan-safety">
+                  選択できるのは、この画面で確認できるPM-12A/PM-14 committed provenanceだけです。
+                  inventory・ファイル名・.pak.disabledは削除権限になりません。
+                </p>
+                {manualPakBatchUninstallCandidates.length === 0 ? (
+                  <p>committedな管理済みinstallがありません。</p>
+                ) : (
+                  <>
+                    <fieldset>
+                      <legend>managed installs（2〜64件）</legend>
+                      {manualPakBatchUninstallCandidates.map((candidate) => (
+                        <label key={candidate.ref}>
+                          <input
+                            type="checkbox"
+                            checked={manualPakBatchUninstallRefs.has(candidate.ref)}
+                            disabled={manualPakBatchUninstallState.kind !== 'idle'}
+                            onChange={() => {
+                              setManualPakBatchUninstallRefs((current) => {
+                                const next = new Set(current)
+                                if (next.has(candidate.ref)) next.delete(candidate.ref)
+                                else if (next.size < 64) next.add(candidate.ref)
+                                return next
+                              })
+                            }}
+                          />{' '}
+                          {candidate.label}
+                        </label>
+                      ))}
+                    </fieldset>
+                    <p>選択中: {manualPakBatchUninstallRefs.size}件</p>
+                    <button
+                      type="button"
+                      disabled={
+                        manualPakBatchUninstallRefs.size < 2 ||
+                        manualPakBatchUninstallState.kind !== 'idle'
+                      }
+                      onClick={() => void prepareManualPakBatchUninstall()}
+                    >
+                      Preview
+                    </button>
+                  </>
+                )}
+                {manualPakBatchUninstallState.kind === 'preparing' && <p>exact対象を再検証中…</p>}
+                {manualPakBatchUninstallState.kind === 'failure' && (
+                  <p>{manualPakBatchUninstallState.message}</p>
+                )}
+                {(manualPakBatchUninstallState.kind === 'result' ||
+                  manualPakBatchUninstallState.kind === 'executing') && (
+                  <div className="manual-pak-install-preview">
+                    <p>
+                      対象: {manualPakBatchUninstallState.response.selectedCount}件 · Backup:{' '}
+                      {manualPakBatchUninstallState.response.backupVerifiedCount}件 · Deleted:{' '}
+                      {manualPakBatchUninstallState.response.deletedCount}件
+                    </p>
+                    <ul>
+                      {manualPakBatchUninstallState.response.targets.map((target) => (
+                        <li key={target.provenanceRef}>
+                          <code>{target.provenanceRef}</code> → <code>{target.targetRef}</code> ·{' '}
+                          {target.targetSize} bytes · <code>{target.targetSha256}</code> · Backup予定:{' '}
+                          {target.backupPlanned ? 'あり' : '未確定'}
+                        </li>
+                      ))}
+                    </ul>
+                    {manualPakBatchUninstallState.response.blockers.length > 0 && (
+                      <p>Blockers: {manualPakBatchUninstallState.response.blockers.join(', ')}</p>
+                    )}
+                    {manualPakBatchUninstallState.response.approvalRequired &&
+                      manualPakBatchUninstallState.response.operationId !== null &&
+                      manualPakBatchUninstallState.response.approvalDigest !== null && (
+                        <>
+                          <label className="manual-pak-approval">
+                            <input
+                              type="checkbox"
+                              checked={manualPakBatchUninstallApproved}
+                              onChange={(event) => setManualPakBatchUninstallApproved(event.target.checked)}
+                            />{' '}
+                            表示されたexact対象全件をbackup後に削除することを確認しました
+                          </label>
+                          <button
+                            type="button"
+                            disabled={!manualPakBatchUninstallApproved || manualPakBatchUninstallState.kind === 'executing'}
+                            onClick={() =>
+                              void executeManualPakBatchUninstall(
+                                manualPakBatchUninstallState.response.operationId ?? ''
+                              )
+                            }
+                          >
+                            exact対象を明示Approvalして実行
+                          </button>
+                        </>
+                      )}
+                    {(manualPakBatchUninstallState.response.status === 'committed' ||
+                      manualPakBatchUninstallState.response.status === 'rolled-back' ||
+                      manualPakBatchUninstallState.response.status === 'recovery-completed') && (
+                      <p>完了後はfresh rescan required。backup/journalは保持されます。</p>
+                    )}
+                    <p>Status: {manualPakBatchUninstallState.response.status}</p>
                   </div>
                 )}
               </section>
