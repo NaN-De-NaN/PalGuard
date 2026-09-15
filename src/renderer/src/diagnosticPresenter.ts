@@ -82,8 +82,10 @@ export const statusLabels: Readonly<Record<string, string>> = {
 
 export const relationshipLabels: Readonly<Record<string, string>> = {
   REQUIRES: '前提候補',
-  OVERLAP_CANDIDATE: '重複・競合候補の根拠',
-  UNRESOLVED_RELATION: '関係を確定できません'
+  OVERLAP_CANDIDATE: '重複・競合候補',
+  UNRESOLVED_RELATION: '関係を確定できません',
+  LOAD_ORDER_BEFORE: '明示されたロード順候補（前）',
+  LOAD_ORDER_AFTER: '明示されたロード順候補（後）'
 }
 
 export const relationshipStatusLabels: Readonly<Record<string, string>> = {
@@ -97,6 +99,26 @@ export interface PresentedDiagnostic {
   readonly title: string
   readonly description: string
   readonly tone: 'info' | 'attention' | 'problem'
+}
+
+export type RelationshipPresentationState = 'confirmed' | 'attention' | 'unconfirmed'
+
+export interface PresentedRelationshipSummary {
+  readonly key: string
+  readonly relation: string
+  readonly sourceLabel: string
+  readonly targetLabel: string
+  readonly state: RelationshipPresentationState
+  readonly relationships: readonly RelationshipEvidence[]
+}
+
+export interface PresentedUnknownItemExplanation {
+  readonly title: string
+  readonly description: string
+  readonly boundary: string
+  readonly action: string
+  readonly unverified: readonly string[]
+  readonly evidenceNote: string
 }
 
 const diagnosticCopy: Readonly<Record<string, Omit<PresentedDiagnostic, 'code'>>> = {
@@ -133,6 +155,12 @@ const diagnosticCopy: Readonly<Record<string, Omit<PresentedDiagnostic, 'code'>>
   MISSING_PREREQUISITE_CANDIDATE: {
     title: '必要な候補を確認できませんでした',
     description: '関連する前提ファイルが観測範囲にありません。実行可否は判定していません。',
+    tone: 'attention'
+  },
+  MANUAL_PAK_STATE_COLLISION_CANDIDATE: {
+    title: '同じManual PAKの状態候補が重なっています',
+    description:
+      '同じManual PAK名について、有効状態候補と無効状態候補が同時に観測されています。PalGuardはどちらを使用すべきか自動では判断しません。',
     tone: 'attention'
   },
   ORDER_CONSTRAINT_CYCLE: {
@@ -175,6 +203,20 @@ export function presentTechnology(value: string): string {
   return technologyLabels[value] ?? value
 }
 
+export function presentUnknownItemExplanation(
+  item: InventoryItem
+): PresentedUnknownItemExplanation | undefined {
+  if (item.technologyCandidate !== 'unknown') return undefined
+  return {
+    title: '未分類',
+    description: 'PalGuardでは、この項目の種類を特定できませんでした。',
+    boundary: 'これは、異常・競合・破損・削除対象という判定ではありません。',
+    action: 'この項目だけを理由にファイルを変更・削除する必要はありません。',
+    unverified: ['ファイルの役割', '所有関係', '正常動作', '互換性'],
+    evidenceNote: '観測されたパスや既存の根拠は技術詳細に保持しています。'
+  }
+}
+
 export function presentStatus(value: string): string {
   return statusLabels[value] ?? value
 }
@@ -185,6 +227,255 @@ export function presentRelationshipRelation(value: string): string {
 
 export function presentRelationshipStatus(value: string): string {
   return relationshipStatusLabels[value] ?? value
+}
+
+function normalizedPath(value: string): string {
+  return value.replaceAll('/', '\\').toLocaleLowerCase()
+}
+
+function basename(value: string): string {
+  const segments = value.split(/[\\/]/)
+  return segments[segments.length - 1] ?? value
+}
+
+function stripPakSuffix(value: string): string {
+  return value.replace(/\.pak(?:\.disabled)?$/i, '')
+}
+
+export function presentInventoryItemName(item: InventoryItem): string {
+  const path = item.relativePath.replaceAll('/', '\\')
+  if (item.technologyCandidate === 'lua') {
+    const match = path.match(/\\mods\\([^\\]+)\\scripts\\main\.lua$/i)
+    if (match?.[1] !== undefined) return match[1]
+  }
+  if (item.technologyCandidate === 'ue4ss') return 'UE4SS'
+  if (item.technologyCandidate === 'palschema') return 'PalSchema'
+  if (item.technologyCandidate === 'manual-pak') return stripPakSuffix(basename(item.relativePath))
+  return stripPakSuffix(basename(item.relativePath)) || presentTechnology(item.technologyCandidate)
+}
+
+function isUe4ssReference(value: string, item: InventoryItem | undefined): boolean {
+  return (
+    item?.technologyCandidate === 'ue4ss' ||
+    normalizedPath(value).endsWith('\\ue4ss') ||
+    normalizedPath(value).includes('\\ue4ss\\')
+  )
+}
+
+export function presentRelationshipEndpoint(
+  reference: string,
+  items: readonly InventoryItem[]
+): string {
+  const item = items.find((candidate) => candidate.id === reference)
+  if (item !== undefined) return presentInventoryItemName(item)
+  const normalized = normalizedPath(reference)
+  if (isUe4ssReference(reference, item)) return 'UE4SS'
+  if (normalized.endsWith('\\membervariablelayout.ini')) return 'MemberVariableLayout.ini'
+  return stripPakSuffix(basename(reference)) || '関係先候補'
+}
+
+function relationshipSourceItem(
+  relationship: RelationshipEvidence,
+  items: readonly InventoryItem[]
+): InventoryItem | undefined {
+  return items.find((item) => item.id === relationship.sourceRef)
+}
+
+function relationshipTargetItem(
+  relationship: RelationshipEvidence,
+  items: readonly InventoryItem[]
+): InventoryItem | undefined {
+  return items.find((item) => item.id === relationship.targetRef)
+}
+
+export function presentRelationshipConclusion(
+  relationship: RelationshipEvidence,
+  items: readonly InventoryItem[] = []
+): string {
+  const targetItem = relationshipTargetItem(relationship, items)
+  if (relationship.relation === 'REQUIRES' && relationship.status === 'missing') {
+    const target = presentRelationshipEndpoint(relationship.targetRef, items)
+    return `${target}前提候補を確認できません`
+  }
+  if (relationship.relation === 'REQUIRES') {
+    const target = isUe4ssReference(relationship.targetRef, targetItem)
+      ? 'UE4SS'
+      : presentRelationshipEndpoint(relationship.targetRef, items)
+    return isUe4ssReference(relationship.targetRef, targetItem)
+      ? `前提ツール候補: ${target}`
+      : `前提候補: ${target}`
+  }
+  if (relationship.relation === 'OVERLAP_CANDIDATE') {
+    return '重複候補として確認しました。判定は保留しています'
+  }
+  return '関係を確定できません'
+}
+
+export function presentRelationshipAssessment(
+  relationship: RelationshipEvidence,
+  items: readonly InventoryItem[] = []
+): string {
+  if (relationship.relation === 'OVERLAP_CANDIDATE') {
+    return '同一スロットまたは重複候補として観測しました。判定は保留しています。'
+  }
+  if (relationship.relation === 'REQUIRES' && relationship.status === 'missing') {
+    const source = presentRelationshipEndpoint(relationship.sourceRef, items)
+    const target = presentRelationshipEndpoint(relationship.targetRef, items)
+    if (source === 'PalSchema' && target === 'UE4SS') {
+      return 'PalSchemaは確認できましたが、対応するcurrent UE4SS候補を確認できませんでした。壊れている・非互換とは判定していません。'
+    }
+    return `${source}の${target}前提候補を観測範囲で確認できませんでした。壊れている・非互換とは判定していません。`
+  }
+  if (relationship.relation === 'REQUIRES') {
+    const sourceItem = relationshipSourceItem(relationship, items)
+    const targetItem = relationshipTargetItem(relationship, items)
+    if (sourceItem?.technologyCandidate === 'lua' && isUe4ssReference(relationship.targetRef, targetItem)) {
+      return 'UE4SSの構造を確認しました。このLua MODとUE4SS候補が同じUE4SS環境内で確認されています。'
+    }
+    if (sourceItem?.technologyCandidate === 'palschema' && isUe4ssReference(relationship.targetRef, targetItem)) {
+      return 'PalSchemaとcurrent UE4SS候補が確認されています。'
+    }
+  }
+  if (relationship.relation === 'REQUIRES') {
+    return '構造上の前提候補として観測しました。'
+  }
+  return '関係の意味を確定せず、判定を保留しています。'
+}
+
+export function presentRelationshipUnverified(relationship: RelationshipEvidence): string {
+  if (relationship.relation === 'OVERLAP_CANDIDATE') {
+    return 'どちらが正しいか、実行時状態、競合の勝者、所有関係、互換性、削除や自動修正の可否は未確認です。'
+  }
+  return '実際の読み込み、正常動作、互換性、ロード順の方向、所有関係、自動修正の可否は未確認です。'
+}
+
+export function presentRelationshipDirection(
+  relationship: RelationshipEvidence,
+  items: readonly InventoryItem[]
+): string {
+  const source = presentRelationshipEndpoint(relationship.sourceRef, items)
+  const target = presentRelationshipEndpoint(relationship.targetRef, items)
+  if (relationship.relation === 'LOAD_ORDER_AFTER') return `${target} → ${source}`
+  if (
+    relationship.relation === 'OVERLAP_CANDIDATE' ||
+    relationship.relation === 'UNRESOLVED_RELATION'
+  ) {
+    return `${source} ↔ ${target}`
+  }
+  return `${source} → ${target}`
+}
+
+function relationshipPresentationState(
+  relationships: readonly RelationshipEvidence[]
+): RelationshipPresentationState {
+  const statuses = new Set(relationships.map((relationship) => relationship.status))
+  if (statuses.has('observed') && statuses.has('missing')) return 'attention'
+  if (statuses.size === 1 && statuses.has('observed')) return 'confirmed'
+  if (statuses.size === 1 && statuses.has('missing')) return 'unconfirmed'
+  return 'attention'
+}
+
+export function presentRelationshipSummaries(
+  relationships: readonly RelationshipEvidence[],
+  items: readonly InventoryItem[]
+): readonly PresentedRelationshipSummary[] {
+  const groups = new Map<string, RelationshipEvidence[]>()
+  for (const relationship of relationships) {
+    const sourceLabel = presentRelationshipEndpoint(relationship.sourceRef, items)
+    const targetLabel = presentRelationshipEndpoint(relationship.targetRef, items)
+    const key = `${relationship.relation}\u0000${sourceLabel}\u0000${targetLabel}`
+    const group = groups.get(key)
+    if (group === undefined) {
+      groups.set(key, [relationship])
+    } else {
+      group.push(relationship)
+    }
+  }
+
+  return [...groups.entries()].map(([key, grouped]) => {
+    const first = grouped[0]
+    const sourceLabel = presentRelationshipEndpoint(first?.sourceRef ?? '', items)
+    const targetLabel = presentRelationshipEndpoint(first?.targetRef ?? '', items)
+    return {
+      key,
+      relation: first?.relation ?? '',
+      sourceLabel,
+      targetLabel,
+      state: relationshipPresentationState(grouped),
+      relationships: grouped
+    }
+  })
+}
+
+export function presentRelationshipStateLabel(
+  state: RelationshipPresentationState
+): string {
+  if (state === 'confirmed') return '確認済み'
+  if (state === 'unconfirmed') return '未確認'
+  return '要確認'
+}
+
+function isMixedRelationshipSummary(summary: PresentedRelationshipSummary): boolean {
+  return (
+    summary.state === 'attention' &&
+    summary.relationships.some((relationship) => relationship.status === 'observed') &&
+    summary.relationships.some((relationship) => relationship.status === 'missing')
+  )
+}
+
+export function presentRelationshipSummaryConclusion(
+  summary: PresentedRelationshipSummary
+): string {
+  if (isMixedRelationshipSummary(summary)) {
+    return '要確認 — 観測結果が一致していません'
+  }
+  if (summary.state === 'confirmed') return `${summary.targetLabel}との関係を確認しました`
+  if (summary.state === 'unconfirmed') return `${summary.targetLabel}との関係を確認できません`
+  return `${summary.targetLabel}との関係は要確認です`
+}
+
+export function presentRelationshipSummaryAssessment(
+  summary: PresentedRelationshipSummary
+): string {
+  if (isMixedRelationshipSummary(summary)) {
+    return `${summary.targetLabel}との関係について、確認できた情報と確認できなかった情報があります。`
+  }
+  if (summary.relation === 'OVERLAP_CANDIDATE') {
+    return '重複候補として観測しました。競合かどうかは判定していません。'
+  }
+  if (summary.state === 'confirmed') {
+    return '構造上の前提候補を観測しました。実行時の動作や互換性は判定していません。'
+  }
+  if (summary.state === 'unconfirmed') {
+    return 'この観測範囲では必要候補を確認できませんでした。壊れている・非互換とは判定していません。'
+  }
+  return '関係の意味を確定せず、判定を保留しています。'
+}
+
+export function presentRelationshipSummaryAction(
+  summary: PresentedRelationshipSummary
+): string {
+  if (summary.state === 'confirmed') {
+    return 'この関係だけを理由に設定を変更する必要はありません。\n実際の読み込み、正常動作、互換性は別途未確認です。'
+  }
+  return 'この診断だけを根拠にMODやUE4SSを変更しないでください。\nまずPalGuardの観測結果を確認してください。'
+}
+
+export function presentRelationshipSummaryUnverified(
+  summary: PresentedRelationshipSummary
+): string {
+  if (isMixedRelationshipSummary(summary)) {
+    return '実際の読み込み、正常動作、互換性、ロード順は未確認です。'
+  }
+  return presentRelationshipUnverified(summary.relationships[0] ?? {
+    id: summary.key,
+    relation: summary.relation,
+    sourceRef: summary.sourceLabel,
+    targetRef: summary.targetLabel,
+    status: 'unresolved',
+    evidenceSummary: '',
+    diagnostics: []
+  })
 }
 
 export function inventoryEmptyMessage(totalItems: number, filteredItems: number): string {

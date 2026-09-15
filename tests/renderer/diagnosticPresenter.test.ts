@@ -4,10 +4,22 @@ import {
   collectDiagnostics,
   humanizeScanError,
   inventoryEmptyMessage,
+  presentInventoryItemName,
+  presentRelationshipConclusion,
+  presentRelationshipDirection,
+  presentRelationshipEndpoint,
+  presentRelationshipAssessment,
   presentRelationshipRelation,
   presentRelationshipStatus,
+  presentRelationshipStateLabel,
+  presentRelationshipSummaries,
+  presentRelationshipSummaryAction,
+  presentRelationshipSummaryAssessment,
+  presentRelationshipSummaryConclusion,
+  presentRelationshipUnverified,
   presentStatus,
   presentTechnology,
+  presentUnknownItemExplanation,
   type ScanResult
 } from '../../src/renderer/src/diagnosticPresenter.ts'
 
@@ -31,7 +43,8 @@ test('presents all important diagnostic states without dropping technical codes'
       'DUPLICATE_LOADER_CANDIDATE',
       'MALFORMED_LAYOUT',
       'UNKNOWN',
-      'WORKSHOP_REAL_PATH_REQUIRES_NEW_READ_SCOPE'
+      'WORKSHOP_REAL_PATH_REQUIRES_NEW_READ_SCOPE',
+      'MANUAL_PAK_STATE_COLLISION_CANDIDATE'
     ]
   })
   const diagnostics = collectDiagnostics(result)
@@ -41,6 +54,9 @@ test('presents all important diagnostic states without dropping technical codes'
   )
   assert.ok(diagnostics.every((diagnostic) => diagnostic.title.length > 0))
   assert.ok(diagnostics.some((diagnostic) => diagnostic.description.includes('Workshop')))
+  assert.ok(
+    diagnostics.some((diagnostic) => diagnostic.code === 'MANUAL_PAK_STATE_COLLISION_CANDIDATE')
+  )
 })
 
 test('keeps an empty successful scan distinct from a partial or failed scan', () => {
@@ -107,13 +123,214 @@ test('translates technology, status, and backend errors for the UI', () => {
   })
 })
 
+test('explains unknown items without promoting path evidence into ownership or safety', () => {
+  const item = {
+    id: 'unknown:pal\\binaries\\win64\\ue4ss\\mods\\consolecommandsmod\\scripts\\set.lua',
+    technologyCandidate: 'unknown',
+    relativePath: 'Pal\\Binaries\\Win64\\UE4SS\\Mods\\ConsoleCommandsMod\\Scripts\\set.lua',
+    kind: 'file',
+    validationState: 'unknown',
+    evidenceSummary: 'unknown candidate observed at bounded path',
+    diagnostics: ['UNKNOWN']
+  } as const
+
+  const explanation = presentUnknownItemExplanation(item)
+  assert.ok(explanation)
+  assert.equal(explanation.title, '未分類')
+  assert.match(explanation.description, /種類を特定できませんでした/)
+  assert.match(explanation.boundary, /異常・競合・破損・削除対象という判定ではありません/)
+  assert.match(explanation.action, /変更・削除する必要はありません/)
+  assert.deepEqual(explanation.unverified, ['ファイルの役割', '所有関係', '正常動作', '互換性'])
+  assert.match(explanation.evidenceNote, /技術詳細に保持/)
+  const copy = Object.values(explanation).join(' ')
+  assert.doesNotMatch(
+    copy,
+    /問題なし|安全です|正常です|互換です|競合なし|削除可能|不要ファイル|残骸|壊れている|再インストールしてください|削除してください|無効化してください|SAFE_TO_DELETE|SAFE|COMPATIBLE|NO_CONFLICT/
+  )
+  assert.doesNotMatch(copy, /ConsoleCommandsMod|補助ファイル|所有しています/)
+  assert.equal(
+    item.relativePath,
+    'Pal\\Binaries\\Win64\\UE4SS\\Mods\\ConsoleCommandsMod\\Scripts\\set.lua'
+  )
+  assert.equal(
+    item.id,
+    'unknown:pal\\binaries\\win64\\ue4ss\\mods\\consolecommandsmod\\scripts\\set.lua'
+  )
+  assert.deepEqual(item.diagnostics, ['UNKNOWN'])
+})
+
 test('presents relationship classes and evidence states without conflict claims', () => {
   assert.equal(presentRelationshipRelation('REQUIRES'), '前提候補')
-  assert.equal(presentRelationshipRelation('OVERLAP_CANDIDATE'), '重複・競合候補の根拠')
+  assert.equal(presentRelationshipRelation('OVERLAP_CANDIDATE'), '重複・競合候補')
   assert.equal(presentRelationshipRelation('UNRESOLVED_RELATION'), '関係を確定できません')
+  assert.equal(presentRelationshipRelation('LOAD_ORDER_BEFORE'), '明示されたロード順候補（前）')
   assert.equal(presentRelationshipStatus('observed'), '根拠を確認')
   assert.equal(presentRelationshipStatus('missing'), '必要候補を未確認')
   assert.equal(presentRelationshipStatus('unresolved'), '判定保留')
+})
+
+test('presents relationship assessment and unverified boundaries for human review', () => {
+  const requires = {
+    id: 'requires-1',
+    relation: 'REQUIRES',
+    sourceRef: 'lua:example',
+    targetRef: 'ue4ss:current',
+    status: 'observed',
+    evidenceSummary: 'structural evidence',
+    diagnostics: []
+  } as const
+  const collision = {
+    ...requires,
+    relation: 'OVERLAP_CANDIDATE',
+    status: 'unresolved'
+  } as const
+
+  assert.match(presentRelationshipAssessment(requires), /前提候補/)
+  assert.match(presentRelationshipUnverified(requires), /実際の読み込み/)
+  assert.match(presentRelationshipAssessment(collision), /判定は保留/)
+  assert.match(presentRelationshipUnverified(collision), /競合の勝者/)
+})
+
+test('presents deterministic human relationship labels from inventory items', () => {
+  const items = [
+    {
+      id: 'lua:pal\\binaries\\win64\\ue4ss\\mods\\MonsterPouchAdjustment\\scripts\\main.lua',
+      technologyCandidate: 'lua',
+      relativePath: 'Pal\\Binaries\\Win64\\ue4ss\\Mods\\MonsterPouchAdjustment\\Scripts\\main.lua',
+      kind: 'file',
+      validationState: 'structurally-observed',
+      evidenceSummary: 'observed',
+      diagnostics: []
+    },
+    {
+      id: 'ue4ss:pal\\binaries\\win64\\ue4ss',
+      technologyCandidate: 'ue4ss',
+      relativePath: 'Pal\\Binaries\\Win64\\ue4ss',
+      kind: 'directory',
+      validationState: 'structurally-observed',
+      evidenceSummary: 'observed',
+      diagnostics: []
+    }
+  ] as const
+  const relationship = {
+    id: 'requires:lua:ue4ss',
+    relation: 'REQUIRES',
+    sourceRef: items[0].id,
+    targetRef: items[1].id,
+    status: 'observed',
+    evidenceSummary: 'backend English evidence',
+    diagnostics: []
+  } as const
+
+  assert.equal(presentInventoryItemName(items[0]), 'MonsterPouchAdjustment')
+  assert.equal(presentRelationshipEndpoint(relationship.targetRef, items), 'UE4SS')
+  assert.equal(presentRelationshipConclusion(relationship, items), '前提ツール候補: UE4SS')
+  assert.match(presentRelationshipAssessment(relationship, items), /UE4SSの構造を確認しました/)
+  assert.equal(presentRelationshipDirection(relationship, items), 'MonsterPouchAdjustment → UE4SS')
+})
+
+test('explains a missing current UE4SS candidate without inferring incompatibility', () => {
+  const palschema = {
+    id: 'palschema:pal\\binaries\\win64\\ue4ss\\mods\\palschema',
+    technologyCandidate: 'palschema',
+    relativePath: 'Pal\\Binaries\\Win64\\ue4ss\\Mods\\PalSchema',
+    kind: 'directory',
+    validationState: 'structurally-observed',
+    evidenceSummary: 'observed',
+    diagnostics: []
+  } as const
+  const relationship = {
+    id: 'requires:palschema:pal\\binaries\\win64\\ue4ss',
+    relation: 'REQUIRES',
+    sourceRef: palschema.id,
+    targetRef: 'Pal\\Binaries\\Win64\\ue4ss',
+    status: 'missing',
+    evidenceSummary: 'backend English evidence',
+    diagnostics: ['MISSING_PREREQUISITE_CANDIDATE']
+  } as const
+
+  assert.equal(presentRelationshipEndpoint(relationship.targetRef, [palschema]), 'UE4SS')
+  assert.equal(presentRelationshipConclusion(relationship, [palschema]), 'UE4SS前提候補を確認できません')
+  assert.match(
+    presentRelationshipAssessment(relationship, [palschema]),
+    /壊れている・非互換とは判定していません/
+  )
+})
+
+test('groups matching observed and missing relationship evidence into one attention summary', () => {
+  const items = [
+    {
+      id: 'palschema:item',
+      technologyCandidate: 'palschema',
+      relativePath: 'Pal\\Binaries\\Win64\\ue4ss\\Mods\\PalSchema',
+      kind: 'directory',
+      validationState: 'structurally-observed',
+      evidenceSummary: 'observed',
+      diagnostics: []
+    }
+  ] as const
+  const relationships = [
+    {
+      id: 'observed',
+      relation: 'REQUIRES',
+      sourceRef: 'palschema:item',
+      targetRef: 'Pal\\Binaries\\Win64\\ue4ss',
+      status: 'observed',
+      evidenceSummary: 'observed evidence',
+      diagnostics: []
+    },
+    {
+      id: 'missing',
+      relation: 'REQUIRES',
+      sourceRef: 'palschema:item',
+      targetRef: 'UE4SS',
+      status: 'missing',
+      evidenceSummary: 'missing evidence',
+      diagnostics: ['MISSING_PREREQUISITE_CANDIDATE']
+    }
+  ] as const
+
+  const summaries = presentRelationshipSummaries(relationships, items)
+  assert.equal(summaries.length, 1)
+  const summary = summaries[0]
+  assert.ok(summary)
+  assert.equal(presentRelationshipStateLabel(summary.state), '要確認')
+  assert.equal(presentRelationshipSummaryConclusion(summary), '要確認 — 観測結果が一致していません')
+  assert.match(presentRelationshipSummaryAssessment(summary), /確認できた情報と確認できなかった情報/)
+  assert.match(presentRelationshipSummaryAction(summary), /変更しないでください/)
+  assert.deepEqual(summary.relationships, relationships)
+})
+
+test('keeps confirmed and unconfirmed states distinct and uses read-only next actions', () => {
+  const relationships = [
+    {
+      id: 'confirmed',
+      relation: 'REQUIRES',
+      sourceRef: 'Lua',
+      targetRef: 'UE4SS',
+      status: 'observed',
+      evidenceSummary: 'observed evidence',
+      diagnostics: []
+    },
+    {
+      id: 'unconfirmed',
+      relation: 'REQUIRES',
+      sourceRef: 'PalSchema',
+      targetRef: 'UE4SS',
+      status: 'missing',
+      evidenceSummary: 'missing evidence',
+      diagnostics: []
+    }
+  ] as const
+  const summaries = presentRelationshipSummaries(relationships, [])
+  assert.equal(summaries.length, 2)
+  assert.equal(presentRelationshipStateLabel(summaries[0].state), '確認済み')
+  assert.match(presentRelationshipSummaryAction(summaries[0]), /設定を変更する必要はありません/)
+  assert.equal(presentRelationshipStateLabel(summaries[1].state), '未確認')
+  assert.match(presentRelationshipSummaryAction(summaries[1]), /MODやUE4SSを変更しないでください/)
+  for (const summary of summaries) {
+    assert.doesNotMatch(presentRelationshipSummaryAction(summary), /削除|再インストール|順番に変更|修復/)
+  }
 })
 
 test('presents derived load-order cycle diagnostics with explanatory copy', () => {
@@ -145,7 +362,7 @@ test('presents derived load-order cycle diagnostics with explanatory copy', () =
       relationships: [
         {
           id: 'a-requires-b',
-          relation: 'REQUIRES',
+          relation: 'LOAD_ORDER_AFTER',
           sourceRef: 'A',
           targetRef: 'B',
           status: 'observed',
@@ -154,7 +371,7 @@ test('presents derived load-order cycle diagnostics with explanatory copy', () =
         },
         {
           id: 'b-requires-a',
-          relation: 'REQUIRES',
+          relation: 'LOAD_ORDER_AFTER',
           sourceRef: 'B',
           targetRef: 'A',
           status: 'observed',

@@ -7,13 +7,19 @@ import {
   humanizeScanError,
   inventoryEmptyMessage,
   presentDiagnostic,
-  presentRelationshipRelation,
-  presentRelationshipStatus,
+  presentRelationshipDirection,
+  presentRelationshipEndpoint,
+  presentRelationshipStateLabel,
+  presentRelationshipSummaries,
+  presentRelationshipSummaryAction,
+  presentRelationshipSummaryAssessment,
+  presentRelationshipSummaryConclusion,
+  presentRelationshipSummaryUnverified,
   presentStatus,
   presentTechnology,
+  presentUnknownItemExplanation,
   type DetectorResult,
   type InventoryItem,
-  type RelationshipEvidence,
   type ScanResult
 } from './diagnosticPresenter'
 import { renderDiagnosticReportJson, renderDiagnosticReportMarkdown } from './reportExporter'
@@ -433,6 +439,7 @@ function InventoryRow({
   readonly onExecute: (operationId: string) => void
 }): JSX.Element {
   const itemDiagnostics = item.diagnostics.map(presentDiagnostic)
+  const unknownExplanation = presentUnknownItemExplanation(item)
   return (
     <li className="inventory-row">
       <div className="inventory-row-main">
@@ -445,13 +452,30 @@ function InventoryRow({
               onChange={onSelect}
             />
           )}
-          <strong>{item.id}</strong>
-          <span className="technology-pill">{presentTechnology(item.technologyCandidate)}</span>
+          <strong>{unknownExplanation?.title ?? item.id}</strong>
+          {unknownExplanation === undefined && (
+            <span className="technology-pill">{presentTechnology(item.technologyCandidate)}</span>
+          )}
         </div>
-        <span className={`status-pill status-${item.validationState}`}>
-          {presentStatus(item.validationState)}
-        </span>
+        {unknownExplanation === undefined && (
+          <span className={`status-pill status-${item.validationState}`}>
+            {presentStatus(item.validationState)}
+          </span>
+        )}
       </div>
+      {unknownExplanation !== undefined && (
+        <div className="unknown-item-explanation">
+          <p>{unknownExplanation.description}</p>
+          <p>{unknownExplanation.boundary}</p>
+          <p>
+            <strong>今すること:</strong> {unknownExplanation.action}
+          </p>
+          <p>
+            <strong>まだ分からないこと:</strong> {unknownExplanation.unverified.join(' / ')}
+          </p>
+          <p className="unknown-item-evidence-note">{unknownExplanation.evidenceNote}</p>
+        </div>
+      )}
       <code className="inventory-path">{item.relativePath}</code>
       {canPreview && (
         <button
@@ -474,8 +498,14 @@ function InventoryRow({
         </div>
       )}
       <details className="item-details">
-        <summary>詳細を見る</summary>
+        <summary>{unknownExplanation === undefined ? '詳細を見る' : '▶ 詳細を見る'}</summary>
         <dl>
+          <div>
+            <dt>観測ID</dt>
+            <dd>
+              <code>{item.id}</code>
+            </dd>
+          </div>
           <div>
             <dt>技術コード</dt>
             <dd>{item.technologyCandidate}</dd>
@@ -710,50 +740,83 @@ function DiagnosticCard({ code }: { readonly code: string }): JSX.Element {
 }
 
 function RelationshipRow({
-  relationship
+  summary,
+  items
 }: {
-  readonly relationship: RelationshipEvidence
+  readonly summary: ReturnType<typeof presentRelationshipSummaries>[number]
+  readonly items: readonly InventoryItem[]
 }): JSX.Element {
+  const relationship = summary.relationships[0]
+  const heading =
+    summary.relation === 'REQUIRES'
+      ? summary.sourceLabel
+      : relationship === undefined
+        ? `${summary.sourceLabel} ↔ ${summary.targetLabel}`
+        : presentRelationshipDirection(relationship, items)
+  const stateClass = `relationship-state-${summary.state}`
   return (
     <li className="relationship-row">
       <div className="relationship-row-heading">
-        <strong>{presentRelationshipRelation(relationship.relation)}</strong>
-        <span className={`status-pill relationship-status-${relationship.status}`}>
-          {presentRelationshipStatus(relationship.status)}
+        <strong>{heading}</strong>
+        <span className={`status-pill ${stateClass}`}>
+          {presentRelationshipStateLabel(summary.state)}
         </span>
       </div>
-      <dl className="relationship-details">
-        <div>
-          <dt>関係</dt>
-          <dd>{relationship.relation}</dd>
-        </div>
-        <div>
-          <dt>状態</dt>
-          <dd>{relationship.status}</dd>
-        </div>
-        <div>
-          <dt>From</dt>
-          <dd>
-            <code>{relationship.sourceRef}</code>
-          </dd>
-        </div>
-        <div>
-          <dt>To</dt>
-          <dd>
-            <code>{relationship.targetRef}</code>
-          </dd>
-        </div>
-        <div>
-          <dt>根拠</dt>
-          <dd>{relationship.evidenceSummary}</dd>
-        </div>
-        {relationship.diagnostics.length > 0 && (
-          <div>
-            <dt>関連診断</dt>
-            <dd>{relationship.diagnostics.join(', ')}</dd>
-          </div>
-        )}
-      </dl>
+      <p className="relationship-conclusion">
+        {presentRelationshipSummaryConclusion(summary)}
+      </p>
+      <p className="relationship-reason">
+        <strong>説明:</strong> {presentRelationshipSummaryAssessment(summary)}
+      </p>
+      <p className="relationship-unverified">
+        <strong>まだ分からないこと:</strong> {presentRelationshipSummaryUnverified(summary)}
+      </p>
+      <p className="relationship-action">
+        <strong>今すること:</strong>{' '}
+        {presentRelationshipSummaryAction(summary).split('\n').map((line, index) => (
+          <span key={line}>
+            {index > 0 && <br />}
+            {line}
+          </span>
+        ))}
+      </p>
+      <details className="relationship-technical-details">
+        <summary>▶ 技術詳細を見る ({summary.relationships.length}件)</summary>
+        {summary.relationships.map((relationshipDetail) => (
+          <dl className="relationship-details" key={relationshipDetail.id}>
+            <div>
+              <dt>関係</dt>
+              <dd>{relationshipDetail.relation}</dd>
+            </div>
+            <div>
+              <dt>状態</dt>
+              <dd>{relationshipDetail.status}</dd>
+            </div>
+            <div>
+              <dt>From</dt>
+              <dd><code>{relationshipDetail.sourceRef}</code></dd>
+            </div>
+            <div>
+              <dt>To</dt>
+              <dd><code>{relationshipDetail.targetRef}</code></dd>
+            </div>
+            <div>
+              <dt>根拠</dt>
+              <dd>{relationshipDetail.evidenceSummary}</dd>
+            </div>
+            <div>
+              <dt>関係ID</dt>
+              <dd><code>{relationshipDetail.id}</code></dd>
+            </div>
+            {relationshipDetail.diagnostics.length > 0 && (
+              <div>
+                <dt>関連診断</dt>
+                <dd>{relationshipDetail.diagnostics.join(', ')}</dd>
+              </div>
+            )}
+          </dl>
+        ))}
+      </details>
     </li>
   )
 }
@@ -1256,6 +1319,19 @@ function App(): JSX.Element {
     () => (result === undefined ? undefined : analyzeLoadOrder(result.inventory)),
     [result]
   )
+  const relationshipSummaries = useMemo(
+    () =>
+      result === undefined
+        ? []
+        : presentRelationshipSummaries(result.inventory.relationships, result.inventory.items),
+    [result]
+  )
+  const unresolvedRelationships =
+    result === undefined || loadOrderAnalysis === undefined
+      ? []
+      : loadOrderAnalysis.unresolvedRelationshipIds.map((relationshipId) =>
+          result.inventory.relationships.find((relationship) => relationship.id === relationshipId)
+        )
 
   const exportReport = async (format: ReportFormat): Promise<void> => {
     if (result === undefined || reportExport.kind === 'saving') return
@@ -1981,7 +2057,7 @@ function App(): JSX.Element {
                   <h2 id="relationships-title">依存・競合の根拠</h2>
                 </div>
                 <span className="relationship-count">
-                  {result.inventory.relationships.length}件
+                  {relationshipSummaries.length}件 / 根拠 {result.inventory.relationships.length}件
                 </span>
               </div>
               {result.inventory.relationships.length === 0 ? (
@@ -1990,13 +2066,17 @@ function App(): JSX.Element {
                 </p>
               ) : (
                 <ul className="relationship-list">
-                  {result.inventory.relationships.map((relationship) => (
-                    <RelationshipRow key={relationship.id} relationship={relationship} />
+                  {relationshipSummaries.map((summary) => (
+                    <RelationshipRow
+                      key={summary.key}
+                      summary={summary}
+                      items={result.inventory.items}
+                    />
                   ))}
                 </ul>
               )}
               <p className="relationship-safety-note">
-                表示内容は観測された関係の根拠です。互換性、実行時状態、競合の勝者は確定していません。
+                表示内容は観測された関係の根拠です。自動修正は行わず、勝者・互換性・実行時状態は確定していません。
               </p>
             </section>
 
@@ -2012,7 +2092,15 @@ function App(): JSX.Element {
                   </span>
                 </div>
                 <p className="load-order-status">
+                  状態: <strong>未確認</strong>
+                  <br />
                   現在の実ロード順: <strong>未観測</strong>
+                </p>
+                <p className="load-order-warning">
+                  現在の証拠だけではロード順の良否を判定できません。
+                </p>
+                <p className="relationship-action load-order-action">
+                  <strong>今すること:</strong> この診断だけを根拠にロード順を変更しないでください。
                 </p>
                 <div className="summary-grid load-order-summary">
                   <div>
@@ -2038,27 +2126,69 @@ function App(): JSX.Element {
                     <>
                       <h3 className="load-order-subheading">確定できる順序制約</h3>
                       <ul className="relationship-list load-order-constraint-list">
-                        {loadOrderAnalysis.hardConstraints.map((constraint) => (
+                        {loadOrderAnalysis.hardConstraints.map((constraint) => {
+                          const relationship = result.inventory.relationships.find(
+                            (candidate) => candidate.id === constraint.relationshipId
+                          )
+                          return (
                           <li className="relationship-row" key={constraint.relationshipId}>
                             <div className="relationship-row-heading">
-                              <strong>
-                                {constraint.beforeRef} → {constraint.afterRef}
-                              </strong>
+                              <strong>{
+                                relationship === undefined
+                                  ? `${presentRelationshipEndpoint(constraint.beforeRef, result.inventory.items)} → ${presentRelationshipEndpoint(constraint.afterRef, result.inventory.items)}`
+                                  : presentRelationshipDirection(relationship, result.inventory.items)
+                              }</strong>
                               <span className="status-pill relationship-status-observed">
-                                before → after
+                                確認済み
                               </span>
                             </div>
-                            <p className="relationship-safety-note">
-                              {constraint.evidenceSummary} ({constraint.relationshipId})
-                            </p>
+                            <p className="relationship-reason">明示された順序方向の候補です。</p>
+                            {relationship !== undefined && (
+                              <details className="relationship-technical-details">
+                                <summary>▶ 技術詳細を見る</summary>
+                                <dl className="relationship-details">
+                                  <div>
+                                    <dt>関係</dt>
+                                    <dd>{relationship.relation}</dd>
+                                  </div>
+                                  <div>
+                                    <dt>状態</dt>
+                                    <dd>{relationship.status}</dd>
+                                  </div>
+                                  <div>
+                                    <dt>From</dt>
+                                    <dd><code>{relationship.sourceRef}</code></dd>
+                                  </div>
+                                  <div>
+                                    <dt>To</dt>
+                                    <dd><code>{relationship.targetRef}</code></dd>
+                                  </div>
+                                  <div>
+                                    <dt>根拠</dt>
+                                    <dd>{relationship.evidenceSummary}</dd>
+                                  </div>
+                                  <div>
+                                    <dt>関係ID</dt>
+                                    <dd><code>{relationship.id}</code></dd>
+                                  </div>
+                                  {relationship.diagnostics.length > 0 && (
+                                    <div>
+                                      <dt>関連診断</dt>
+                                      <dd>{relationship.diagnostics.join(', ')}</dd>
+                                    </div>
+                                  )}
+                                </dl>
+                              </details>
+                            )}
                           </li>
-                        ))}
+                          )
+                        })}
                       </ul>
                       <h3 className="load-order-subheading">制約から導ける順序候補</h3>
                       <ol className="load-order-candidate">
                         {loadOrderAnalysis.orderCandidate.map((itemId) => (
                           <li key={itemId}>
-                            <code>{itemId}</code>
+                            {presentRelationshipEndpoint(itemId, result.inventory.items)}
                           </li>
                         ))}
                       </ol>
@@ -2082,19 +2212,31 @@ function App(): JSX.Element {
                   </p>
                 )}
                 {loadOrderAnalysis.unresolvedRelationshipIds.length > 0 && (
-                  <details className="load-order-unresolved">
-                    <summary>未解決の関係を表示</summary>
+                  <div className="load-order-unresolved">
+                    <h3 className="load-order-subheading">
+                      未解決の関係 {loadOrderAnalysis.unresolvedRelationshipIds.length}件
+                    </h3>
                     <ul>
-                      {loadOrderAnalysis.unresolvedRelationshipIds.map((relationshipId) => (
-                        <li key={relationshipId}>
-                          <code>{relationshipId}</code>
+                      {unresolvedRelationships.map((relationship, index) => (
+                        <li key={relationship?.id ?? loadOrderAnalysis.unresolvedRelationshipIds[index]}>
+                          {relationship === undefined
+                            ? '関係先候補を確認できません'
+                            : presentRelationshipDirection(relationship, result.inventory.items)}
                         </li>
                       ))}
                     </ul>
-                  </details>
+                    <details className="relationship-technical-details">
+                      <summary>▶ 技術詳細を見る</summary>
+                      <ul>
+                        {loadOrderAnalysis.unresolvedRelationshipIds.map((relationshipId) => (
+                          <li key={relationshipId}><code>{relationshipId}</code></li>
+                        ))}
+                      </ul>
+                    </details>
+                  </div>
                 )}
                 <p className="relationship-safety-note">
-                  この候補は確認できた順序制約に参加する項目だけを対象にしています。PalGuardは現在の実ロード順を観測していません。
+                  この候補は明示された方向性の根拠に参加する項目だけを対象にしています。前提候補の関係だけでは順序を決めません。PalGuardは現在の実ロード順を観測していません。
                 </p>
               </section>
             )}

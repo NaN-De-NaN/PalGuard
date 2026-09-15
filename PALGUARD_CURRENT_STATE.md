@@ -2,7 +2,7 @@
 
 - Repository: `NaN-De-NaN/PalGuard`
 - State type: Dynamic repository source of truth
-- Updated: 2026-09-13 (Asia/Tokyo)
+- Updated: 2026-09-15 (Asia/Tokyo)
 - Live Git verification required: Yes
 
 > This file intentionally summarizes the current actionable state. Historical Stage detail belongs in `docs/audits/` and Git history rather than accumulating indefinitely here.
@@ -10,7 +10,7 @@
 ## 1. Current Decision
 
 ```text
-Current Track: PM15_MANUAL_PAK_BATCH_UNINSTALL_IMPLEMENTATION_PASS / REAL_BATCH_UNINSTALL_PROOF_REQUIRED
+Current Track: PM16_FIX3_HUMAN_UI_REVIEW_PASS / PM-16 CLOSED
 Desktop Shell Decision: TAURI_2
 MVP Support Strategy: CURRENT_MAINTAINER_PC_FIRST
 Static Containment: ACTIVE_WITH_PM11_PM12A_PM12B_PM13_PM14_BOUNDED_WRITE / PM15_SYNTHETIC_ONLY
@@ -20,6 +20,31 @@ PM-12: CLOSED
 ```
 
 PM-12B is closed on the supplied exact real proof. Further lifecycle expansion remains operation-specific, explicitly authorized, backed up, verified, and fail-closed; save/user-data writes remain prohibited. The next PM-12 lifecycle operation has not been selected.
+
+## PM-16 — Evidence-Based Dependency / Conflict Candidate Diagnostics
+
+```text
+Result: PM16_FIX3_HUMAN_UI_REVIEW_PASS / PM-16 CLOSED
+Scope: existing InventoryResult.relationships and RelationshipEvidence only
+Dependency evidence: Lua -> exact matching UE4SS root; PalSchema -> current UE4SS candidate
+Existing evidence: PalSchema -> MemberVariableLayout.ini and UE4SS overlap preserved
+Conflict candidate: same-directory .pak + .pak.disabled logical-slot collision only
+Load order: generic REQUIRES is not directional; current order remains not-observed
+UI: relationship summaries use 確認済み / 要確認 / 未確認; mixed observed+missing evidence is grouped; UNKNOWN items explain unclassified/read-only boundaries; 今すること is read-only; raw evidence retained under 技術詳細; no repair control or winner assertion
+Real Environment Writes: NONE
+Save/User-data Writes: NONE
+Mutation Authority Added: NONE
+Commit / Push: NOT PERFORMED
+Human Review: PASS
+Relationship diagnostics: PASS
+Unknown explainability: PASS
+Load Order safety/readability: PASS
+Manual PAK collision: synthetic proof accepted / real collision not created
+Real Palworld Writes: 0
+Save/User-data Writes: 0
+```
+
+Focused renderer proof passed for UNKNOWN explainability, relationship state grouping/actionability, report preservation, and load-order boundaries. Typecheck, changed-scope ESLint, web build, and `git diff --check` passed. Full Tauri cargo validation was not run because this FIX3 changed no Rust production code; no PM-16 code failure was observed.
 
 ## 2. PM-11 — First Supported Write Operation
 

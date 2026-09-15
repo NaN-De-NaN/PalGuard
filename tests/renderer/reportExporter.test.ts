@@ -174,3 +174,33 @@ test('keeps the report authority ceiling and redacts absolute paths', () => {
   assert.match(serialized, /Pal\\\\Content\\\\Paks\\\\mystery\.pak/)
   assert.match(serialized, /bounded relationship evidence/)
 })
+
+test('preserves collision relationship evidence without asserting a winner or compatibility', () => {
+  const result = fixture()
+  const collisionResult: ScanResult = {
+    ...result,
+    inventory: {
+      ...result.inventory,
+      relationships: [
+        {
+          id: 'overlap:manual-pak:enabled:disabled',
+          relation: 'OVERLAP_CANDIDATE',
+          sourceRef: 'manual-pak:example.pak',
+          targetRef: 'manual-pak:example.pak.disabled',
+          status: 'unresolved',
+          evidenceSummary:
+            'The same manual PAK logical slot was observed in one directory in two states.',
+          diagnostics: ['MANUAL_PAK_STATE_COLLISION_CANDIDATE']
+        }
+      ]
+    }
+  }
+
+  const model = createDiagnosticReportModel(collisionResult, '2026-08-29T00:00:00.000Z')
+  const markdown = renderDiagnosticReportMarkdown(collisionResult, '2026-08-29T00:00:00.000Z')
+  assert.equal(model.scan.inventory.relationships[0]?.relation, 'OVERLAP_CANDIDATE')
+  assert.equal(model.scan.inventory.relationships[0]?.status, 'unresolved')
+  assert.match(markdown, /MANUAL_PAK_STATE_COLLISION_CANDIDATE/)
+  assert.doesNotMatch(markdown, /Conflict winner:\s*(?:true|confirmed)/i)
+  assert.doesNotMatch(markdown, /Compatibility:\s*(?:true|confirmed)/i)
+})

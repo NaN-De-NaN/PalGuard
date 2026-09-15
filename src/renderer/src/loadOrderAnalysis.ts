@@ -1,4 +1,4 @@
-import type { InventoryResult } from './diagnosticPresenter'
+import type { InventoryResult, RelationshipEvidence } from './diagnosticPresenter'
 
 export interface LoadOrderConstraint {
   readonly id: string
@@ -25,6 +25,19 @@ function compareConstraints(left: LoadOrderConstraint, right: LoadOrderConstrain
   )
 }
 
+function directionalRefs(relationship: RelationshipEvidence): {
+  readonly beforeRef: string
+  readonly afterRef: string
+} | undefined {
+  if (relationship.relation === 'LOAD_ORDER_BEFORE') {
+    return { beforeRef: relationship.sourceRef, afterRef: relationship.targetRef }
+  }
+  if (relationship.relation === 'LOAD_ORDER_AFTER') {
+    return { beforeRef: relationship.targetRef, afterRef: relationship.sourceRef }
+  }
+  return undefined
+}
+
 export function analyzeLoadOrder(
   inventory: Pick<InventoryResult, 'items' | 'relationships'>
 ): LoadOrderAnalysis {
@@ -33,17 +46,18 @@ export function analyzeLoadOrder(
   const unresolvedRelationshipIds: string[] = []
 
   for (const relationship of inventory.relationships) {
+    const refs = directionalRefs(relationship)
     const isHardConstraint =
-      relationship.relation === 'REQUIRES' &&
+      refs !== undefined &&
       relationship.status === 'observed' &&
-      itemIds.has(relationship.sourceRef) &&
-      itemIds.has(relationship.targetRef)
+      itemIds.has(refs.beforeRef) &&
+      itemIds.has(refs.afterRef)
 
     if (isHardConstraint) {
       hardConstraints.push({
-        id: `${relationship.targetRef}->${relationship.sourceRef}`,
-        beforeRef: relationship.targetRef,
-        afterRef: relationship.sourceRef,
+        id: `${refs.beforeRef}->${refs.afterRef}`,
+        beforeRef: refs.beforeRef,
+        afterRef: refs.afterRef,
         relationshipId: relationship.id,
         evidenceSummary: relationship.evidenceSummary
       })

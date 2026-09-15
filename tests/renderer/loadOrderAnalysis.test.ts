@@ -18,7 +18,7 @@ function item(id: string): InventoryItem {
 function relationship(overrides: Partial<RelationshipEvidence> = {}): RelationshipEvidence {
   return {
     id: 'relationship-1',
-    relation: 'REQUIRES',
+    relation: 'LOAD_ORDER_AFTER',
     sourceRef: 'A',
     targetRef: 'B',
     status: 'observed',
@@ -41,7 +41,7 @@ function inventory(
   }
 }
 
-test('turns an observed item-to-item REQUIRES into target-before-source', () => {
+test('turns explicit LOAD_ORDER_AFTER evidence into target-before-source', () => {
   const analysis = analyzeLoadOrder(inventory(['A', 'B'], [relationship()]))
 
   assert.deepEqual(analysis.hardConstraints, [
@@ -56,6 +56,18 @@ test('turns an observed item-to-item REQUIRES into target-before-source', () => 
   assert.deepEqual(analysis.orderCandidate, ['B', 'A'])
   assert.deepEqual(analysis.unresolvedRelationshipIds, [])
   assert.equal(analysis.currentOrderStatus, 'not-observed')
+})
+
+test('does not turn generic REQUIRES evidence into a load-order constraint', () => {
+  const analysis = analyzeLoadOrder(
+    inventory(['A', 'B'], [relationship({ relation: 'REQUIRES' })])
+  )
+
+  assert.deepEqual(analysis.hardConstraints, [])
+  assert.deepEqual(analysis.orderCandidate, [])
+  assert.deepEqual(analysis.unresolvedRelationshipIds, ['relationship-1'])
+  assert.equal(analysis.currentOrderStatus, 'not-observed')
+  assert.deepEqual(analysis.diagnostics, [])
 })
 
 test('keeps PalSchema-style locator prerequisites unresolved', () => {
