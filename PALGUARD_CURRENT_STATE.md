@@ -109,7 +109,7 @@ Failure Handling: IDENTITY-BOUND ROLLBACK / RECOVERY_REQUIRED
 Cross-operation Interlock: PM-11 / PM-12A / PM-12B / PM-13 / PM-14
 Save/User-data Writes: NONE
 Real Environment Writes: NONE
-Commit / Push: NOT PERFORMED
+Commit / Push: eedc286 pushed to origin/main
 ```
 
 PM-14 implementation and synthetic validation cover exact batch preview and
@@ -140,7 +140,7 @@ Recovery: durable PM-15 journal; corrupt/ambiguous state fail-closed
 Cross-operation Interlock: PM-11 / PM-12A / PM-12B / PM-13 / PM-14 / PM-15
 Synthetic Temp-root Proof: PASS
 Real Environment Writes: NONE
-Commit / Push: NOT PERFORMED
+Commit / Push: eedc286 pushed to origin/main
 ```
 
 PM-15 accepts only opaque managed-install provenance references. Renderer paths,
@@ -155,9 +155,9 @@ exact approval binding, two-target execute/commit, and restore-collision
 no-overwrite behavior.
 
 This result does not prove a real Palworld batch uninstall. No real PM-15
-execute, PAK delete, PAK restore, save/user-data write, PM-14 real proof, commit,
-or push was performed. PM-15 remains open pending separately authorized real
-proof.
+execute, PAK delete, PAK restore, save/user-data write, or PM-14 real proof was
+performed. The implementation was committed as `eedc286` and pushed to
+`origin/main`. PM-15 remains open pending separately authorized real proof.
 
 ## 3A. PM-12A — Single Manual PAK Install
 
