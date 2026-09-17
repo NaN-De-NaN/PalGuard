@@ -16,6 +16,7 @@ mod ue4ss_management;
 #[cfg(windows)]
 use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
+use sha2::Digest;
 #[cfg(windows)]
 use std::collections::HashSet;
 use std::fs;
@@ -27,6 +28,7 @@ use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 #[cfg(windows)]
 use std::thread;
 #[cfg(windows)]
@@ -42,6 +44,7 @@ const MAX_HELPER_OUTPUT_BYTES: usize = 1024 * 1024;
 const MAX_REPORT_CONTENT_BYTES: usize = 2 * 1024 * 1024;
 const REPORT_DIRECTORY: &str = "reports";
 static REPORT_FILENAME_COUNTER: AtomicU64 = AtomicU64::new(0);
+static UE4SS_OPERATION_COUNTER: AtomicU64 = AtomicU64::new(0);
 #[cfg(windows)]
 const HELPER_TIMEOUT: Duration = Duration::from_secs(15);
 #[cfg(windows)]
@@ -70,6 +73,60 @@ pub struct PalSchemaAdoptionAssessmentRequest {
 pub struct Ue4ssUpdatePlanRequest {
     pub candidate_root: String,
     pub selected_pal_schema_release_id: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct PrepareUe4ssUpdateRequest {
+    pub candidate_root: String,
+    pub selected_pal_schema_release_id: u64,
+    pub approved: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ExecuteUe4ssUpdateRequest {
+    pub operation_id: String,
+    pub approved: bool,
+    pub approval_digest: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Ue4ssApplyResponse {
+    pub(crate) status: String,
+    pub(crate) operation_id: Option<String>,
+    pub(crate) approval_required: bool,
+    pub(crate) approval_digest: Option<String>,
+    pub(crate) root_identity: Option<String>,
+    pub(crate) target_release: Option<String>,
+    pub(crate) target_asset: Option<String>,
+    pub(crate) target_archive_sha256: Option<String>,
+    pub(crate) add_targets: Vec<String>,
+    pub(crate) replace_targets: Vec<String>,
+    pub(crate) backup_targets: Vec<String>,
+    pub(crate) protected_refs: Vec<String>,
+    pub(crate) unknown_refs: Vec<String>,
+    pub(crate) expected_post_state: Vec<ue4ss_management::Ue4ssExpectedPostState>,
+    pub(crate) plan: Option<ue4ss_management::Ue4ssUpdatePlan>,
+    pub(crate) blockers: Vec<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct Ue4ssApplyState {
+    pending: Mutex<Option<PendingUe4ssUpdate>>,
+    operation_gate: Mutex<()>,
+}
+
+#[derive(Debug, Clone)]
+struct PendingUe4ssUpdate {
+    operation_id: String,
+    approval_digest: String,
+    root: PathBuf,
+    root_ref: String,
+    root_identity: String,
+    plan: ue4ss_management::Ue4ssUpdatePlan,
+    archive: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1669,9 +1726,8 @@ async fn assess_ue4ss_management_command(
 /// UE4SS update Preview from a fresh scan and an exact PalSchema release.
 /// Downloaded archive bytes are inspected in memory only; this command never
 /// creates an approval token, transaction, backup, or target mutation.
-#[tauri::command(rename = "preview_ue4ss_update_plan")]
-async fn preview_ue4ss_update_plan_command(
-    request: Ue4ssUpdatePlanRequest,
+async fn build_ue4ss_update_plan(
+    request: &Ue4ssUpdatePlanRequest,
 ) -> Result<ue4ss_management::Ue4ssUpdatePlan, String> {
     let scan_request = ScanRequest {
         candidate_root: request.candidate_root.clone(),
@@ -1745,9 +1801,15 @@ async fn preview_ue4ss_update_plan_command(
     } else {
         PathBuf::from(&request.candidate_root)
     };
+    let root_identity = if request.candidate_root == MVP1_FIXTURE_LOCATOR {
+        Some(format!("synthetic-root:{}", root.display()))
+    } else {
+        scan.root_identity.clone()
+    };
     Ok(ue4ss_management::build_update_plan(
         &root,
         &request.candidate_root,
+        root_identity,
         scan.complete,
         &scan.inventory,
         &bounded_observations(&scan.observations),
@@ -1756,6 +1818,270 @@ async fn preview_ue4ss_update_plan_command(
         package,
         assessment,
     ))
+}
+
+#[tauri::command(rename = "preview_ue4ss_update_plan")]
+async fn preview_ue4ss_update_plan_command(
+    request: Ue4ssUpdatePlanRequest,
+) -> Result<ue4ss_management::Ue4ssUpdatePlan, String> {
+    build_ue4ss_update_plan(&request).await
+}
+
+fn ue4ss_plan_digest(
+    operation_id: &str,
+    root_identity: &str,
+    plan: &ue4ss_management::Ue4ssUpdatePlan,
+) -> Result<String, String> {
+    let binding = serde_json::json!({
+        "operationId": operation_id,
+        "rootIdentity": root_identity,
+        "targetRelease": plan.selected_pal_schema_release,
+        "targetUe4ss": plan.target_ue4ss,
+        "operations": plan.operations,
+        "backupTargets": plan.backup_candidate_refs,
+        "planDigest": serde_json::to_vec(plan).map_err(|_| "PLAN_SERIALIZE_FAILED")?,
+    });
+    Ok(format!(
+        "{:x}",
+        sha2::Sha256::digest(serde_json::to_vec(&binding).map_err(|_| "APPROVAL_BINDING_FAILED")?)
+    ))
+}
+
+fn ue4ss_apply_response(
+    status: &str,
+    pending: Option<&PendingUe4ssUpdate>,
+    approval_required: bool,
+    blockers: Vec<String>,
+) -> Ue4ssApplyResponse {
+    let Some(pending) = pending else {
+        return Ue4ssApplyResponse {
+            status: status.to_owned(),
+            operation_id: None,
+            approval_required,
+            approval_digest: None,
+            root_identity: None,
+            target_release: None,
+            target_asset: None,
+            target_archive_sha256: None,
+            add_targets: Vec::new(),
+            replace_targets: Vec::new(),
+            backup_targets: Vec::new(),
+            protected_refs: Vec::new(),
+            unknown_refs: Vec::new(),
+            expected_post_state: Vec::new(),
+            plan: None,
+            blockers,
+        };
+    };
+    Ue4ssApplyResponse {
+        status: status.to_owned(),
+        operation_id: Some(pending.operation_id.clone()),
+        approval_required,
+        approval_digest: Some(pending.approval_digest.clone()),
+        root_identity: Some(pending.root_identity.clone()),
+        target_release: pending.plan.target_ue4ss.tag.clone(),
+        target_asset: pending.plan.target_ue4ss.asset_name.clone(),
+        target_archive_sha256: pending.plan.target_ue4ss.archive_sha256.clone(),
+        add_targets: pending
+            .plan
+            .operations
+            .iter()
+            .filter(|operation| operation.action == "ADD")
+            .map(|operation| operation.relative_path.clone())
+            .collect(),
+        replace_targets: pending
+            .plan
+            .operations
+            .iter()
+            .filter(|operation| operation.action == "REPLACE")
+            .map(|operation| operation.relative_path.clone())
+            .collect(),
+        backup_targets: pending.plan.backup_candidate_refs.clone(),
+        protected_refs: pending.plan.protected_refs.clone(),
+        unknown_refs: pending.plan.unknown_refs.clone(),
+        expected_post_state: pending.plan.expected_post_state.clone(),
+        plan: Some(pending.plan.clone()),
+        blockers,
+    }
+}
+
+fn next_ue4ss_operation_id() -> String {
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|value| value.as_nanos())
+        .unwrap_or_default();
+    let counter = UE4SS_OPERATION_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("pm18-ue4ss-{timestamp:x}-{counter:x}")
+}
+
+#[tauri::command(rename = "prepare_ue4ss_update")]
+async fn prepare_ue4ss_update_command(
+    state: tauri::State<'_, Ue4ssApplyState>,
+    request: PrepareUe4ssUpdateRequest,
+) -> Result<Ue4ssApplyResponse, String> {
+    if !request.approved {
+        return Err("APPROVAL_REQUIRED".to_owned());
+    }
+    if state
+        .pending
+        .lock()
+        .map_err(|_| "STATE_LOCK_FAILED".to_owned())?
+        .is_some()
+    {
+        return Err("UE4SS_UPDATE_ALREADY_PENDING".to_owned());
+    }
+    let plan = build_ue4ss_update_plan(&Ue4ssUpdatePlanRequest {
+        candidate_root: request.candidate_root.clone(),
+        selected_pal_schema_release_id: request.selected_pal_schema_release_id,
+    })
+    .await?;
+    let root_identity = plan
+        .root_identity
+        .clone()
+        .ok_or_else(|| "ROOT_IDENTITY_UNVERIFIED".to_owned())?;
+    if plan.plan_status != "UE4SS_UPDATE_PLAN_READY" || plan.affected_targets.is_empty() {
+        return Err(format!("{}:{}", plan.plan_status, plan.blockers.join(",")));
+    }
+    if let Some(blocker) = manual_pak_write::process_blocker() {
+        return Err(blocker);
+    }
+    // The archive is acquired only after the backend has selected the exact
+    // PalSchema-required release; renderer input cannot choose an archive.
+    let target = plan
+        .selected_pal_schema_release
+        .as_ref()
+        .ok_or_else(|| "TARGET_PALSCHEMA_RELEASE_UNKNOWN".to_owned())?;
+    let acquisition = prerequisite::fetch_ue4ss_runtime_asset_for_target(&target.required_ue4ss)
+        .await
+        .map_err(|error| format!("OFFICIAL_RUNTIME_PACKAGE_UNKNOWN:{error}"))?;
+    ue4ss_transaction::validate_transaction_candidate(&plan, true, &acquisition.bytes)?;
+    let operation_id = next_ue4ss_operation_id();
+    let approval_digest = ue4ss_plan_digest(&operation_id, &root_identity, &plan)?;
+    let pending = PendingUe4ssUpdate {
+        operation_id,
+        approval_digest,
+        root: if request.candidate_root == MVP1_FIXTURE_LOCATOR {
+            resolve_repository_fixture().map_err(|error| error.to_string())?
+        } else {
+            PathBuf::from(&request.candidate_root)
+        },
+        root_ref: request.candidate_root,
+        root_identity,
+        plan,
+        archive: acquisition.bytes,
+    };
+    let response = ue4ss_apply_response("prepared", Some(&pending), true, Vec::new());
+    let _gate = state
+        .operation_gate
+        .lock()
+        .map_err(|_| "STATE_LOCK_FAILED".to_owned())?;
+    if state
+        .pending
+        .lock()
+        .map_err(|_| "STATE_LOCK_FAILED".to_owned())?
+        .is_some()
+    {
+        return Err("UE4SS_UPDATE_ALREADY_PENDING".to_owned());
+    }
+    state
+        .pending
+        .lock()
+        .map_err(|_| "STATE_LOCK_FAILED".to_owned())?
+        .replace(pending);
+    Ok(response)
+}
+
+#[tauri::command(rename = "execute_ue4ss_update")]
+fn execute_ue4ss_update_command(
+    state: tauri::State<'_, Ue4ssApplyState>,
+    request: ExecuteUe4ssUpdateRequest,
+) -> Result<Ue4ssApplyResponse, String> {
+    let _gate = state
+        .operation_gate
+        .lock()
+        .map_err(|_| "STATE_LOCK_FAILED".to_owned())?;
+    if !request.approved {
+        return Err("APPROVAL_REQUIRED".to_owned());
+    }
+    let pending = state
+        .pending
+        .lock()
+        .map_err(|_| "STATE_LOCK_FAILED".to_owned())?
+        .take()
+        .ok_or_else(|| "NO_PENDING_UE4SS_UPDATE".to_owned())?;
+    if pending.operation_id != request.operation_id
+        || pending.approval_digest != request.approval_digest
+    {
+        return Err("APPROVAL_BINDING_MISMATCH".to_owned());
+    }
+    if pending.root_ref != MVP1_FIXTURE_LOCATOR {
+        return Ok(ue4ss_apply_response(
+            "blocked",
+            Some(&pending),
+            false,
+            vec!["REAL_UE4SS_APPLY_NOT_AUTHORIZED".to_owned()],
+        ));
+    }
+    if let Some(blocker) = manual_pak_write::process_blocker() {
+        return Ok(ue4ss_apply_response(
+            "blocked",
+            Some(&pending),
+            false,
+            vec![blocker],
+        ));
+    }
+    let fresh = scan_steam_client(ScanRequest {
+        candidate_root: pending.root_ref.clone(),
+    })?;
+    if !fresh.complete
+        || !fresh.inventory.complete
+        || fresh.root_identity.as_deref() != Some(pending.root_identity.as_str())
+    {
+        return Ok(ue4ss_apply_response(
+            "blocked",
+            Some(&pending),
+            false,
+            vec!["TARGET_CHANGED_SINCE_PREVIEW".to_owned()],
+        ));
+    }
+    if let Some(blocker) = manual_pak_write::process_blocker() {
+        return Ok(ue4ss_apply_response(
+            "blocked",
+            Some(&pending),
+            false,
+            vec![blocker],
+        ));
+    }
+    let result = ue4ss_transaction::run_bounded_transaction(
+        &pending.plan,
+        &pending.root,
+        &pending.archive,
+        ue4ss_transaction::FailurePoint::None,
+    );
+    match result {
+        Ok(proof) if proof.status == "COMMITTED" => Ok(ue4ss_apply_response(
+            "committed",
+            Some(&pending),
+            false,
+            Vec::new(),
+        )),
+        Ok(proof) => Ok(ue4ss_apply_response(
+            proof.status.to_ascii_lowercase().as_str(),
+            Some(&pending),
+            false,
+            vec![proof.rollback],
+        )),
+        Err(error) => Ok(ue4ss_apply_response(
+            if error == "RECOVERY_REQUIRED" {
+                "recovery-required"
+            } else {
+                "blocked"
+            },
+            Some(&pending),
+            false,
+            vec![error],
+        )),
+    }
 }
 
 /// PM-12E production surface: bounded, read-only assessment only.  Cached
@@ -2112,12 +2438,15 @@ fn observe_directory(
 pub fn run() {
     tauri::Builder::default()
         .manage(manual_pak_write::ManualPakWriteState::default())
+        .manage(Ue4ssApplyState::default())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             scan_steam_client_command,
             check_prerequisite_versions_command,
             assess_ue4ss_management_command,
             preview_ue4ss_update_plan_command,
+            prepare_ue4ss_update_command,
+            execute_ue4ss_update_command,
             assess_palschema_adoption_command,
             list_palschema_releases_command,
             export_diagnostic_report_command,
@@ -2710,7 +3039,4 @@ mod tests {
     }
 }
 
-// PM-12I is deliberately proof-only.  No production command can reach its
-// synthetic transaction mechanics or grant real-target write authority.
-#[cfg(test)]
 mod ue4ss_transaction;

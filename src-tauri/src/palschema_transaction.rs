@@ -22,7 +22,8 @@ const MANAGED_MANIFEST: &str = ".palguard-palschema-managed.json";
 const CACHE_DIRECTORY: &str = "palschema-cache-v1";
 const MAX_ARCHIVE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRIES: usize = 128;
-const MAX_ENTRY_FILE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_ENTRY_FILE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_TARGET_FILE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_EXPANDED_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_EXPANSION_RATIO: u64 = 100;
 const MAX_PATH_LENGTH: usize = 512;
@@ -1198,7 +1199,7 @@ fn list_installed_palschema_files(
             if !metadata.is_file() {
                 return Err("UNKNOWN_TARGET_ENTRY".to_owned());
             }
-            if metadata.len() > MAX_ENTRY_FILE_BYTES
+            if metadata.len() > MAX_TARGET_FILE_BYTES
                 || (*bytes)
                     .checked_add(metadata.len())
                     .is_none_or(|value| value > MAX_BYTES)
@@ -2419,6 +2420,47 @@ mod tests {
         assert_eq!(
             validate_archive_path("PalSchema/../escape"),
             Err("TRAVERSAL_ARCHIVE_PATH".into())
+        );
+    }
+
+    #[test]
+    fn official_ue4ss_entry_size_is_within_the_bounded_archive_limit() {
+        let mut bytes = Cursor::new(Vec::new());
+        let mut writer = zip::ZipWriter::new(&mut bytes);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        writer
+            .start_file("ue4ss/UE4SS.dll", options)
+            .expect("UE4SS entry");
+        writer
+            .write_all(&vec![0xA5; 20_079_104])
+            .expect("UE4SS bytes");
+        writer.finish().expect("archive finish");
+
+        let entries =
+            inspect_bounded_archive_entries(&bytes.into_inner()).expect("bounded archive");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].relative_path, "ue4ss/UE4SS.dll");
+        assert_eq!(entries[0].uncompressed_size, 20_079_104);
+    }
+
+    #[test]
+    fn archive_entry_over_32_mib_is_rejected_before_other_expansion_checks() {
+        let mut bytes = Cursor::new(Vec::new());
+        let mut writer = zip::ZipWriter::new(&mut bytes);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        writer
+            .start_file("ue4ss/oversized.dll", options)
+            .expect("oversized entry");
+        writer
+            .write_all(&vec![0_u8; (MAX_ENTRY_FILE_BYTES + 1) as usize])
+            .expect("oversized bytes");
+        writer.finish().expect("archive finish");
+
+        assert_eq!(
+            inspect_bounded_archive_entries(&bytes.into_inner()).unwrap_err(),
+            "ENTRY_SIZE_LIMIT"
         );
     }
 

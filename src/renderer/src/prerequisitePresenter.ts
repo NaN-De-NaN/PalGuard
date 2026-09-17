@@ -115,6 +115,7 @@ export interface Ue4ssUpdatePlan {
     readonly observedFileCount: number
   }
   readonly rootRef: string
+  readonly rootIdentity: string | null
   readonly planStatus: Ue4ssUpdatePlanStatus
   readonly operations: readonly {
     readonly action:
@@ -143,6 +144,29 @@ export interface Ue4ssUpdatePlan {
   readonly approvalTokenGenerated: boolean
   readonly transactionStarted: boolean
   readonly realEnvironmentWrites: number
+}
+
+export interface Ue4ssApplyResponse {
+  readonly status: string
+  readonly operationId: string | null
+  readonly approvalRequired: boolean
+  readonly approvalDigest: string | null
+  readonly rootIdentity: string | null
+  readonly targetRelease: string | null
+  readonly targetAsset: string | null
+  readonly targetArchiveSha256: string | null
+  readonly addTargets: readonly string[]
+  readonly replaceTargets: readonly string[]
+  readonly backupTargets: readonly string[]
+  readonly protectedRefs: readonly string[]
+  readonly unknownRefs: readonly string[]
+  readonly expectedPostState: readonly {
+    readonly relativePath: string
+    readonly state: string
+    readonly sha256: string | null
+  }[]
+  readonly plan: Ue4ssUpdatePlan | null
+  readonly blockers: readonly string[]
 }
 
 export function ue4ssUpdatePlanStatusLabel(status: Ue4ssUpdatePlanStatus): string {

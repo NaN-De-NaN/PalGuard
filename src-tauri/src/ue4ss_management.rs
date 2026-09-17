@@ -416,6 +416,7 @@ pub(crate) struct Ue4ssUpdatePlan {
     pub target_ue4ss: Ue4ssTargetPackage,
     pub current_ue4ss: Ue4ssCurrentState,
     pub root_ref: String,
+    pub root_identity: Option<String>,
     pub plan_status: String,
     pub operations: Vec<Ue4ssUpdateOperation>,
     pub affected_targets: Vec<String>,
@@ -472,13 +473,13 @@ pub(crate) fn select_exact_palschema_release(
 
 struct CurrentObservedFile<'a> {
     observation: &'a BoundedObservation,
-    relative_path: String,
     display_path: String,
 }
 
 pub(crate) fn build_update_plan(
     root: &Path,
     root_ref: &str,
+    root_identity: Option<String>,
     scan_complete: bool,
     inventory: &InventoryResult,
     observations: &[BoundedObservation],
@@ -563,7 +564,6 @@ pub(crate) fn build_update_plan(
                 relative.clone(),
                 CurrentObservedFile {
                     observation,
-                    relative_path: relative,
                     display_path,
                 },
             )
@@ -644,8 +644,9 @@ pub(crate) fn build_update_plan(
                 continue;
             }
             Some(observed) => {
-                match crate::transaction::read_only_file_digest(&root.join(&observed.relative_path))
-                {
+                match crate::transaction::read_only_file_digest(
+                    &root.join(&observed.observation.relative_path),
+                ) {
                     Ok((size, digest)) if size == observed.observation.byte_size => digest,
                     Ok(_) => {
                         blockers.push("CURRENT_UE4SS_FILE_CHANGED_DURING_PREVIEW".to_owned());
@@ -735,6 +736,7 @@ pub(crate) fn build_update_plan(
             observed_file_count: current.len(),
         },
         root_ref: root_ref.to_owned(),
+        root_identity,
         plan_status: plan_status.to_owned(),
         operations,
         affected_targets,
@@ -795,6 +797,7 @@ pub(crate) fn blocked_update_plan(
             observed_file_count: 0,
         },
         root_ref: root_ref.to_owned(),
+        root_identity: None,
         plan_status: "UE4SS_UPDATE_PLAN_BLOCKED".to_owned(),
         operations: Vec::new(),
         affected_targets: Vec::new(),
@@ -1025,10 +1028,11 @@ mod tests {
     #[test]
     fn update_plan_is_exact_and_preserves_protected_and_unknown_content() {
         let root = std::env::temp_dir().join(format!("palguard-pm12h-{}", std::process::id()));
-        fs::create_dir_all(&root).expect("synthetic plan root");
-        write_test_file(&root.join("ue4ss.dll"), b"old");
-        write_test_file(&root.join("UE4SS-settings.ini"), b"user");
-        write_test_file(&root.join("extra.dll"), b"external");
+        let ue4ss_root = root.join("Pal\\Binaries\\Win64\\ue4ss");
+        fs::create_dir_all(&ue4ss_root).expect("synthetic plan root");
+        write_test_file(&ue4ss_root.join("ue4ss.dll"), b"old");
+        write_test_file(&ue4ss_root.join("UE4SS-settings.ini"), b"user");
+        write_test_file(&ue4ss_root.join("extra.dll"), b"external");
         let observations = vec![
             BoundedObservation {
                 relative_path: "Pal\\Binaries\\Win64\\ue4ss".to_owned(),
@@ -1075,6 +1079,7 @@ mod tests {
         let plan = build_update_plan(
             &root,
             "C:\\Palworld",
+            None,
             true,
             &inventory,
             &observations,
@@ -1136,6 +1141,7 @@ mod tests {
         let plan = build_update_plan(
             Path::new("C:\\missing-palworld"),
             "C:\\missing-palworld",
+            None,
             true,
             &inventory,
             &observations,
@@ -1156,8 +1162,9 @@ mod tests {
     fn update_plan_reports_no_change_when_all_unprotected_members_match() {
         let root =
             std::env::temp_dir().join(format!("palguard-pm12h-no-change-{}", std::process::id()));
-        fs::create_dir_all(&root).expect("synthetic no-change root");
-        write_test_file(&root.join("ue4ss.dll"), b"same");
+        let ue4ss_root = root.join("Pal\\Binaries\\Win64\\ue4ss");
+        fs::create_dir_all(&ue4ss_root).expect("synthetic no-change root");
+        write_test_file(&ue4ss_root.join("ue4ss.dll"), b"same");
         let observations = vec![
             BoundedObservation {
                 relative_path: "Pal\\Binaries\\Win64\\ue4ss".to_owned(),
@@ -1186,6 +1193,7 @@ mod tests {
         let plan = build_update_plan(
             &root,
             "C:\\Palworld",
+            None,
             true,
             &inventory,
             &observations,

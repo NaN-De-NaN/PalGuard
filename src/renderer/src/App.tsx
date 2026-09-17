@@ -69,6 +69,7 @@ import {
   palschemaAdoptionAssessmentLabel,
   ue4ssAssessmentStatusLabel,
   ue4ssUpdatePlanStatusLabel,
+  type Ue4ssApplyResponse,
   type PalSchemaAdoptionPlan,
   type PalSchemaReleaseEvidence,
   type PrerequisiteVersionReport,
@@ -880,6 +881,13 @@ function App(): JSX.Element {
   const [ue4ssUpdatePlanState, setUe4ssUpdatePlanState] = useState<Ue4ssUpdatePlanViewState>({
     kind: 'idle'
   })
+  const [ue4ssApplyState, setUe4ssApplyState] = useState<
+    | { readonly kind: 'idle' }
+    | { readonly kind: 'preparing' }
+    | { readonly kind: 'prepared' | 'result'; readonly response: Ue4ssApplyResponse }
+    | { readonly kind: 'failure'; readonly message: string }
+  >({ kind: 'idle' })
+  const [ue4ssApplyApproved, setUe4ssApplyApproved] = useState(false)
   const [previewItemId, setPreviewItemId] = useState<string | null>(null)
   const [manualPakWriteStates, setManualPakWriteStates] = useState<
     ReadonlyMap<string, ManualPakWriteUiState>
@@ -1036,6 +1044,8 @@ function App(): JSX.Element {
 
   const previewUe4ssUpdatePlan = async (root: string, releaseId: number): Promise<void> => {
     setUe4ssUpdatePlanState({ kind: 'loading' })
+    setUe4ssApplyState({ kind: 'idle' })
+    setUe4ssApplyApproved(false)
     try {
       const plan = await invoke<Ue4ssUpdatePlan>('preview_ue4ss_update_plan', {
         request: { candidateRoot: root, selectedPalSchemaReleaseId: releaseId }
@@ -1043,6 +1053,48 @@ function App(): JSX.Element {
       setUe4ssUpdatePlanState({ kind: 'success', plan })
     } catch (error: unknown) {
       setUe4ssUpdatePlanState({ kind: 'failure', message: errorMessage(error) })
+    }
+  }
+
+  const prepareUe4ssUpdate = async (): Promise<void> => {
+    if (
+      candidateRoot === null ||
+      selectedPalSchemaReleaseId === null ||
+      ue4ssUpdatePlanState.kind !== 'success' ||
+      !ue4ssApplyApproved
+    ) {
+      return
+    }
+    setUe4ssApplyState({ kind: 'preparing' })
+    try {
+      const response = await invoke<Ue4ssApplyResponse>('prepare_ue4ss_update', {
+        request: {
+          candidateRoot,
+          selectedPalSchemaReleaseId,
+          approved: true
+        }
+      })
+      setUe4ssApplyState({ kind: 'prepared', response })
+    } catch (error: unknown) {
+      setUe4ssApplyState({ kind: 'failure', message: errorMessage(error) })
+    }
+  }
+
+  const executeUe4ssUpdate = async (): Promise<void> => {
+    if (ue4ssApplyState.kind !== 'prepared') return
+    const response = ue4ssApplyState.response
+    if (response.operationId === null || response.approvalDigest === null) return
+    try {
+      const result = await invoke<Ue4ssApplyResponse>('execute_ue4ss_update', {
+        request: {
+          operationId: response.operationId,
+          approved: true,
+          approvalDigest: response.approvalDigest
+        }
+      })
+      setUe4ssApplyState({ kind: 'result', response: result })
+    } catch (error: unknown) {
+      setUe4ssApplyState({ kind: 'failure', message: errorMessage(error) })
     }
   }
 
@@ -2083,6 +2135,10 @@ function App(): JSX.Element {
                                     <dd>{ue4ssUpdatePlanState.plan.backupCandidateRefs.length}件</dd>
                                   </div>
                                   <div>
+                                    <dt>UE4SS root identity</dt>
+                                    <dd><code>{ue4ssUpdatePlanState.plan.rootIdentity ?? '確認できません'}</code></dd>
+                                  </div>
+                                  <div>
                                     <dt>事前条件</dt>
                                     <dd>
                                       {ue4ssUpdatePlanState.plan.blockers.length === 0
@@ -2103,6 +2159,63 @@ function App(): JSX.Element {
                                   保護して維持する対象: {ue4ssUpdatePlanState.plan.protectedRefs.length}件
                                   {' · '}確認できないため維持する対象: {ue4ssUpdatePlanState.plan.unknownRefs.length}件
                                 </p>
+                                {ue4ssUpdatePlanState.plan.planStatus === 'UE4SS_UPDATE_PLAN_READY' && (
+                                  <div className="manual-pak-approval">
+                                    <label>
+                                      <input
+                                        type="checkbox"
+                                        checked={ue4ssApplyApproved}
+                                        disabled={ue4ssApplyState.kind === 'preparing' || ue4ssApplyState.kind === 'prepared'}
+                                        onChange={(event) => setUe4ssApplyApproved(event.target.checked)}
+                                      />{' '}
+                                      表示されたUE4SSのADD / REPLACE・Backup対象を確認し、この1回の更新を明示承認します
+                                    </label>
+                                    <p>
+                                      UE4SS本体ファイルだけを変更します。Mods/**、設定、mods.txt / mods.json、不明な内容は変更しません。
+                                    </p>
+                                    {ue4ssApplyState.kind === 'prepared' && (
+                                      <button
+                                        type="button"
+                                        disabled={
+                                          candidateRoot !== 'repo://fixtures/mvp1-steam-client' ||
+                                          !palworldStopped ||
+                                          !steamIdle
+                                        }
+                                        onClick={() => void executeUe4ssUpdate()}
+                                      >
+                                        UE4SSを更新
+                                      </button>
+                                    )}
+                                    {ue4ssApplyState.kind !== 'prepared' && ue4ssApplyState.kind !== 'result' && (
+                                      <button
+                                        type="button"
+                                        disabled={
+                                          !ue4ssApplyApproved ||
+                                          ue4ssApplyState.kind === 'preparing' ||
+                                          ue4ssUpdatePlanState.plan.rootIdentity === null ||
+                                          !palworldStopped ||
+                                          !steamIdle
+                                        }
+                                        onClick={() => void prepareUe4ssUpdate()}
+                                      >
+                                        {ue4ssApplyState.kind === 'preparing' ? '更新を準備中…' : 'このPreviewを承認して準備'}
+                                      </button>
+                                    )}
+                                    {ue4ssApplyState.kind === 'prepared' && (
+                                      <p>operation-bound approvalを発行しました。内容が変わった場合は実行せず再Previewしてください。</p>
+                                    )}
+                                    {ue4ssApplyState.kind === 'result' && (
+                                      <p>更新結果: {ue4ssApplyState.response.status} · 次回Scanで状態を確認してください。</p>
+                                    )}
+                                    {candidateRoot !== 'repo://fixtures/mvp1-steam-client' && (
+                                      <p>このStageでは実PalworldへのUE4SS Applyは未承認です。Real Applyは別途明示承認が必要です。</p>
+                                    )}
+                                    {(!palworldStopped || !steamIdle) && (
+                                      <p>Palworld停止中・Steamの更新/インストール待機中を確認するまでApply準備は無効です。</p>
+                                    )}
+                                    {ue4ssApplyState.kind === 'failure' && <p>{ue4ssApplyState.message}</p>}
+                                  </div>
+                                )}
                                 {ue4ssUpdatePlanState.plan.blockers.length > 0 && (
                                   <div className="prerequisite-blockers">
                                     <strong>更新計画を確定できない理由</strong>
@@ -2140,6 +2253,12 @@ function App(): JSX.Element {
                                   <p>
                                     blockers: <code>{ue4ssUpdatePlanState.plan.blockers.join(', ') || 'NONE'}</code>
                                   </p>
+                                  {ue4ssUpdatePlanState.plan.freshAssessment.officialPackage.error !== null && (
+                                    <p>
+                                      公式UE4SSパッケージ確認: 失敗
+                                      {' · '}内部理由: {ue4ssUpdatePlanState.plan.freshAssessment.officialPackage.error}
+                                    </p>
+                                  )}
                                 </details>
                               </article>
                             )}

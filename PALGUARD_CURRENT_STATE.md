@@ -575,6 +575,35 @@ This assessment resolves the classification of the four retained UNKNOWN
 states without treating the diagnostic itself as obsolete. No code, tests,
 dependency, UI, or schema changes are required.
 
+## 3J-A. PM-18 — UE4SS Production Apply Gate
+
+```text
+Result: PM18_HUMAN_UI_REVIEW_PASS / CLOSED
+Scope: operation-bound UE4SS ADD / REPLACE only
+Preview: exact root identity, target release/package/archive digest, operations, backup set, and preserved refs
+Synthetic READY Preview: PASS
+READY Preview: ADD 20 / REPLACE 1 / Backup 1
+Approval: explicit approval-bound single-use operation digest
+Transaction: PM-12I bounded backup -> staging -> apply -> verify -> rollback reused
+Protected / unknown content: never written, deleted, renamed, or adopted
+Runtime / stale target / collision gates: fail-closed
+Production command: prepare_ue4ss_update / execute_ue4ss_update only
+Synthetic proof: PM-12I focused transaction tests pass
+Human UI Review: PASS
+Real UE4SS Apply: NOT PERFORMED / NOT AUTHORIZED
+Real Environment Writes: 0
+Save/User-data Writes: 0
+PalSchema mutation: 0
+Commit / Push: NOT AUTHORIZED
+```
+
+The PM-18 implementation keeps `EXTERNAL_OR_UNKNOWN` separate from
+`PALGUARD_MANAGED`; approval grants authority only to the exact operation.
+For this Stage, execute rejects non-synthetic roots with
+`REAL_UE4SS_APPLY_NOT_AUTHORIZED`. A real UE4SS update remains separately
+unauthorized. PM-18 closure does not authorize execution against a real
+Palworld environment.
+
 ## 3K. Independent UX Stages
 
 ```text

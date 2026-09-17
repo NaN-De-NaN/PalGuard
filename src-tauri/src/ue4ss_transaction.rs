@@ -1,12 +1,13 @@
-//! PM-12I proof-only UE4SS update transaction.
+//! PM-12I bounded UE4SS update transaction reused by PM-18.
 //!
-//! This module is compiled only for Rust tests.  It deliberately has no
-//! command or production caller: PM-12I proves the write mechanics on a
-//! synthetic fixture while the real Palworld surface remains read-only.
+//! This module owns the bounded UE4SS update mechanics reused by PM-18.
+//! Callers must supply an operation-bound plan and verified archive.  The
+//! production command layer owns approval and runtime gates; this module does
+//! not infer ownership or accept renderer-provided operations.
 
 use crate::palschema_transaction;
 use crate::transaction;
-use crate::ue4ss_management::{Ue4ssPackageMember, Ue4ssUpdateOperation, Ue4ssUpdatePlan};
+use crate::ue4ss_management::{Ue4ssPackageMember, Ue4ssUpdatePlan};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -310,10 +311,10 @@ fn validated_archive(
     Ok(actual)
 }
 
-/// Execute the complete PM-12I transaction sequence on a caller-owned
-/// synthetic root.  This function is unavailable in non-test production
-/// builds, which is the production authority ceiling for this Stage.
-pub(crate) fn run_synthetic_transaction(
+/// Execute the complete PM-12I transaction sequence on a caller-owned root.
+/// The same function is used by synthetic proof and the operation-specific
+/// command boundary; it never accepts arbitrary operations.
+pub(crate) fn run_bounded_transaction(
     plan: &Ue4ssUpdatePlan,
     root: &Path,
     archive_bytes: &[u8],
@@ -359,7 +360,9 @@ pub(crate) fn run_synthetic_transaction(
         },
         Err(error) => Err(error),
     };
-    let _ = fs::remove_dir_all(&workspace);
+    if !matches!(&final_result, Err(error) if error == "RECOVERY_REQUIRED") {
+        let _ = fs::remove_dir_all(&workspace);
+    }
     final_result
 }
 
@@ -923,7 +926,7 @@ mod tests {
     use crate::ue4ss_management::{
         Ue4ssCurrentState, Ue4ssExpectedPostState, Ue4ssFileClassification,
         Ue4ssOfficialPackageEvidence, Ue4ssPackageMember, Ue4ssSelectedPalSchemaRelease,
-        Ue4ssTargetPackage,
+        Ue4ssTargetPackage, Ue4ssUpdateOperation,
     };
     use std::io::Cursor;
 
@@ -1051,6 +1054,7 @@ mod tests {
                 observed_file_count: 3,
             },
             root_ref: root.to_string_lossy().to_string(),
+            root_identity: None,
             plan_status: "UE4SS_UPDATE_PLAN_READY".to_owned(),
             operations: vec![
                 Ue4ssUpdateOperation {
@@ -1131,7 +1135,7 @@ mod tests {
             "FRESH_SCAN_INCOMPLETE"
         );
         let proof =
-            run_synthetic_transaction(&plan, &root, &archive, FailurePoint::None).expect("commit");
+            run_bounded_transaction(&plan, &root, &archive, FailurePoint::None).expect("commit");
         assert_eq!(proof.status, "COMMITTED");
         assert_eq!(fs::read(root.join("ue4ss.dll")).expect("replace"), b"new");
         assert_eq!(fs::read(root.join("keep.dll")).expect("keep"), b"same");
@@ -1146,7 +1150,7 @@ mod tests {
     #[test]
     fn mid_apply_rolls_back_exact_add_and_replace_and_never_commits_partial_state() {
         let (root, archive, plan) = fixture("rollback");
-        let proof = run_synthetic_transaction(&plan, &root, &archive, FailurePoint::MidApply)
+        let proof = run_bounded_transaction(&plan, &root, &archive, FailurePoint::MidApply)
             .expect("rollback");
         assert_eq!(proof.status, "ROLLED_BACK");
         assert_eq!(fs::read(root.join("ue4ss.dll")).expect("restored"), b"old");
@@ -1164,7 +1168,7 @@ mod tests {
         let (root, archive, mut plan) = fixture("add-rollback");
         plan.operations
             .sort_by_key(|operation| if operation.action == "ADD" { 0 } else { 1 });
-        let proof = run_synthetic_transaction(&plan, &root, &archive, FailurePoint::MidApply)
+        let proof = run_bounded_transaction(&plan, &root, &archive, FailurePoint::MidApply)
             .expect("add rollback");
         assert_eq!(proof.status, "ROLLED_BACK");
         assert!(!root.join("new.dll").exists());
@@ -1178,7 +1182,7 @@ mod tests {
         let (root, archive, mut plan) = fixture("unknown");
         fs::write(root.join("external.dll"), b"external").expect("external");
         assert_eq!(
-            run_synthetic_transaction(&plan, &root, &archive, FailurePoint::None).unwrap_err(),
+            run_bounded_transaction(&plan, &root, &archive, FailurePoint::None).unwrap_err(),
             "UNKNOWN_UE4SS_CONTENT"
         );
         let _ = fs::remove_file(root.join("external.dll"));
@@ -1213,7 +1217,7 @@ mod tests {
         let (root, archive, plan) = fixture("unknown-directory");
         fs::create_dir(root.join("external")).expect("external directory");
         assert_eq!(
-            run_synthetic_transaction(&plan, &root, &archive, FailurePoint::None).unwrap_err(),
+            run_bounded_transaction(&plan, &root, &archive, FailurePoint::None).unwrap_err(),
             "UNKNOWN_UE4SS_CONTENT"
         );
         assert!(root.join("ue4ss.dll").is_file());
@@ -1248,7 +1252,7 @@ mod tests {
         let (root, archive, plan) = fixture("collision");
         fs::write(root.join("new.dll"), b"preexisting").expect("collision");
         assert_eq!(
-            run_synthetic_transaction(&plan, &root, &archive, FailurePoint::None).unwrap_err(),
+            run_bounded_transaction(&plan, &root, &archive, FailurePoint::None).unwrap_err(),
             "ADD_DESTINATION_PRESENT"
         );
         assert_eq!(fs::read(root.join("ue4ss.dll")).expect("unchanged"), b"old");
