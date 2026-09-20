@@ -2460,6 +2460,8 @@ pub fn run() {
             manual_pak_install::execute_manual_pak_install_command,
             manual_pak_batch_install::prepare_manual_pak_batch_install_command,
             manual_pak_batch_install::execute_manual_pak_batch_install_command,
+            manual_pak_batch_uninstall::list_committed_manual_pak_installs_command,
+            manual_pak_batch_uninstall::discover_manual_pak_batch_uninstall_recovery_command,
             manual_pak_batch_uninstall::prepare_manual_pak_batch_uninstall_command,
             manual_pak_batch_uninstall::execute_manual_pak_batch_uninstall_command,
             manual_pak_uninstall::prepare_manual_pak_uninstall_command,

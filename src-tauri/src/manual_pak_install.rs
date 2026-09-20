@@ -24,6 +24,7 @@ use tauri::{AppHandle, Runtime, State};
 const INSTALL_DIRECTORY: &str = "manual-pak-install-v1";
 const JOURNAL_NAME: &str = "journal.jsonl";
 const MAX_JOURNAL_BYTES: u64 = 256 * 1024;
+const MAX_INSTALL_OPERATIONS: usize = 16;
 static INSTALL_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn install_process_blocker() -> Option<String> {
@@ -651,6 +652,69 @@ pub(crate) fn committed_install_provenance(
         source_size: record.source_size,
         source_sha256: record.source_sha256,
     })
+}
+
+/// Enumerate only valid, terminal PM-12A install provenance records.
+///
+/// This path is intentionally read-only.  It validates every journal before
+/// considering its terminal phase, skips valid non-committed history, and
+/// fails closed for malformed or ambiguous state.
+pub(crate) fn list_committed_install_provenance(
+    state: &Path,
+    candidate_root: &str,
+) -> Result<Vec<CommittedManualPakInstall>, String> {
+    let install_state = match install_state_directory_from_state(state) {
+        Ok(path) => path,
+        Err(error) if error == "PROVENANCE_NOT_FOUND" => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut candidates = Vec::new();
+    for (index, entry) in fs::read_dir(&install_state)
+        .map_err(|_| "PROVENANCE_DISCOVERY_BLOCKED".to_string())?
+        .enumerate()
+    {
+        if index >= MAX_INSTALL_OPERATIONS {
+            return Err("PROVENANCE_DISCOVERY_BLOCKED".into());
+        }
+        let entry = entry.map_err(|_| "PROVENANCE_DISCOVERY_BLOCKED".to_string())?;
+        let metadata = fs::symlink_metadata(entry.path())
+            .map_err(|_| "PROVENANCE_DISCOVERY_BLOCKED".to_string())?;
+        if !metadata.is_dir() || metadata_is_reparse(&metadata) {
+            return Err("PROVENANCE_DISCOVERY_BLOCKED".into());
+        }
+        let operation_id = entry.file_name().to_string_lossy().into_owned();
+        if !valid_operation_id(&operation_id) {
+            return Err("PROVENANCE_DISCOVERY_BLOCKED".into());
+        }
+        let records = read_records(&entry.path())?;
+        if records.first().map(|record| record.operation_id.as_str()) != Some(&operation_id) {
+            return Err("PROVENANCE_DISCOVERY_BLOCKED".into());
+        }
+        let Some(last) = records.last() else {
+            return Err("PROVENANCE_DISCOVERY_BLOCKED".into());
+        };
+        if last.phase != "committed" {
+            continue;
+        }
+        let provenance = committed_install_provenance(&install_state, &operation_id)?;
+        if !candidate_root_matches(&provenance.candidate_root, candidate_root) {
+            continue;
+        }
+        candidates.push(provenance);
+    }
+    candidates.sort_by(|left, right| left.operation_id.cmp(&right.operation_id));
+    Ok(candidates)
+}
+
+fn candidate_root_matches(record_root: &str, requested_root: &str) -> bool {
+    #[cfg(windows)]
+    {
+        record_root.eq_ignore_ascii_case(requested_root)
+    }
+    #[cfg(not(windows))]
+    {
+        record_root == requested_root
+    }
 }
 
 #[cfg(test)]

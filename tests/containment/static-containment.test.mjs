@@ -174,6 +174,7 @@ test('preload is side-effect-free and exposes no renderer bridge', () => {
 
 test('Tauri renderer exposes bounded scan and report export operations only', () => {
   const app = readRepositoryFile('src/renderer/src/App.tsx')
+  const css = readRepositoryFile('src/renderer/src/assets/main.css')
   const environment = readRepositoryFile('src/renderer/src/env.d.ts')
 
   assert.match(app, /from '@tauri-apps\/api\/core'/)
@@ -183,6 +184,27 @@ test('Tauri renderer exposes bounded scan and report export operations only', ()
   assert.match(app, /invoke<PrerequisiteVersionReport>\('check_prerequisite_versions'/)
   assert.match(app, /invoke<Ue4ssManagementAssessment>\('assess_ue4ss_management'/)
   assert.match(app, /invoke<\{ readonly filename: string \}>\('export_diagnostic_report'/)
+  assert.match(
+    app,
+    /className="button button-secondary manual-pak-batch-select-button"[\s\S]*複数PAKを選択/
+  )
+  assert.match(app, /multiple: true[\s\S]*一括インストールするManual PAKを選択/)
+  assert.match(app, /setManualPakBatchInstallSources\(selected\)/)
+  assert.match(app, /manualPakBatchInstallSources\.length}件選択中（2〜64件）/)
+  assert.match(app, /function ManualPakTargetRoot\([\s\S]*root \?\? 'Palworldフォルダーを選択してください'/)
+  assert.match(app, /<ManualPakTargetRoot root=\{candidateRoot\} \/>/)
+  assert.match(app, /<ManualPakTargetRoot root=\{candidateRoot\} label="書き込み先" \/>/)
+  assert.match(app, /manual-pak-real-write-warning[\s\S]*このPalworld環境へ実際にPAKを書き込みます。[\s\S]*candidateRoot/)
+  assert.match(app, /className="button button-primary manual-pak-real-write-button"[\s\S]*この\{manualPakBatchInstallState\.response\.selectedCount\}件をインストールする/)
+  const buttonTags = [...app.matchAll(/<button\b[^>]*>/g)].map(([tag]) => tag)
+  assert.ok(buttonTags.length > 0)
+  assert.ok(buttonTags.every((tag) => /\bclassName=/.test(tag)))
+  assert.match(app, /className="button button-danger manual-pak-real-write-button"[\s\S]*アンインストールする/)
+  assert.match(app, /manual-pak-real-write-warning[\s\S]*UE4SS本体ファイルをPalworld環境へ書き込みます/)
+  assert.match(css, /button:not\(:disabled\)\s*\{\s*cursor:\s*pointer;/)
+  assert.match(css, /button:disabled\s*\{\s*cursor:\s*not-allowed;/)
+  assert.match(css, /\.button-danger\s*\{/)
+  assert.match(css, /\.manual-pak-target-root\s*\{/)
   assert.match(app, /request:\s*\{\s*candidateRoot\s*\}/)
   assert.match(app, /Palworld is stopped/)
   assert.match(app, /Steam is not updating or installing Palworld/)

@@ -164,3 +164,20 @@ export function parseManualPakBatchUninstallResponse(
     blockers: value.blockers
   }
 }
+
+export function parseManualPakBatchUninstallRecoveryCandidate(
+  value: unknown
+): ManualPakBatchUninstallResponse | null {
+  if (value === null) return null
+  const candidate = parseManualPakBatchUninstallResponse(value)
+  if (
+    candidate.status !== 'recovery-required' ||
+    candidate.actionKind !== 'batch-uninstall-recovery' ||
+    candidate.operationId === null ||
+    candidate.approvalDigest === null ||
+    !candidate.approvalRequired
+  ) {
+    throw new Error('INVALID_MANUAL_PAK_BATCH_UNINSTALL_RECOVERY_CANDIDATE')
+  }
+  return candidate
+}

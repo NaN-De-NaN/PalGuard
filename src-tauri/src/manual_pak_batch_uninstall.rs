@@ -11,7 +11,9 @@ use crate::manual_pak_install;
 use crate::manual_pak_uninstall;
 #[cfg(not(test))]
 use crate::manual_pak_write::process_blocker;
-use crate::manual_pak_write::{transaction_state_directory, ManualPakWriteState};
+use crate::manual_pak_write::{
+    existing_transaction_state_directory, transaction_state_directory, ManualPakWriteState,
+};
 use crate::transaction;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -66,6 +68,18 @@ fn set_test_process_blocker(blocker: Option<&str>) {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct PrepareManualPakBatchUninstallRequest {
     pub managed_install_refs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct ListCommittedManualPakInstallsRequest {
+    pub candidate_root: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct DiscoverManualPakBatchUninstallRecoveryRequest {
+    pub candidate_root: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -155,6 +169,22 @@ struct ResolvedTarget {
     target_identity: String,
     target_size: u64,
     target_sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CommittedManualPakInstallCandidate {
+    pub provenance_ref: String,
+    pub operation_id: String,
+    pub provenance_source: String,
+    pub target_ref: String,
+    pub target_basename: String,
+    pub committed_status: String,
+    pub root_identity: String,
+    pub paks_identity: String,
+    pub target_identity: String,
+    pub target_size: u64,
+    pub target_sha256: String,
 }
 
 fn valid_text(value: &str, max: usize) -> bool {
@@ -273,6 +303,16 @@ fn namespace_path(state: &Path) -> Result<PathBuf, String> {
             Ok(path)
         }
         Err(_) => Err("TRANSACTION_STATE_UNSAFE".into()),
+    }
+}
+
+fn existing_namespace_path(state: &Path) -> Result<Option<PathBuf>, String> {
+    let path = state.join(NAMESPACE);
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.is_dir() && !metadata_is_reparse(&metadata) => Ok(Some(path)),
+        Ok(_) => Err("PROVENANCE_DISCOVERY_BLOCKED".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err("PROVENANCE_DISCOVERY_BLOCKED".into()),
     }
 }
 
@@ -653,6 +693,145 @@ fn resolve_reference(state: &Path, reference: &str) -> Result<ResolvedTarget, St
     })
 }
 
+/// Read only the valid terminal PM-15 records that can retire provenance.
+///
+/// An unfinished, rolled-back, malformed, or otherwise unverifiable PM-15
+/// journal is deliberately not evidence that an install was uninstalled.  It
+/// is therefore ignored here; the existing recovery discovery remains the
+/// strict authority for blocking and recovering such journals.
+fn list_committed_uninstall_records(state: &Path) -> Result<Vec<UninstallRecord>, String> {
+    let Some(namespace) = existing_namespace_path(state)? else {
+        return Ok(Vec::new());
+    };
+    let mut records = Vec::new();
+    for (index, entry) in fs::read_dir(&namespace)
+        .map_err(|_| "PROVENANCE_DISCOVERY_BLOCKED".to_string())?
+        .enumerate()
+    {
+        if index >= MAX_TARGETS {
+            return Err("PROVENANCE_DISCOVERY_BLOCKED".into());
+        }
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let Ok(metadata) = fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        if !metadata.is_dir() || metadata_is_reparse(&metadata) {
+            continue;
+        }
+        let operation_id = entry.file_name().to_string_lossy().into_owned();
+        if !valid_operation_id(&operation_id) {
+            continue;
+        }
+        let Ok(history) = read_history(&entry.path()) else {
+            continue;
+        };
+        let Some(record) = history.last() else {
+            continue;
+        };
+        if record.operation_id == operation_id && record.phase == "committed" {
+            records.push(record.clone());
+        }
+    }
+    Ok(records)
+}
+
+fn candidate_root_matches(record_root: &str, requested_root: &str) -> bool {
+    #[cfg(windows)]
+    {
+        record_root.eq_ignore_ascii_case(requested_root)
+    }
+    #[cfg(not(windows))]
+    {
+        record_root == requested_root
+    }
+}
+
+fn uninstall_record_retires_candidate(
+    record: &UninstallRecord,
+    candidate_root: &str,
+    candidate: &CommittedManualPakInstallCandidate,
+) -> bool {
+    record.phase == "committed"
+        && candidate_root_matches(&record.candidate_root, candidate_root)
+        && record.root_identity == candidate.root_identity
+        && record.paks_identity == candidate.paks_identity
+        && record.targets.iter().any(|target| {
+            target.provenance_ref == candidate.provenance_ref
+                && target.provenance_source == candidate.provenance_source
+                && target.target_ref == candidate.target_ref
+                && target.target_identity == candidate.target_identity
+                && target.target_size == candidate.target_size
+                && target.target_sha256 == candidate.target_sha256
+        })
+}
+
+/// Read-only PM-15 candidate discovery backed exclusively by the committed
+/// PM-12A and PM-14 journals.  No inventory item, filename, or target path is
+/// treated as ownership evidence here.
+pub(crate) fn list_committed_manual_pak_installs_at_state(
+    state: &Path,
+    candidate_root: &str,
+) -> Result<Vec<CommittedManualPakInstallCandidate>, String> {
+    if !valid_text(candidate_root, 32_768) {
+        return Err("INVALID_CANDIDATE_ROOT".into());
+    }
+    let committed_uninstalls = list_committed_uninstall_records(state)?;
+    let mut candidates = Vec::new();
+    for value in manual_pak_install::list_committed_install_provenance(state, candidate_root)? {
+        let candidate = CommittedManualPakInstallCandidate {
+            provenance_ref: value.operation_id.clone(),
+            operation_id: value.operation_id,
+            provenance_source: "pm12a".into(),
+            target_ref: value.destination_ref.clone(),
+            target_basename: target_leaf(&value.destination_ref)?,
+            committed_status: "committed".into(),
+            root_identity: value.root_identity,
+            paks_identity: value.paks_identity,
+            target_identity: value.published_identity,
+            target_size: value.source_size,
+            target_sha256: value.source_sha256,
+        };
+        if !committed_uninstalls
+            .iter()
+            .any(|record| uninstall_record_retires_candidate(record, candidate_root, &candidate))
+        {
+            candidates.push(candidate);
+        }
+    }
+    for value in
+        manual_pak_batch_install::list_committed_batch_install_provenance(state, candidate_root)?
+    {
+        let operation_id = value
+            .provenance_ref
+            .split_once('#')
+            .map(|(operation, _)| operation.to_owned())
+            .ok_or_else(|| "PROVENANCE_DISCOVERY_BLOCKED".to_string())?;
+        let candidate = CommittedManualPakInstallCandidate {
+            provenance_ref: value.provenance_ref.clone(),
+            operation_id,
+            provenance_source: "pm14".into(),
+            target_ref: value.destination_ref.clone(),
+            target_basename: target_leaf(&value.destination_ref)?,
+            committed_status: "committed".into(),
+            root_identity: value.root_identity,
+            paks_identity: value.paks_identity,
+            target_identity: value.published_identity,
+            target_size: value.source_size,
+            target_sha256: value.source_sha256,
+        };
+        if !committed_uninstalls
+            .iter()
+            .any(|record| uninstall_record_retires_candidate(record, candidate_root, &candidate))
+        {
+            candidates.push(candidate);
+        }
+    }
+    candidates.sort_by(|left, right| left.provenance_ref.cmp(&right.provenance_ref));
+    Ok(candidates)
+}
+
 fn discover_recovery(namespace: &Path) -> Result<Option<UninstallRecord>, String> {
     let metadata = fs::symlink_metadata(namespace).map_err(|_| "RECOVERY_REQUIRED".to_string())?;
     if !metadata.is_dir() || metadata_is_reparse(&metadata) {
@@ -690,6 +869,25 @@ fn discover_recovery(namespace: &Path) -> Result<Option<UninstallRecord>, String
     Ok(found)
 }
 
+fn recovery_response_for_current_root(
+    record: &UninstallRecord,
+    candidate_root: &str,
+) -> Result<Option<ManualPakBatchUninstallResponse>, String> {
+    if record.candidate_root != candidate_root {
+        return Ok(None);
+    }
+    let approval = approval_digest(record)?;
+    Ok(Some(response(
+        "recovery-required",
+        "batch-uninstall-recovery",
+        Some(record.operation_id.clone()),
+        Some(record),
+        true,
+        Some(approval),
+        vec!["RECOVERY_REQUIRED".into()],
+    )))
+}
+
 pub(crate) fn has_unfinished_batch_uninstall(state: &Path) -> Result<bool, String> {
     let namespace = state.join(NAMESPACE);
     match fs::symlink_metadata(&namespace) {
@@ -700,6 +898,28 @@ pub(crate) fn has_unfinished_batch_uninstall(state: &Path) -> Result<bool, Strin
         }
         Ok(_) => Err("RECOVERY_BLOCKED".into()),
     }
+}
+
+pub(crate) fn discover_manual_pak_batch_uninstall_recovery_at_state(
+    state: &Path,
+    candidate_root: &str,
+) -> Result<Option<ManualPakBatchUninstallResponse>, String> {
+    if !valid_text(candidate_root, 32_768) {
+        return Err("INVALID_CANDIDATE_ROOT".into());
+    }
+    let namespace = state.join(NAMESPACE);
+    let metadata = match fs::symlink_metadata(&namespace) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("RECOVERY_REQUIRED".into()),
+        Ok(metadata) => metadata,
+    };
+    if !metadata.is_dir() || metadata_is_reparse(&metadata) {
+        return Err("RECOVERY_REQUIRED".into());
+    }
+    let Some(record) = discover_recovery(&namespace)? else {
+        return Ok(None);
+    };
+    recovery_response_for_current_root(&record, candidate_root)
 }
 
 fn peer_recovery_blocked(state: &Path) -> Result<bool, String> {
@@ -1456,6 +1676,28 @@ fn uninstall_process_blocker() -> Option<String> {
     process_blocker()
 }
 
+#[tauri::command(rename = "list_committed_manual_pak_installs")]
+pub(crate) fn list_committed_manual_pak_installs_command(
+    app: AppHandle,
+    request: ListCommittedManualPakInstallsRequest,
+) -> Result<Vec<CommittedManualPakInstallCandidate>, String> {
+    let Some(state_directory) = existing_transaction_state_directory(&app)? else {
+        return Ok(Vec::new());
+    };
+    list_committed_manual_pak_installs_at_state(&state_directory, &request.candidate_root)
+}
+
+#[tauri::command(rename = "discover_manual_pak_batch_uninstall_recovery")]
+pub(crate) fn discover_manual_pak_batch_uninstall_recovery_command(
+    app: AppHandle,
+    request: DiscoverManualPakBatchUninstallRecoveryRequest,
+) -> Result<Option<ManualPakBatchUninstallResponse>, String> {
+    let Some(state_directory) = existing_transaction_state_directory(&app)? else {
+        return Ok(None);
+    };
+    discover_manual_pak_batch_uninstall_recovery_at_state(&state_directory, &request.candidate_root)
+}
+
 pub(crate) fn prepare_manual_pak_batch_uninstall<R: Runtime>(
     app: &AppHandle<R>,
     state: &ManualPakWriteState,
@@ -1735,6 +1977,74 @@ mod tests {
             targets,
             phase: phase.into(),
         }
+    }
+
+    #[test]
+    fn recovery_candidate_is_bound_to_current_root_and_preserves_prepared_evidence() {
+        let record = record(2, "prepared");
+        assert!(recovery_response_for_current_root(&record, r"C:\Temp")
+            .unwrap()
+            .is_none());
+
+        let candidate = recovery_response_for_current_root(&record, r"C:\Palworld")
+            .unwrap()
+            .expect("current-root recovery candidate");
+        assert_eq!(candidate.status, "recovery-required");
+        assert_eq!(candidate.action_kind, "batch-uninstall-recovery");
+        assert_eq!(candidate.selected_count, 2);
+        assert_eq!(candidate.backup_verified_count, 0);
+        assert_eq!(candidate.deleted_count, 0);
+        assert_eq!(candidate.blockers, vec!["RECOVERY_REQUIRED"]);
+    }
+
+    #[test]
+    fn only_matching_committed_uninstall_retires_install_provenance() {
+        let mut committed = record(2, "committed");
+        committed.targets.iter_mut().for_each(|target| {
+            target.backup_identity = Some(identity(100));
+            target.deleted = true;
+        });
+        let candidate = CommittedManualPakInstallCandidate {
+            provenance_ref: committed.targets[0].provenance_ref.clone(),
+            operation_id: "pm12-install-0".into(),
+            provenance_source: committed.targets[0].provenance_source.clone(),
+            target_ref: committed.targets[0].target_ref.clone(),
+            target_basename: "M0.pak".into(),
+            committed_status: "committed".into(),
+            root_identity: committed.root_identity.clone(),
+            paks_identity: committed.paks_identity.clone(),
+            target_identity: committed.targets[0].target_identity.clone(),
+            target_size: committed.targets[0].target_size,
+            target_sha256: committed.targets[0].target_sha256.clone(),
+        };
+
+        assert!(uninstall_record_retires_candidate(
+            &committed,
+            r"C:\Palworld",
+            &candidate
+        ));
+        for phase in ["prepared", "recovery-required", "rolled-back"] {
+            committed.phase = phase.into();
+            assert!(!uninstall_record_retires_candidate(
+                &committed,
+                r"C:\Palworld",
+                &candidate
+            ));
+        }
+        committed.phase = "committed".into();
+        committed.candidate_root = r"C:\OtherPalworld".into();
+        assert!(!uninstall_record_retires_candidate(
+            &committed,
+            r"C:\Palworld",
+            &candidate
+        ));
+        committed.candidate_root = r"C:\Palworld".into();
+        committed.targets[0].provenance_ref = "pm12-install-unrelated".into();
+        assert!(!uninstall_record_retires_candidate(
+            &committed,
+            r"C:\Palworld",
+            &candidate
+        ));
     }
 
     #[cfg(windows)]
@@ -2027,6 +2337,149 @@ mod tests {
             .blockers
             .iter()
             .any(|value| value == "RECOVERY_BLOCKED"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn committed_provenance_enumeration_survives_fresh_state_and_fails_closed() {
+        let fixture = install_pm14_fixture(2);
+        let root = fixture.root.to_string_lossy().into_owned();
+        let candidates = list_committed_manual_pak_installs_at_state(&fixture.state, &root)
+            .expect("committed PM-14 provenance discovery");
+        assert_eq!(candidates.len(), 2);
+        assert!(candidates.iter().all(|candidate| {
+            candidate.provenance_source == "pm14"
+                && candidate.committed_status == "committed"
+                && candidate.target_ref.starts_with("Pal\\Content\\Paks\\")
+        }));
+
+        let prepared_source = fixture.base.join("sources").join("Prepared.pak");
+        let prepared_source_two = fixture.base.join("sources").join("PreparedTwo.pak");
+        fs::write(&prepared_source, b"prepared-only").expect("prepared source");
+        fs::write(&prepared_source_two, b"prepared-only-two").expect("prepared source two");
+        let prepared = manual_pak_batch_install::prepare_manual_pak_batch_install_at_state(
+            &ManualPakWriteState::default(),
+            manual_pak_batch_install::PrepareManualPakBatchInstallRequest {
+                candidate_root: root.clone(),
+                source_paths: vec![
+                    prepared_source.to_string_lossy().into_owned(),
+                    prepared_source_two.to_string_lossy().into_owned(),
+                ],
+            },
+            fixture.state.clone(),
+        )
+        .expect("prepared operation");
+        assert_eq!(prepared.status, "prepared");
+        assert_eq!(
+            list_committed_manual_pak_installs_at_state(&fixture.state, &root)
+                .expect("discovery with prepared PM-14 history")
+                .len(),
+            2
+        );
+
+        let pm12_base =
+            std::env::temp_dir().join(format!("pm15-pm12-discovery-{}", next_operation_id()));
+        let pm12_root = pm12_base.join("target");
+        let pm12_state = pm12_base.join("state");
+        let pm12_source = pm12_base.join("source.pak");
+        fs::create_dir_all(pm12_root.join("Pal/Content/Paks")).expect("PM-12A paks");
+        fs::create_dir_all(&pm12_state).expect("PM-12A state");
+        fs::write(&pm12_source, b"pm12a").expect("PM-12A source");
+        install_one_pm12a(&pm12_root, &pm12_state, &pm12_source);
+        let pm12_candidates =
+            list_committed_manual_pak_installs_at_state(&pm12_state, &pm12_root.to_string_lossy())
+                .expect("committed PM-12A provenance discovery");
+        assert_eq!(pm12_candidates.len(), 1);
+        assert_eq!(pm12_candidates[0].provenance_source, "pm12a");
+
+        let namespace = fixture.state.join("manual-pak-batch-install-v1");
+        fs::write(namespace.join("unexpected"), b"corrupt namespace entry")
+            .expect("corrupt namespace entry");
+        assert_eq!(
+            list_committed_manual_pak_installs_at_state(&fixture.state, &root).unwrap_err(),
+            "PROVENANCE_DISCOVERY_BLOCKED"
+        );
+
+        fs::remove_dir_all(&fixture.base).expect("remove PM-14 discovery fixture");
+        fs::remove_dir_all(&pm12_base).expect("remove PM-12A discovery fixture");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn committed_pm15_uninstall_retires_matching_install_candidates_on_fresh_rescan() {
+        let base = std::env::temp_dir().join(format!("pm15-retire-{}", next_operation_id()));
+        let root = base.join("target");
+        let paks = root.join("Pal/Content/Paks");
+        let state = base.join("state");
+        let sources = base.join("sources");
+        fs::create_dir_all(&paks).expect("retire paks");
+        fs::create_dir_all(&state).expect("retire state");
+        fs::create_dir_all(&sources).expect("retire sources");
+        let source_a = sources.join("A.pak");
+        let source_b = sources.join("B.pak");
+        fs::write(&source_a, b"retire-a").expect("retire source A");
+        fs::write(&source_b, b"retire-b").expect("retire source B");
+        manual_pak_install::write_test_committed_install_for_collision(&state, &root, &source_a)
+            .expect("PM-12A install A");
+        manual_pak_install::write_test_committed_install_for_collision(&state, &root, &source_b)
+            .expect("PM-12A install B");
+
+        let root_text = root.to_string_lossy().into_owned();
+        let candidates = list_committed_manual_pak_installs_at_state(&state, &root_text)
+            .expect("initial install discovery");
+        assert_eq!(candidates.len(), 2);
+        let namespace = namespace_path(&state).expect("PM-15 namespace");
+        let operation = create_operation_path(&namespace, "pm15-batch-uninstall-deadbeef-0")
+            .expect("PM-15 operation");
+        let targets = candidates
+            .iter()
+            .enumerate()
+            .map(|(index, candidate)| UninstallTarget {
+                provenance_ref: candidate.provenance_ref.clone(),
+                provenance_source: candidate.provenance_source.clone(),
+                target_ref: candidate.target_ref.clone(),
+                target_identity: candidate.target_identity.clone(),
+                target_size: candidate.target_size,
+                target_sha256: candidate.target_sha256.clone(),
+                backup_identity: Some(identity(900 + index as u64)),
+                deleted: true,
+                restored: false,
+            })
+            .collect();
+        let base_record = UninstallRecord {
+            version: VERSION.into(),
+            operation_id: "pm15-batch-uninstall-deadbeef-0".into(),
+            state_identity: identity(902),
+            candidate_root: root_text.clone(),
+            root_identity: candidates[0].root_identity.clone(),
+            paks_identity: candidates[0].paks_identity.clone(),
+            targets,
+            phase: "prepared".into(),
+        };
+        append_record(&operation, &base_record, true).expect("PM-15 prepared journal");
+        let mut next = base_record.clone();
+        for phase in ["approval-consumed", "backup-verified", "deleting-0"] {
+            next.phase = phase.into();
+            append_record(&operation, &next, false).expect("PM-15 progress journal");
+        }
+        next.phase = "deleted-0".into();
+        next.targets[0].deleted = true;
+        append_record(&operation, &next, false).expect("PM-15 first delete journal");
+        next.phase = "deleting-1".into();
+        append_record(&operation, &next, false).expect("PM-15 second delete intent");
+        next.phase = "deleted-1".into();
+        next.targets[1].deleted = true;
+        append_record(&operation, &next, false).expect("PM-15 second delete journal");
+        next.phase = "committed".into();
+        append_record(&operation, &next, false).expect("PM-15 committed journal");
+
+        assert_eq!(
+            list_committed_manual_pak_installs_at_state(&state, &root_text)
+                .expect("fresh install discovery after PM-15")
+                .len(),
+            0
+        );
+        fs::remove_dir_all(&base).expect("remove committed PM-15 fixture");
     }
 
     #[cfg(windows)]

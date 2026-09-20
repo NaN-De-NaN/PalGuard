@@ -256,6 +256,16 @@ fn namespace_path(state: &Path) -> Result<PathBuf, String> {
     }
 }
 
+fn existing_namespace_path(state: &Path) -> Result<Option<PathBuf>, String> {
+    let path = state.join(NAMESPACE);
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.is_dir() && !metadata_is_reparse(&metadata) => Ok(Some(path)),
+        Ok(_) => Err("PROVENANCE_DISCOVERY_BLOCKED".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err("PROVENANCE_DISCOVERY_BLOCKED".into()),
+    }
+}
+
 fn operation_path(namespace: &Path, operation_id: &str) -> Result<PathBuf, String> {
     if !valid_operation_id(operation_id) {
         return Err("INVALID_OPERATION_ID".into());
@@ -1572,10 +1582,17 @@ pub(crate) fn committed_batch_install_provenance(
     state: &Path,
     operation_id: &str,
 ) -> Result<Vec<CommittedManualPakBatchInstallTarget>, String> {
+    let namespace = namespace_path(state)?;
+    committed_batch_install_provenance_at_namespace(&namespace, operation_id)
+}
+
+fn committed_batch_install_provenance_at_namespace(
+    namespace: &Path,
+    operation_id: &str,
+) -> Result<Vec<CommittedManualPakBatchInstallTarget>, String> {
     if !valid_operation_id(operation_id) {
         return Err("PROVENANCE_INVALID".into());
     }
-    let namespace = namespace_path(state)?;
     let directory = operation_path(&namespace, operation_id)?;
     let records = read_history(&directory)?;
     let record = records
@@ -1614,6 +1631,70 @@ pub(crate) fn committed_batch_install_provenance(
             })
         })
         .collect()
+}
+
+/// Enumerate only valid, terminal PM-14 install provenance records.
+///
+/// The existing journal validator remains the authority.  Valid prepared,
+/// applying, rolled-back, or other non-terminal histories are ignored; any
+/// malformed namespace or journal fails closed instead of being promoted.
+pub(crate) fn list_committed_batch_install_provenance(
+    state: &Path,
+    candidate_root: &str,
+) -> Result<Vec<CommittedManualPakBatchInstallTarget>, String> {
+    let Some(namespace) = existing_namespace_path(state)? else {
+        return Ok(Vec::new());
+    };
+    let mut candidates = Vec::new();
+    for (index, entry) in fs::read_dir(&namespace)
+        .map_err(|_| "PROVENANCE_DISCOVERY_BLOCKED".to_string())?
+        .enumerate()
+    {
+        if index >= MAX_TARGETS {
+            return Err("PROVENANCE_DISCOVERY_BLOCKED".into());
+        }
+        let entry = entry.map_err(|_| "PROVENANCE_DISCOVERY_BLOCKED".to_string())?;
+        let metadata = fs::symlink_metadata(entry.path())
+            .map_err(|_| "PROVENANCE_DISCOVERY_BLOCKED".to_string())?;
+        if !metadata.is_dir() || metadata_is_reparse(&metadata) {
+            return Err("PROVENANCE_DISCOVERY_BLOCKED".into());
+        }
+        let operation_id = entry.file_name().to_string_lossy().into_owned();
+        if !valid_operation_id(&operation_id) {
+            return Err("PROVENANCE_DISCOVERY_BLOCKED".into());
+        }
+        let records = read_history(&entry.path())?;
+        if records.first().map(|record| record.operation_id.as_str()) != Some(operation_id.as_str())
+        {
+            return Err("PROVENANCE_DISCOVERY_BLOCKED".into());
+        }
+        let Some(last) = records.last() else {
+            return Err("PROVENANCE_DISCOVERY_BLOCKED".into());
+        };
+        if last.phase != "committed" {
+            continue;
+        }
+        for provenance in
+            committed_batch_install_provenance_at_namespace(&namespace, &operation_id)?
+        {
+            if candidate_root_matches(&provenance.candidate_root, candidate_root) {
+                candidates.push(provenance);
+            }
+        }
+    }
+    candidates.sort_by(|left, right| left.provenance_ref.cmp(&right.provenance_ref));
+    Ok(candidates)
+}
+
+fn candidate_root_matches(record_root: &str, requested_root: &str) -> bool {
+    #[cfg(windows)]
+    {
+        record_root.eq_ignore_ascii_case(requested_root)
+    }
+    #[cfg(not(windows))]
+    {
+        record_root == requested_root
+    }
 }
 
 pub(crate) fn prepare_manual_pak_batch_install<R: Runtime>(
@@ -2728,4 +2809,5 @@ mod tests {
         );
         fs::remove_dir_all(namespace).unwrap();
     }
+
 }

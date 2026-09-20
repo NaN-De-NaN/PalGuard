@@ -48,8 +48,13 @@ import {
 } from './manualPakUninstallContract.ts'
 import {
   parseManualPakBatchUninstallResponse,
+  parseManualPakBatchUninstallRecoveryCandidate,
   type ManualPakBatchUninstallResponse
 } from './manualPakBatchUninstallContract.ts'
+import {
+  parseCommittedManualPakInstallCandidates,
+  type CommittedManualPakInstallCandidate
+} from './manualPakProvenanceContract.ts'
 import {
   prerequisiteCompatibilityLabel,
   prerequisiteComparisonLabel,
@@ -170,6 +175,16 @@ type ManualPakBatchUninstallUiState =
   | { readonly kind: 'result'; readonly response: ManualPakBatchUninstallResponse }
   | { readonly kind: 'failure'; readonly message: string }
 
+type ManualPakBatchUninstallRecoveryDiscoveryState =
+  | { readonly kind: 'idle' | 'loading' }
+  | { readonly kind: 'success'; readonly candidate: ManualPakBatchUninstallResponse | null }
+  | { readonly kind: 'failure'; readonly message: string }
+
+type ManualPakProvenanceDiscoveryState =
+  | { readonly kind: 'idle' | 'loading' }
+  | { readonly kind: 'success'; readonly candidates: readonly CommittedManualPakInstallCandidate[] }
+  | { readonly kind: 'failure'; readonly message: string }
+
 function isBatchEligible(item: InventoryItem, action: 'disable' | 'enable'): boolean {
   if (item.technologyCandidate !== 'manual-pak') return false
   const normalized = item.relativePath.replaceAll('/', '\\')
@@ -211,6 +226,21 @@ function detectorStatusLabel(status: DetectorResult['status']): string {
 
 function diagnosticToneClass(tone: DiagnosticTone): string {
   return `diagnostic diagnostic-${tone}`
+}
+
+function ManualPakTargetRoot({
+  root,
+  label = 'インストール先 Palworld'
+}: {
+  readonly root: string | null
+  readonly label?: string
+}): JSX.Element {
+  return (
+    <div className="manual-pak-target-root" aria-label={label}>
+      <span className="manual-pak-target-root-label">{label}</span>
+      <code>{root ?? 'Palworldフォルダーを選択してください'}</code>
+    </div>
+  )
 }
 
 function ManualPakPlanPreview({
@@ -385,6 +415,9 @@ function ManualPakPlanPreview({
             authoritative.approvalRequired &&
             authoritative.operationId !== null && (
               <>
+                <p className="manual-pak-real-write-warning">
+                  ⚠ 承認するとPalworldのPAKファイル名を変更します。表示された1件だけが対象です。
+                </p>
                 <label className="manual-pak-approval">
                   <input
                     type="checkbox"
@@ -633,7 +666,7 @@ function ManualPakBatchControls({
       </p>
       {canPrepare && (
         <button
-          className="button button-primary"
+          className="button button-secondary"
           type="button"
           onClick={() => onPrepare('selected')}
         >
@@ -677,18 +710,25 @@ function ManualPakBatchControls({
             ))}
           </ul>
           {response.approvalRequired && response.operationId !== null && (
-            <button
-              className="button button-primary"
-              type="button"
-              onClick={() => {
-                if (response.operationId !== null) onExecute(response.operationId)
-              }}
-              disabled={state.kind === 'executing'}
-            >
-              {response.actionKind === 'legacy-close'
-                ? '旧記録を安全に閉じる'
-                : '表示された' + response.selectedCount + '件だけを変更する'}
-            </button>
+            <>
+              {response.actionKind !== 'legacy-close' && (
+                <p className="manual-pak-real-write-warning">
+                  ⚠ 承認するとPalworldのPAKファイル名を変更します。表示された対象だけを変更します。
+                </p>
+              )}
+              <button
+                className={`button ${response.actionKind === 'legacy-close' ? 'button-secondary' : 'button-primary manual-pak-real-write-button'}`}
+                type="button"
+                onClick={() => {
+                  if (response.operationId !== null) onExecute(response.operationId)
+                }}
+                disabled={state.kind === 'executing'}
+              >
+                {response.actionKind === 'legacy-close'
+                  ? '旧記録を安全に閉じる'
+                  : '表示された' + response.selectedCount + '件だけを変更する'}
+              </button>
+            </>
           )}
           {state.kind === 'executing' && (
             <p className="manual-pak-plan-safety">
@@ -914,9 +954,43 @@ function App(): JSX.Element {
   const [manualPakBatchUninstallApproved, setManualPakBatchUninstallApproved] = useState(false)
   const [manualPakBatchUninstallState, setManualPakBatchUninstallState] =
     useState<ManualPakBatchUninstallUiState>({ kind: 'idle' })
+  const [manualPakBatchUninstallRecoveryState, setManualPakBatchUninstallRecoveryState] =
+    useState<ManualPakBatchUninstallRecoveryDiscoveryState>({ kind: 'idle' })
+  const [manualPakProvenanceDiscoveryState, setManualPakProvenanceDiscoveryState] =
+    useState<ManualPakProvenanceDiscoveryState>({ kind: 'idle' })
   const [recentManualPakOperations, setRecentManualPakOperations] = useState<
     readonly { time: string; direction: string; count: number; status: string }[]
   >([])
+
+  const discoverManualPakProvenance = async (root: string): Promise<void> => {
+    setManualPakProvenanceDiscoveryState({ kind: 'loading' })
+    try {
+      const raw = await invoke<unknown>('list_committed_manual_pak_installs', {
+        request: { candidateRoot: root }
+      })
+      setManualPakProvenanceDiscoveryState({
+        kind: 'success',
+        candidates: parseCommittedManualPakInstallCandidates(raw)
+      })
+    } catch (error: unknown) {
+      setManualPakProvenanceDiscoveryState({ kind: 'failure', message: errorMessage(error) })
+    }
+  }
+
+  const discoverManualPakBatchUninstallRecovery = async (root: string): Promise<void> => {
+    setManualPakBatchUninstallRecoveryState({ kind: 'loading' })
+    try {
+      const raw = await invoke<unknown>('discover_manual_pak_batch_uninstall_recovery', {
+        request: { candidateRoot: root }
+      })
+      setManualPakBatchUninstallRecoveryState({
+        kind: 'success',
+        candidate: parseManualPakBatchUninstallRecoveryCandidate(raw)
+      })
+    } catch (error: unknown) {
+      setManualPakBatchUninstallRecoveryState({ kind: 'failure', message: errorMessage(error) })
+    }
+  }
 
   const chooseRoot = async (): Promise<void> => {
     try {
@@ -942,6 +1016,8 @@ function App(): JSX.Element {
         setManualPakBatchInstallSources([])
         setManualPakBatchInstallState({ kind: 'idle' })
         setManualPakUninstallState({ kind: 'idle' })
+        setManualPakBatchUninstallRecoveryState({ kind: 'idle' })
+        setManualPakProvenanceDiscoveryState({ kind: 'idle' })
       }
     } catch (error: unknown) {
       setState({ kind: 'failure', rawMessage: errorMessage(error) })
@@ -980,7 +1056,11 @@ function App(): JSX.Element {
       setManualPakBatchUninstallRefs(new Set())
       setManualPakBatchUninstallApproved(false)
       setManualPakBatchUninstallState({ kind: 'idle' })
+      setManualPakBatchUninstallRecoveryState({ kind: 'loading' })
+      setManualPakProvenanceDiscoveryState({ kind: 'loading' })
       setState({ kind: 'success', result })
+      void discoverManualPakProvenance(candidateRoot)
+      void discoverManualPakBatchUninstallRecovery(candidateRoot)
       void checkPrerequisiteReleaseMetadata(candidateRoot)
       void assessUe4ssManagement(candidateRoot)
     } catch (error: unknown) {
@@ -1312,6 +1392,33 @@ function App(): JSX.Element {
     }
   }
 
+  const prepareManualPakBatchUninstallRecovery = async (): Promise<void> => {
+    if (
+      candidateRoot === null ||
+      manualPakBatchUninstallState.kind !== 'idle' ||
+      manualPakBatchUninstallRecoveryState.kind !== 'success' ||
+      manualPakBatchUninstallRecoveryState.candidate === null
+    ) {
+      return
+    }
+    const candidate = manualPakBatchUninstallRecoveryState.candidate
+    if (candidate.targets.length < 2 || candidate.targets.length > 64) return
+    if (!confirm('この未完了操作を安全に終了します。')) return
+    setManualPakBatchUninstallState({ kind: 'preparing' })
+    setManualPakBatchUninstallApproved(false)
+    try {
+      const raw = await invoke<unknown>('prepare_manual_pak_batch_uninstall', {
+        request: { managedInstallRefs: candidate.targets.map((target) => target.provenanceRef) }
+      })
+      setManualPakBatchUninstallState({
+        kind: 'result',
+        response: parseManualPakBatchUninstallResponse(raw)
+      })
+    } catch (error: unknown) {
+      setManualPakBatchUninstallState({ kind: 'failure', message: errorMessage(error) })
+    }
+  }
+
   const executeManualPakBatchUninstall = async (operationId: string): Promise<void> => {
     if (manualPakBatchUninstallState.kind !== 'result') return
     const preview = manualPakBatchUninstallState.response
@@ -1324,10 +1431,16 @@ function App(): JSX.Element {
           approvalDigest: preview.approvalDigest ?? ''
         }
       })
-      setManualPakBatchUninstallState({
-        kind: 'result',
-        response: parseManualPakBatchUninstallResponse(raw)
-      })
+      const response = parseManualPakBatchUninstallResponse(raw)
+      setManualPakBatchUninstallState({ kind: 'result', response })
+      if (
+        preview.actionKind === 'batch-uninstall-recovery' &&
+        response.status === 'recovery-completed' &&
+        candidateRoot !== null
+      ) {
+        void discoverManualPakBatchUninstallRecovery(candidateRoot)
+        void discoverManualPakProvenance(candidateRoot)
+      }
     } catch (error: unknown) {
       setManualPakBatchUninstallState({ kind: 'failure', message: errorMessage(error) })
     }
@@ -1471,33 +1584,14 @@ function App(): JSX.Element {
         : result.inventory.items.filter((item) => isBatchEligible(item, manualPakBatchAction)),
     [manualPakBatchAction, result]
   )
-  const manualPakBatchUninstallCandidates = useMemo((): readonly { ref: string; label: string }[] => {
-    const candidates: { ref: string; label: string }[] = []
-    if (
-      manualPakInstallState.kind === 'result' &&
-      manualPakInstallState.response.status === 'committed' &&
-      manualPakInstallState.response.operationId !== null &&
-      manualPakInstallState.response.destinationRef !== null
-    ) {
-      candidates.push({
-        ref: manualPakInstallState.response.operationId,
-        label: `PM-12A · ${manualPakInstallState.response.destinationRef}`
-      })
-    }
-    if (
-      manualPakBatchInstallState.kind === 'result' &&
-      manualPakBatchInstallState.response.status === 'committed' &&
-      manualPakBatchInstallState.response.operationId !== null
-    ) {
-      manualPakBatchInstallState.response.targets.forEach((target, index) => {
-        candidates.push({
-          ref: `${manualPakBatchInstallState.response.operationId}#${index}`,
-          label: `PM-14 · ${target.destinationRef}`
-        })
-      })
-    }
-    return candidates
-  }, [manualPakBatchInstallState, manualPakInstallState])
+  const manualPakBatchUninstallCandidates =
+    manualPakProvenanceDiscoveryState.kind === 'success'
+      ? manualPakProvenanceDiscoveryState.candidates
+      : []
+  const manualPakBatchUninstallRecoveryCandidate =
+    manualPakBatchUninstallRecoveryState.kind === 'success'
+      ? manualPakBatchUninstallRecoveryState.candidate
+      : null
   const toggleManualPakBatchSelection = (itemId: string): void => {
     setManualPakBatchSelectedIds((current) => {
       const next = new Set(current)
@@ -2173,8 +2267,12 @@ function App(): JSX.Element {
                                     <p>
                                       UE4SS本体ファイルだけを変更します。Mods/**、設定、mods.txt / mods.json、不明な内容は変更しません。
                                     </p>
+                                    <p className="manual-pak-real-write-warning">
+                                      ⚠ 実行するとUE4SS本体ファイルをPalworld環境へ書き込みます。
+                                    </p>
                                     {ue4ssApplyState.kind === 'prepared' && (
                                       <button
+                                        className="button button-danger manual-pak-real-write-button"
                                         type="button"
                                         disabled={
                                           candidateRoot !== 'repo://fixtures/mvp1-steam-client' ||
@@ -2188,6 +2286,7 @@ function App(): JSX.Element {
                                     )}
                                     {ue4ssApplyState.kind !== 'prepared' && ue4ssApplyState.kind !== 'result' && (
                                       <button
+                                        className="button button-secondary"
                                         type="button"
                                         disabled={
                                           !ue4ssApplyApproved ||
@@ -2650,11 +2749,16 @@ function App(): JSX.Element {
                 <p className="section-kicker">Single Manual PAK Install</p>
                 <h3 id="manual-pak-install-title">Manual PAKを選択してインストール</h3>
                 <div className="manual-pak-install-actions">
-                  <button type="button" onClick={() => void chooseManualPakInstallSource()}>
+                  <button
+                    className="button button-secondary"
+                    type="button"
+                    onClick={() => void chooseManualPakInstallSource()}
+                  >
                     Manual PAKを選択
                   </button>
                   {manualPakInstallSource !== null && <code>{manualPakInstallSource}</code>}
                   <button
+                    className="button button-secondary"
                     type="button"
                     disabled={manualPakInstallSource === null || manualPakInstallState.kind === 'preparing'}
                     onClick={() => void prepareManualPakInstall()}
@@ -2674,13 +2778,19 @@ function App(): JSX.Element {
                     )}
                     {manualPakInstallState.response.approvalRequired &&
                       manualPakInstallState.response.operationId !== null && (
-                        <button
-                          type="button"
-                          disabled={manualPakInstallState.kind === 'executing'}
-                          onClick={() => void executeManualPakInstall(manualPakInstallState.response.operationId ?? '')}
-                        >
-                          明示Approvalして実行
-                        </button>
+                        <>
+                          <p className="manual-pak-real-write-warning">
+                            ⚠ 承認するとPalworldのPAKフォルダへこの1件を書き込みます。
+                          </p>
+                          <button
+                            className="button button-primary manual-pak-real-write-button"
+                            type="button"
+                            disabled={manualPakInstallState.kind === 'executing'}
+                            onClick={() => void executeManualPakInstall(manualPakInstallState.response.operationId ?? '')}
+                          >
+                            この1件をインストールする
+                          </button>
+                        </>
                       )}
                     {manualPakInstallState.response.status === 'committed' && (
                       <>
@@ -2689,6 +2799,7 @@ function App(): JSX.Element {
                           compatibility: UNVERIFIED）
                         </p>
                         <button
+                          className="button button-secondary"
                           type="button"
                           disabled={manualPakUninstallState.kind === 'preparing'}
                           onClick={() => void prepareManualPakUninstall()}
@@ -2722,17 +2833,23 @@ function App(): JSX.Element {
                         )}
                         {manualPakUninstallState.response.approvalRequired &&
                           manualPakUninstallState.response.operationId !== null && (
-                            <button
-                              type="button"
-                              disabled={manualPakUninstallState.kind === 'executing'}
-                              onClick={() =>
-                                void executeManualPakUninstall(
-                                  manualPakUninstallState.response.operationId ?? ''
-                                )
-                              }
-                            >
-                              明示ApprovalしてUninstall
-                            </button>
+                            <>
+                              <p className="manual-pak-real-write-warning">
+                                ⚠ 承認するとPalworldのPAKフォルダからこの1件を削除します。
+                              </p>
+                              <button
+                                className="button button-danger manual-pak-real-write-button"
+                                type="button"
+                                disabled={manualPakUninstallState.kind === 'executing'}
+                                onClick={() =>
+                                  void executeManualPakUninstall(
+                                    manualPakUninstallState.response.operationId ?? ''
+                                  )
+                                }
+                              >
+                                この1件をアンインストールする
+                              </button>
+                            </>
                           )}
                         {manualPakUninstallState.response.status === 'committed' && (
                           <p>Uninstall完了。rescan required（backup/journalは保持）</p>
@@ -2746,12 +2863,18 @@ function App(): JSX.Element {
               <section className="manual-pak-install" aria-labelledby="manual-pak-batch-install-title">
                 <p className="section-kicker">PM-14 Batch Manual PAK Install</p>
                 <h3 id="manual-pak-batch-install-title">複数のManual PAKを一括インストール</h3>
+                <ManualPakTargetRoot root={candidateRoot} />
                 <div className="manual-pak-install-actions">
-                  <button type="button" onClick={() => void chooseManualPakBatchInstallSources()}>
+                  <button
+                    className="button button-secondary manual-pak-batch-select-button"
+                    type="button"
+                    onClick={() => void chooseManualPakBatchInstallSources()}
+                  >
                     複数PAKを選択
                   </button>
                   <span>{manualPakBatchInstallSources.length}件選択中（2〜64件）</span>
                   <button
+                    className="button button-secondary"
                     type="button"
                     disabled={
                       manualPakBatchInstallSources.length < 2 ||
@@ -2762,6 +2885,9 @@ function App(): JSX.Element {
                     Preview
                   </button>
                 </div>
+                <p className="manual-pak-batch-selection-hint">
+                  ファイル選択画面ではCtrlまたはShiftで2件以上を選択できます。
+                </p>
                 {manualPakBatchInstallState.kind === 'preparing' && <p>一括対象を検証中…</p>}
                 {manualPakBatchInstallState.kind === 'failure' && (
                   <p>{manualPakBatchInstallState.message}</p>
@@ -2769,6 +2895,7 @@ function App(): JSX.Element {
                 {(manualPakBatchInstallState.kind === 'result' ||
                   manualPakBatchInstallState.kind === 'executing') && (
                   <div className="manual-pak-install-preview">
+                    <ManualPakTargetRoot root={candidateRoot} label="書き込み先" />
                     <p>
                       対象: {manualPakBatchInstallState.response.selectedCount}件 · Backup:{' '}
                       {manualPakBatchInstallState.response.backupVerifiedCount}件 · Published:{' '}
@@ -2789,17 +2916,24 @@ function App(): JSX.Element {
                     {manualPakBatchInstallState.response.approvalRequired &&
                       manualPakBatchInstallState.response.operationId !== null &&
                       manualPakBatchInstallState.response.approvalDigest !== null && (
-                        <button
-                          type="button"
-                          disabled={manualPakBatchInstallState.kind === 'executing'}
-                          onClick={() =>
-                            void executeManualPakBatchInstall(
-                              manualPakBatchInstallState.response.operationId ?? ''
-                            )
-                          }
-                        >
-                          exact対象を明示Approvalして実行
-                        </button>
+                        <>
+                          <p className="manual-pak-real-write-warning">
+                            ⚠ このPalworld環境へ実際にPAKを書き込みます。書き込み先:{' '}
+                            <code>{candidateRoot ?? '未選択'}</code>
+                          </p>
+                          <button
+                            className="button button-primary manual-pak-real-write-button"
+                            type="button"
+                            disabled={manualPakBatchInstallState.kind === 'executing'}
+                            onClick={() =>
+                              void executeManualPakBatchInstall(
+                                manualPakBatchInstallState.response.operationId ?? ''
+                              )
+                            }
+                          >
+                            この{manualPakBatchInstallState.response.selectedCount}件をインストールする
+                          </button>
+                        </>
                       )}
                     {manualPakBatchInstallState.response.status === 'committed' && (
                       <p>一括インストール完了。fresh rescan required（backup/journalは保持）</p>
@@ -2818,33 +2952,71 @@ function App(): JSX.Element {
                   選択できるのは、この画面で確認できるPM-12A/PM-14 committed provenanceだけです。
                   inventory・ファイル名・.pak.disabledは削除権限になりません。
                 </p>
-                {manualPakBatchUninstallCandidates.length === 0 ? (
+                {manualPakBatchUninstallRecoveryState.kind === 'loading' && (
+                  <p>未完了の操作を確認中…</p>
+                )}
+                {manualPakBatchUninstallRecoveryState.kind === 'failure' && (
+                  <p>未完了の操作を安全に確認できません: {manualPakBatchUninstallRecoveryState.message}</p>
+                )}
+                {manualPakBatchUninstallRecoveryCandidate !== null &&
+                  manualPakBatchUninstallState.kind === 'idle' && (
+                    <aside className="manual-pak-recovery-entry" aria-labelledby="manual-pak-recovery-title">
+                      <h4 id="manual-pak-recovery-title">未完了の操作があります</h4>
+                      <p>前回のアンインストール操作が途中で終了しました。</p>
+                      <p>現在の操作を続行せず、安全に終了できます。</p>
+                      <ManualPakTargetRoot root={candidateRoot} label="対象root" />
+                      <p>対象: {manualPakBatchUninstallRecoveryCandidate.selectedCount}件</p>
+                      {manualPakBatchUninstallRecoveryCandidate.deletedCount === 0 && (
+                        <p className="manual-pak-recovery-evidence">対象ファイルはまだ削除されていません。</p>
+                      )}
+                      <details className="manual-pak-recovery-details">
+                        <summary>技術詳細を見る</summary>
+                        <p>
+                          状態: <code>{manualPakBatchUninstallRecoveryCandidate.status}</code> · 操作ID:{' '}
+                          <code>{manualPakBatchUninstallRecoveryCandidate.operationId}</code>
+                        </p>
+                      </details>
+                      <button
+                        className="button button-danger manual-pak-recovery-entry-button"
+                        type="button"
+                        onClick={() => void prepareManualPakBatchUninstallRecovery()}
+                      >
+                        未完了の操作を安全に終了
+                      </button>
+                    </aside>
+                  )}
+                {manualPakProvenanceDiscoveryState.kind === 'loading' ? (
+                  <p>committed install provenanceを再取得中…</p>
+                ) : manualPakProvenanceDiscoveryState.kind === 'failure' ? (
+                  <p>committed install provenanceを安全に列挙できません: {manualPakProvenanceDiscoveryState.message}</p>
+                ) : manualPakBatchUninstallCandidates.length === 0 ? (
                   <p>committedな管理済みinstallがありません。</p>
                 ) : (
                   <>
                     <fieldset>
                       <legend>managed installs（2〜64件）</legend>
                       {manualPakBatchUninstallCandidates.map((candidate) => (
-                        <label key={candidate.ref}>
+                        <label className="manual-pak-selection-option" key={candidate.provenanceRef}>
                           <input
                             type="checkbox"
-                            checked={manualPakBatchUninstallRefs.has(candidate.ref)}
+                            checked={manualPakBatchUninstallRefs.has(candidate.provenanceRef)}
                             disabled={manualPakBatchUninstallState.kind !== 'idle'}
                             onChange={() => {
                               setManualPakBatchUninstallRefs((current) => {
                                 const next = new Set(current)
-                                if (next.has(candidate.ref)) next.delete(candidate.ref)
-                                else if (next.size < 64) next.add(candidate.ref)
+                                if (next.has(candidate.provenanceRef)) next.delete(candidate.provenanceRef)
+                                else if (next.size < 64) next.add(candidate.provenanceRef)
                                 return next
                               })
                             }}
                           />{' '}
-                          {candidate.label}
+                          {candidate.provenanceSource === 'pm14' ? 'PM-14' : 'PM-12A'} · {candidate.targetRef}
                         </label>
                       ))}
                     </fieldset>
                     <p>選択中: {manualPakBatchUninstallRefs.size}件</p>
                     <button
+                      className="button button-secondary"
                       type="button"
                       disabled={
                         manualPakBatchUninstallRefs.size < 2 ||
@@ -2880,30 +3052,74 @@ function App(): JSX.Element {
                     {manualPakBatchUninstallState.response.blockers.length > 0 && (
                       <p>Blockers: {manualPakBatchUninstallState.response.blockers.join(', ')}</p>
                     )}
-                    {manualPakBatchUninstallState.response.approvalRequired &&
-                      manualPakBatchUninstallState.response.operationId !== null &&
-                      manualPakBatchUninstallState.response.approvalDigest !== null && (
-                        <>
-                          <label className="manual-pak-approval">
-                            <input
-                              type="checkbox"
-                              checked={manualPakBatchUninstallApproved}
-                              onChange={(event) => setManualPakBatchUninstallApproved(event.target.checked)}
-                            />{' '}
-                            表示されたexact対象全件をbackup後に削除することを確認しました
-                          </label>
-                          <button
-                            type="button"
-                            disabled={!manualPakBatchUninstallApproved || manualPakBatchUninstallState.kind === 'executing'}
-                            onClick={() =>
-                              void executeManualPakBatchUninstall(
-                                manualPakBatchUninstallState.response.operationId ?? ''
-                              )
-                            }
-                          >
-                            exact対象を明示Approvalして実行
-                          </button>
-                        </>
+                    {manualPakBatchUninstallState.response.actionKind === 'batch-uninstall-recovery'
+                      ? manualPakBatchUninstallState.response.approvalRequired &&
+                        manualPakBatchUninstallState.response.operationId !== null &&
+                        manualPakBatchUninstallState.response.approvalDigest !== null && (
+                          <>
+                            {manualPakBatchUninstallState.response.status === 'recovery-required' && (
+                              <>
+                                <p className="manual-pak-real-write-warning">
+                                  ⚠ 現在の対象とrootを再検証したうえで、この未完了操作を安全に終了します。
+                                </p>
+                                <label className="manual-pak-approval">
+                                  <input
+                                    type="checkbox"
+                                    checked={manualPakBatchUninstallApproved}
+                                    onChange={(event) => setManualPakBatchUninstallApproved(event.target.checked)}
+                                  />{' '}
+                                  表示された未完了操作を安全に終了することを確認しました
+                                </label>
+                                <button
+                                  className="button button-danger manual-pak-recovery-action-button"
+                                  type="button"
+                                  disabled={!manualPakBatchUninstallApproved || manualPakBatchUninstallState.kind === 'executing'}
+                                  onClick={() =>
+                                    void executeManualPakBatchUninstall(
+                                      manualPakBatchUninstallState.response.operationId ?? ''
+                                    )
+                                  }
+                                >
+                                  未完了の操作を安全に終了
+                                </button>
+                              </>
+                            )}
+                          </>
+                        )
+                      : manualPakBatchUninstallState.response.approvalRequired &&
+                        manualPakBatchUninstallState.response.operationId !== null &&
+                        manualPakBatchUninstallState.response.approvalDigest !== null && (
+                          <>
+                            <p className="manual-pak-real-write-warning">
+                              ⚠ 承認するとPalworldのPAKフォルダから表示された対象を削除します。
+                            </p>
+                            <label className="manual-pak-approval">
+                              <input
+                                type="checkbox"
+                                checked={manualPakBatchUninstallApproved}
+                                onChange={(event) => setManualPakBatchUninstallApproved(event.target.checked)}
+                              />{' '}
+                              表示されたexact対象全件をbackup後に削除することを確認しました
+                            </label>
+                            <button
+                              className="button button-danger manual-pak-real-write-button"
+                              type="button"
+                              disabled={!manualPakBatchUninstallApproved || manualPakBatchUninstallState.kind === 'executing'}
+                              onClick={() =>
+                                void executeManualPakBatchUninstall(
+                                  manualPakBatchUninstallState.response.operationId ?? ''
+                                )
+                              }
+                            >
+                              exact対象を明示Approvalして実行
+                            </button>
+                          </>
+                        )}
+                    {manualPakBatchUninstallState.response.actionKind === 'batch-uninstall-recovery' &&
+                      manualPakBatchUninstallState.response.status === 'recovery-completed' && (
+                        <p className="manual-pak-recovery-completed">
+                          未完了の操作を安全に終了しました。再スキャンしてください。
+                        </p>
                       )}
                     {(manualPakBatchUninstallState.response.status === 'committed' ||
                       manualPakBatchUninstallState.response.status === 'rolled-back' ||

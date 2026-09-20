@@ -217,6 +217,41 @@ pub(crate) fn transaction_state_directory<R: Runtime>(
     Ok(state)
 }
 
+/// Locate the existing transaction state without creating any directories.
+///
+/// Discovery commands use this boundary so a fresh read-only scan cannot
+/// materialize transaction state merely because no PM-12/PM-14 journal exists.
+pub(crate) fn existing_transaction_state_directory<R: Runtime>(
+    app: &AppHandle<R>,
+) -> Result<Option<PathBuf>, String> {
+    let app_data = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("APP_DATA_UNAVAILABLE: {error}"))?;
+    for ancestor in app_data.ancestors() {
+        match std::fs::symlink_metadata(ancestor) {
+            Ok(metadata) if !metadata.is_dir() || metadata_is_reparse(&metadata) => {
+                return Err("TRANSACTION_STATE_UNSAFE".into())
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err("TRANSACTION_STATE_UNSAFE".into()),
+        }
+    }
+
+    let transaction_directory = app_data.join(TRANSACTION_DIRECTORY);
+    let state = transaction_directory.join(MANUAL_PAK_STATE_DIRECTORY);
+    for component in [&app_data, &transaction_directory, &state] {
+        match std::fs::symlink_metadata(component) {
+            Ok(metadata) if metadata.is_dir() && !metadata_is_reparse(&metadata) => {}
+            Ok(_) => return Err("TRANSACTION_STATE_UNSAFE".into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err("TRANSACTION_STATE_UNSAFE".into()),
+        }
+    }
+    Ok(Some(state))
+}
+
 fn metadata_is_reparse(metadata: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {
