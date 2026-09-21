@@ -26,6 +26,7 @@ const NON_RENAME_STATE_DIRECTORIES: &[&str] = &[
     "manual-pak-batch-install-v1",
     "manual-pak-batch-uninstall-v1",
     "manual-pak-uninstall-v1",
+    "ue4ss-update-v1",
 ];
 
 /// The live authority used by PM-13.  FileId64 is intentionally the

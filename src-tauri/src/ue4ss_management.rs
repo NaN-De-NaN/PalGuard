@@ -15,6 +15,10 @@ use std::path::Path;
 
 const SCHEMA: &str = "palguard.pm12g.ue4ss-management-assessment.v1";
 const UPDATE_PLAN_SCHEMA: &str = "palguard.pm12h.ue4ss-update-plan.v1";
+const CURRENT_UE4SS_ROOT: &str = "pal\\binaries\\win64\\ue4ss";
+const LEGACY_UE4SS_ROOT: &str = "pal\\binaries\\win64";
+const SUPPORTED_PROXY_PATH: &str = "pal\\binaries\\win64\\dwmapi.dll";
+const NATIVEMODS_UE4SS_ROOT: &str = "pal\\binaries\\win64\\mods\\nativemods\\ue4ss";
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -185,11 +189,25 @@ pub(crate) fn assess(
         "EXTERNAL_OR_UNKNOWN"
     };
 
-    let package_paths = official_package
-        .members
-        .iter()
-        .map(|member| normalize(&member.relative_path))
-        .collect::<HashSet<_>>();
+    let bounded_fallback = bounded_legacy_fallback_coexistence(
+        inventory,
+        observations,
+        &roots,
+        inventory.complete,
+        target_required_ue4ss.as_deref(),
+        &official_package,
+    );
+    let bounded_pretransition = bounded_pretransition_state(
+        inventory,
+        observations,
+        &roots,
+        inventory.complete,
+        target_required_ue4ss.as_deref(),
+        &official_package,
+    );
+    let bounded_transition = bounded_fallback || bounded_pretransition;
+    let management_root = management_root(&roots, bounded_transition);
+    let package_paths = package_paths_for_root(&official_package, management_root);
     let mut files = Vec::new();
     let mut seen = HashSet::new();
     for observation in observations
@@ -197,20 +215,46 @@ pub(crate) fn assess(
         .filter(|observation| observation.status == "observed")
     {
         let path = normalize(&observation.relative_path);
-        let Some(relative) = relative_to_single_root(&path, &roots) else {
+        let Some(root) = management_root else {
             continue;
         };
-        if relative.is_empty() || !seen.insert(relative.clone()) {
+        let management_relative = relative_to_root(&path, root);
+        let Some(package_relative) = package_coordinate(&path) else {
+            continue;
+        };
+        if package_relative.is_empty() || !seen.insert(package_relative.clone()) {
             continue;
         }
-        if is_protected(&relative) {
+        if package_relative == "ue4ss" && observation.kind == "directory" {
+            continue;
+        }
+        if management_relative.as_deref() == Some("") {
+            continue;
+        }
+        if !is_management_namespace_path(
+            root,
+            management_relative.as_deref(),
+            &package_relative,
+            observation,
+            &package_paths,
+        ) {
+            continue;
+        }
+        if is_current_runtime_evidence(&package_relative, observation) {
+            files.push(Ue4ssFileClassification {
+                relative_path: observation.relative_path.replace('/', "\\"),
+                classification: "current-root/runtime evidence".to_owned(),
+                package_member: None,
+                evidence: "UE4SS.log is retained as bounded current-root runtime evidence; the filename does not establish successful loading, compatibility, ownership, or mutation authority.".to_owned(),
+            });
+        } else if is_protected(&package_relative) {
             files.push(Ue4ssFileClassification {
                 relative_path: observation.relative_path.replace('/', "\\"),
                 classification: "protected mutable/user content".to_owned(),
-                package_member: package_member_for(&relative, &package_paths),
+                package_member: package_member_for(&package_relative, &package_paths),
                 evidence: "UE4SS settings, loader lists, or Mods namespace is preserved as protected content; package membership does not grant mutation authority.".to_owned(),
             });
-        } else if let Some(member) = package_member_for(&relative, &package_paths) {
+        } else if let Some(member) = package_member_for(&package_relative, &package_paths) {
             files.push(Ue4ssFileClassification {
                 relative_path: observation.relative_path.replace('/', "\\"),
                 classification: "official-package evidence".to_owned(),
@@ -225,6 +269,9 @@ pub(crate) fn assess(
                 evidence: "The observed path is outside the bounded official package member set and remains untrusted.".to_owned(),
             });
         }
+    }
+    if bounded_transition {
+        append_preserved_fallback_evidence(&mut files, observations);
     }
     let protected_content_count = files
         .iter()
@@ -245,7 +292,7 @@ pub(crate) fn assess(
     if installed.state != "VERSION_KNOWN" {
         blockers.push("INSTALLED_UE4SS_VERSION_UNKNOWN".to_owned());
     }
-    if roots.len() != 1 || duplicate {
+    if !bounded_transition && (roots.len() != 1 || duplicate) {
         blockers.push("DUPLICATE_OR_AMBIGUOUS_UE4SS_LOADER_SOURCE".to_owned());
     }
     if unknown_content_count > 0 {
@@ -324,19 +371,322 @@ fn official_package_matches_target(package: &Ue4ssOfficialPackageEvidence, targe
             .is_some_and(|name| name.to_ascii_lowercase().contains(&target))
 }
 
-fn relative_to_single_root(path: &str, roots: &[String]) -> Option<String> {
-    if roots.len() != 1 {
-        return None;
-    }
-    let root = roots.first()?;
+fn relative_to_root(path: &str, root: &str) -> Option<String> {
     if path == root {
         return Some(String::new());
     }
-    path.strip_prefix(&(root.clone() + "\\")).map(str::to_owned)
+    path.strip_prefix(&(root.to_owned() + "\\"))
+        .map(str::to_owned)
+}
+
+fn management_root<'a>(roots: &'a [String], bounded_fallback: bool) -> Option<&'a str> {
+    if bounded_fallback {
+        Some(CURRENT_UE4SS_ROOT)
+    } else if roots.len() == 1 {
+        roots.first().map(String::as_str)
+    } else {
+        None
+    }
+}
+
+fn bounded_legacy_fallback_coexistence(
+    inventory: &InventoryResult,
+    observations: &[BoundedObservation],
+    roots: &[String],
+    scan_complete: bool,
+    target_required_ue4ss: Option<&str>,
+    official_package: &Ue4ssOfficialPackageEvidence,
+) -> bool {
+    if !scan_complete || !exact_verified_target_package(official_package, target_required_ue4ss) {
+        return false;
+    }
+
+    let mut distinct_roots = roots.to_vec();
+    distinct_roots.sort();
+    distinct_roots.dedup();
+    let mut expected_roots = vec![CURRENT_UE4SS_ROOT.to_owned(), LEGACY_UE4SS_ROOT.to_owned()];
+    expected_roots.sort();
+    if distinct_roots != expected_roots || roots.len() != 2 {
+        return false;
+    }
+
+    if !observed_file_at(observations, &format!("{LEGACY_UE4SS_ROOT}\\UE4SS.dll"))
+        || !observed_directory_at(observations, CURRENT_UE4SS_ROOT)
+        || !observed_file_at(observations, &format!("{CURRENT_UE4SS_ROOT}\\UE4SS.dll"))
+        || !observed_file_at(observations, SUPPORTED_PROXY_PATH)
+    {
+        return false;
+    }
+
+    let supported_proxy_count = observations
+        .iter()
+        .filter(|observation| {
+            observation.status == "observed"
+                && observation.kind != "directory"
+                && normalize(&observation.relative_path) == SUPPORTED_PROXY_PATH
+        })
+        .count();
+    if supported_proxy_count != 1 {
+        return false;
+    }
+
+    if observations.iter().any(|observation| {
+        observation.status == "observed" && {
+            let path = normalize(&observation.relative_path);
+            path.starts_with(&(LEGACY_UE4SS_ROOT.to_owned() + "\\"))
+                && path.rsplit('\\').next() == Some("override.txt")
+        }
+    }) {
+        return false;
+    }
+
+    !has_alternate_or_workshop_loader_evidence(inventory, observations)
+}
+
+/// Recognize the narrow update-before-install state. This remains separate
+/// from the post-install coexistence fallback: the current core DLL must be
+/// absent, while the exact verified archive must provide the DLL that the
+/// plan will add.
+fn bounded_pretransition_state(
+    inventory: &InventoryResult,
+    observations: &[BoundedObservation],
+    roots: &[String],
+    scan_complete: bool,
+    target_required_ue4ss: Option<&str>,
+    official_package: &Ue4ssOfficialPackageEvidence,
+) -> bool {
+    if !scan_complete || !exact_verified_target_package(official_package, target_required_ue4ss) {
+        return false;
+    }
+
+    let mut distinct_roots = roots.to_vec();
+    distinct_roots.sort();
+    distinct_roots.dedup();
+    let mut expected_legacy_only = vec![LEGACY_UE4SS_ROOT.to_owned()];
+    expected_legacy_only.sort();
+    let mut expected_with_current =
+        vec![CURRENT_UE4SS_ROOT.to_owned(), LEGACY_UE4SS_ROOT.to_owned()];
+    expected_with_current.sort();
+    if (distinct_roots != expected_legacy_only && distinct_roots != expected_with_current)
+        || roots.len() != distinct_roots.len()
+    {
+        return false;
+    }
+
+    if !observed_file_at(observations, &format!("{LEGACY_UE4SS_ROOT}\\UE4SS.dll"))
+        || !observed_directory_at(observations, CURRENT_UE4SS_ROOT)
+        || observed_file_at(observations, &format!("{CURRENT_UE4SS_ROOT}\\UE4SS.dll"))
+        || !observed_file_at(observations, SUPPORTED_PROXY_PATH)
+    {
+        return false;
+    }
+
+    let supported_proxy_count = observations
+        .iter()
+        .filter(|observation| {
+            observation.status == "observed"
+                && observation.kind != "directory"
+                && normalize(&observation.relative_path) == SUPPORTED_PROXY_PATH
+        })
+        .count();
+    if supported_proxy_count != 1 {
+        return false;
+    }
+
+    if observations.iter().any(|observation| {
+        observation.status == "observed" && {
+            let path = normalize(&observation.relative_path);
+            path.starts_with(&(LEGACY_UE4SS_ROOT.to_owned() + "\\"))
+                && path.rsplit('\\').next() == Some("override.txt")
+        }
+    }) {
+        return false;
+    }
+
+    !has_alternate_or_workshop_loader_evidence(inventory, observations)
+}
+
+fn exact_verified_target_package(
+    package: &Ue4ssOfficialPackageEvidence,
+    target: Option<&str>,
+) -> bool {
+    let Some(target) = target else {
+        return false;
+    };
+    if !valid_identity(target)
+        || package.status != "VERIFIED"
+        || package.repository != "Okaetsu/RE-UE4SS"
+        || package.release_id.is_none_or(|value| value == 0)
+        || package.asset_id.is_none_or(|value| value == 0)
+        || package.asset_name.as_deref().is_none_or(str::is_empty)
+        || package.error.is_some()
+        || package
+            .archive_sha256
+            .as_deref()
+            .is_none_or(|value| !valid_digest(value))
+        || package
+            .tag
+            .as_deref()
+            .is_none_or(|value| !value.eq_ignore_ascii_case(target))
+    {
+        return false;
+    }
+    package
+        .members
+        .iter()
+        .filter(|member| {
+            member.entry_type == "FILE"
+                && valid_digest(&member.sha256)
+                && matches!(
+                    normalize(&member.relative_path).as_str(),
+                    "ue4ss.dll" | "ue4ss\\ue4ss.dll"
+                )
+        })
+        .count()
+        == 1
+}
+
+fn observed_file_at(observations: &[BoundedObservation], expected: &str) -> bool {
+    observations.iter().any(|observation| {
+        observation.status == "observed"
+            && observation.kind != "directory"
+            && normalize(&observation.relative_path) == normalize(expected)
+    })
+}
+
+fn observed_directory_at(observations: &[BoundedObservation], expected: &str) -> bool {
+    observations.iter().any(|observation| {
+        observation.status == "observed"
+            && observation.kind == "directory"
+            && normalize(&observation.relative_path) == normalize(expected)
+    })
+}
+
+fn has_alternate_or_workshop_loader_evidence(
+    inventory: &InventoryResult,
+    observations: &[BoundedObservation],
+) -> bool {
+    observations.iter().any(|observation| {
+        normalize(&observation.relative_path) == NATIVEMODS_UE4SS_ROOT
+            || normalize(&observation.relative_path)
+                .starts_with(&(NATIVEMODS_UE4SS_ROOT.to_owned() + "\\"))
+    }) || inventory.items.iter().any(|item| {
+        item.technology_candidate.eq_ignore_ascii_case("workshop")
+            && normalize(&item.relative_path).contains("ue4ss")
+    }) || inventory.relationships.iter().any(|relationship| {
+        relationship.relation == "UNRESOLVED_RELATION"
+            && normalize(&relationship.target_ref).starts_with(NATIVEMODS_UE4SS_ROOT)
+    })
+}
+
+fn is_current_runtime_evidence(relative: &str, observation: &BoundedObservation) -> bool {
+    normalize(relative) == "ue4ss\\ue4ss.log"
+        && observation.status == "observed"
+        && observation.kind != "directory"
+}
+
+fn is_current_runtime_relative(_root: &str, relative: &str) -> bool {
+    normalize(relative) == "ue4ss\\ue4ss.log"
+}
+
+fn package_paths_for_root(
+    package: &Ue4ssOfficialPackageEvidence,
+    root: Option<&str>,
+) -> HashSet<String> {
+    package
+        .members
+        .iter()
+        .filter_map(|member| package_member_relative_for_root(&member.relative_path, root))
+        .collect()
+}
+
+fn package_member_relative_for_root(path: &str, _root: Option<&str>) -> Option<String> {
+    safe_member_path(path)
+}
+
+fn package_member_display_path_for_root(path: &str, _root: Option<&str>) -> String {
+    path.replace('/', "\\")
+}
+
+fn package_coordinate(path: &str) -> Option<String> {
+    let relative = relative_to_root(path, LEGACY_UE4SS_ROOT)?;
+    safe_member_path(&relative)
+}
+
+fn append_preserved_fallback_evidence(
+    files: &mut Vec<Ue4ssFileClassification>,
+    observations: &[BoundedObservation],
+) {
+    if let Some(observation) = observations.iter().find(|observation| {
+        observation.status == "observed"
+            && normalize(&observation.relative_path) == format!("{LEGACY_UE4SS_ROOT}\\ue4ss.dll")
+    }) {
+        files.push(Ue4ssFileClassification {
+            relative_path: observation.relative_path.replace('/', "\\"),
+            classification: "preserved legacy fallback evidence".to_owned(),
+            package_member: None,
+            evidence: "The legacy Win64\\UE4SS.dll is retained as fallback evidence for the bounded current-layout coexistence. It is not a package target, ownership proof, cleanup candidate, backup-for-mutation, or DELETE/MOVE/RENAME/REPLACE target.".to_owned(),
+        });
+    }
+    if let Some(observation) = observations.iter().find(|observation| {
+        observation.status == "observed"
+            && observation.kind != "directory"
+            && normalize(&observation.relative_path) == SUPPORTED_PROXY_PATH
+    }) {
+        files.push(Ue4ssFileClassification {
+            relative_path: observation.relative_path.replace('/', "\\"),
+            classification: "preserved loader proxy evidence".to_owned(),
+            package_member: None,
+            evidence: "The single supported Win64\\dwmapi.dll proxy is retained as loader evidence only; proxy presence does not prove runtime loading, ownership, or mutation authority.".to_owned(),
+        });
+    }
+}
+
+/// Limit update assessment to paths that have UE4SS management evidence.
+///
+/// The inventory detector intentionally keeps the legacy-flat candidate root
+/// at `Pal\\Binaries\\Win64` so it can report loader overlap. That root is
+/// not itself an authorization boundary: sibling game content must not become
+/// UE4SS unknown content merely because it shares the directory. The current
+/// `ue4ss` subtree, exact package members, and the detector's established
+/// legacy/loader-shaped paths remain in scope.
+fn is_management_namespace_path(
+    root: &str,
+    management_relative: Option<&str>,
+    package_relative: &str,
+    observation: &BoundedObservation,
+    package_paths: &HashSet<String>,
+) -> bool {
+    if package_member_for(package_relative, package_paths).is_some() {
+        return true;
+    }
+    let Some(relative) = management_relative else {
+        return false;
+    };
+    if root.ends_with("\\ue4ss") || relative == "ue4ss" || relative.starts_with("ue4ss\\") {
+        return true;
+    }
+    if root != "pal\\binaries\\win64" {
+        return false;
+    }
+
+    // These are the existing inventory detector's legacy markers. The Mods
+    // tree is retained as legacy UE4SS content; it is not a safe-to-mutate
+    // classification and remains subject to is_protected().
+    if relative == "mods" || relative.starts_with("mods\\") {
+        return true;
+    }
+    let is_direct_file = !relative.contains('\\') && observation.kind != "directory";
+    is_direct_file
+        && matches!(
+            relative,
+            "dwmapi.dll" | "ue4ss.dll" | "ue4ss-settings.ini" | "membervariablelayout.ini"
+        )
 }
 
 fn is_protected(relative: &str) -> bool {
     let folded = relative.to_ascii_lowercase();
+    let folded = folded.strip_prefix("ue4ss\\").unwrap_or(&folded);
     folded == "ue4ss-settings.ini"
         || folded == "mods.txt"
         || folded == "mods.json"
@@ -345,13 +695,9 @@ fn is_protected(relative: &str) -> bool {
 }
 
 fn package_member_for(relative: &str, package_paths: &HashSet<String>) -> Option<String> {
-    if package_paths.contains(relative) {
-        return Some(relative.to_owned());
-    }
-    let mut parts = relative.splitn(2, '\\');
-    let _prefix = parts.next()?;
-    let suffix = parts.next()?;
-    package_paths.contains(suffix).then(|| suffix.to_owned())
+    package_paths
+        .contains(relative)
+        .then(|| relative.to_owned())
 }
 
 fn normalize(value: &str) -> String {
@@ -477,7 +823,7 @@ struct CurrentObservedFile<'a> {
 }
 
 pub(crate) fn build_update_plan(
-    root: &Path,
+    package_install_base: &Path,
     root_ref: &str,
     root_identity: Option<String>,
     scan_complete: bool,
@@ -505,9 +851,26 @@ pub(crate) fn build_update_plan(
                 .flat_map(|detector| detector.diagnostics.iter()),
         )
         .any(|diagnostic| diagnostic == "DUPLICATE_LOADER_CANDIDATE" || diagnostic == "AMBIGUOUS");
-    let root_locator = roots
-        .first()
-        .cloned()
+    let bounded_fallback = bounded_legacy_fallback_coexistence(
+        inventory,
+        observations,
+        &roots,
+        scan_complete && inventory.complete,
+        Some(&selected.required_ue4ss),
+        &official_package,
+    );
+    let bounded_pretransition = bounded_pretransition_state(
+        inventory,
+        observations,
+        &roots,
+        scan_complete && inventory.complete,
+        Some(&selected.required_ue4ss),
+        &official_package,
+    );
+    let bounded_transition = bounded_fallback || bounded_pretransition;
+    let management_root = management_root(&roots, bounded_transition);
+    let root_locator = management_root
+        .map(str::to_owned)
         .unwrap_or_else(|| root_ref.to_owned());
     let mut blockers = Vec::new();
     if roots.iter().any(|root| safe_member_path(root).is_none()) {
@@ -516,7 +879,7 @@ pub(crate) fn build_update_plan(
     if !scan_complete {
         blockers.push("FRESH_SCAN_INCOMPLETE".to_owned());
     }
-    if roots.len() != 1 || duplicate {
+    if !bounded_transition && (roots.len() != 1 || duplicate) {
         blockers.push("DUPLICATE_OR_AMBIGUOUS_UE4SS_LOADER_SOURCE".to_owned());
     }
     if official_package.status != "VERIFIED"
@@ -537,31 +900,42 @@ pub(crate) fn build_update_plan(
         blockers.push("OFFICIAL_UE4SS_TARGET_UNKNOWN".to_owned());
     }
 
+    let package_paths = package_paths_for_root(&official_package, management_root);
     let mut current = BTreeMap::<String, CurrentObservedFile<'_>>::new();
     for observation in observations
         .iter()
         .filter(|observation| observation.status == "observed")
     {
-        let Some(relative) =
-            relative_to_single_root(&normalize(&observation.relative_path), &roots)
-        else {
+        let Some(root) = management_root else {
             continue;
         };
-        if relative.is_empty() {
+        let observation_path = normalize(&observation.relative_path);
+        let management_relative = relative_to_root(&observation_path, root);
+        let Some(package_relative) = package_coordinate(&observation_path) else {
+            continue;
+        };
+        if package_relative.is_empty() {
             continue;
         }
-        let Some(relative) = safe_member_path(&relative) else {
-            blockers.push("UNSAFE_UE4SS_CURRENT_MAPPING".to_owned());
+        if management_relative.as_deref() == Some("") {
             continue;
-        };
-        let raw_path = observation.relative_path.replace('/', "\\");
-        let display_path = raw_path
-            .get(roots.first().map_or(0, |root| root.len().saturating_add(1))..)
-            .unwrap_or(&relative)
-            .to_owned();
+        }
+        if package_relative == "ue4ss" && observation.kind == "directory" {
+            continue;
+        }
+        if !is_management_namespace_path(
+            root,
+            management_relative.as_deref(),
+            &package_relative,
+            observation,
+            &package_paths,
+        ) {
+            continue;
+        }
+        let display_path = package_relative.clone();
         if current
             .insert(
-                relative.clone(),
+                package_relative.clone(),
                 CurrentObservedFile {
                     observation,
                     display_path,
@@ -574,12 +948,14 @@ pub(crate) fn build_update_plan(
     }
 
     let mut target_files = BTreeMap::<String, &Ue4ssPackageMember>::new();
+    let target_root = management_root;
     for member in &official_package.members {
         if member.entry_type == "FILE" && !valid_digest(&member.sha256) {
             blockers.push("OFFICIAL_UE4SS_TARGET_UNKNOWN".to_owned());
             continue;
         }
-        let Some(relative) = safe_member_path(&member.relative_path) else {
+        let Some(relative) = package_member_relative_for_root(&member.relative_path, target_root)
+        else {
             blockers.push("UNSAFE_UE4SS_TARGET_MEMBER".to_owned());
             continue;
         };
@@ -600,6 +976,8 @@ pub(crate) fn build_update_plan(
                 current_sha256: None,
                 target_sha256: None,
             });
+        } else if is_current_runtime_relative(management_root.unwrap_or_default(), relative) {
+            continue;
         } else if !target_files.contains_key(relative) {
             unknown_refs.push(observed.display_path.clone());
             operations.push(Ue4ssUpdateOperation {
@@ -612,8 +990,8 @@ pub(crate) fn build_update_plan(
     }
 
     for (relative, member) in &target_files {
-        let display = member.relative_path.replace('/', "\\");
-        if is_protected(relative) {
+        let display = package_member_display_path_for_root(&member.relative_path, target_root);
+        if is_current_runtime_relative(root_locator.as_str(), relative) || is_protected(relative) {
             continue;
         }
         if member.entry_type != "FILE" {
@@ -645,7 +1023,7 @@ pub(crate) fn build_update_plan(
             }
             Some(observed) => {
                 match crate::transaction::read_only_file_digest(
-                    &root.join(&observed.observation.relative_path),
+                    &package_install_base.join(relative),
                 ) {
                     Ok((size, digest)) if size == observed.observation.byte_size => digest,
                     Ok(_) => {
@@ -695,7 +1073,7 @@ pub(crate) fn build_update_plan(
             member.entry_type == "FILE" && !is_protected(&normalize(&member.relative_path))
         })
         .map(|member| Ue4ssExpectedPostState {
-            relative_path: member.relative_path.replace('/', "\\"),
+            relative_path: package_member_display_path_for_root(&member.relative_path, target_root),
             state: "TARGET_PACKAGE".to_owned(),
             sha256: Some(member.sha256.clone()),
         })
@@ -832,17 +1210,25 @@ mod tests {
     }
 
     fn inventory(path: &str, diagnostics: Vec<String>) -> InventoryResult {
+        inventory_with_roots(&[path], diagnostics)
+    }
+
+    fn inventory_with_roots(paths: &[&str], diagnostics: Vec<String>) -> InventoryResult {
         InventoryResult {
             complete: true,
-            items: vec![InventoryItem {
-                id: "ue4ss:test".to_owned(),
-                technology_candidate: "ue4ss".to_owned(),
-                relative_path: path.to_owned(),
-                kind: "directory".to_owned(),
-                validation_state: "candidate".to_owned(),
-                evidence_summary: "layout".to_owned(),
-                diagnostics: Vec::new(),
-            }],
+            items: paths
+                .iter()
+                .enumerate()
+                .map(|(index, path)| InventoryItem {
+                    id: format!("ue4ss:test:{index}"),
+                    technology_candidate: "ue4ss".to_owned(),
+                    relative_path: (*path).to_owned(),
+                    kind: "directory".to_owned(),
+                    validation_state: "candidate".to_owned(),
+                    evidence_summary: "layout".to_owned(),
+                    diagnostics: Vec::new(),
+                })
+                .collect(),
             diagnostics,
             detectors: vec![DetectorResult {
                 detector: "ue4ss".to_owned(),
@@ -866,7 +1252,7 @@ mod tests {
             archive_sha256: Some("a".repeat(64)),
             namespace: "UE4SS runtime archive".to_owned(),
             members: vec![Ue4ssPackageMember {
-                relative_path: "ue4ss.dll".to_owned(),
+                relative_path: "ue4ss\\UE4SS.dll".to_owned(),
                 entry_type: "FILE".to_owned(),
                 uncompressed_size: 1,
                 sha256: "b".repeat(64),
@@ -914,6 +1300,99 @@ mod tests {
         }
     }
 
+    fn bounded_coexistence_observations() -> Vec<BoundedObservation> {
+        vec![
+            BoundedObservation {
+                relative_path: "Pal\\Binaries\\Win64".to_owned(),
+                kind: "directory".to_owned(),
+                status: "observed".to_owned(),
+                area: "binaries-win64".to_owned(),
+                byte_size: 0,
+            },
+            BoundedObservation {
+                relative_path: "Pal\\Binaries\\Win64\\UE4SS.dll".to_owned(),
+                kind: "native-loader".to_owned(),
+                status: "observed".to_owned(),
+                area: "binaries-win64".to_owned(),
+                byte_size: 7,
+            },
+            BoundedObservation {
+                relative_path: "Pal\\Binaries\\Win64\\dwmapi.dll".to_owned(),
+                kind: "native-loader".to_owned(),
+                status: "observed".to_owned(),
+                area: "binaries-win64".to_owned(),
+                byte_size: 5,
+            },
+            BoundedObservation {
+                relative_path: "Pal\\Binaries\\Win64\\ue4ss".to_owned(),
+                kind: "directory".to_owned(),
+                status: "observed".to_owned(),
+                area: "binaries-win64".to_owned(),
+                byte_size: 0,
+            },
+            BoundedObservation {
+                relative_path: "Pal\\Binaries\\Win64\\ue4ss\\UE4SS.dll".to_owned(),
+                kind: "native-loader".to_owned(),
+                status: "observed".to_owned(),
+                area: "binaries-win64".to_owned(),
+                byte_size: 3,
+            },
+            BoundedObservation {
+                relative_path: "Pal\\Binaries\\Win64\\ue4ss\\UE4SS-settings.ini".to_owned(),
+                kind: "file".to_owned(),
+                status: "observed".to_owned(),
+                area: "binaries-win64".to_owned(),
+                byte_size: 8,
+            },
+            BoundedObservation {
+                relative_path: "Pal\\Binaries\\Win64\\ue4ss\\UE4SS.log".to_owned(),
+                kind: "file".to_owned(),
+                status: "observed".to_owned(),
+                area: "binaries-win64".to_owned(),
+                byte_size: 4,
+            },
+        ]
+    }
+
+    fn bounded_coexistence_inventory(observations: &[BoundedObservation]) -> InventoryResult {
+        crate::inventory::detect_all(observations)
+    }
+
+    fn bounded_coexistence_package() -> Ue4ssOfficialPackageEvidence {
+        package_with_members(vec![
+            member("ue4ss\\UE4SS.dll", b"new core"),
+            member("ue4ss\\runtime.dll", b"runtime"),
+            member("ue4ss\\UE4SS-settings.ini", b"settings"),
+        ])
+    }
+
+    fn bounded_coexistence_assessment(
+        inventory: &InventoryResult,
+        observations: &[BoundedObservation],
+        package: Ue4ssOfficialPackageEvidence,
+    ) -> Ue4ssManagementAssessment {
+        assess(
+            inventory,
+            observations,
+            installed("VERSION_KNOWN", Some("2281fa31")),
+            Some("2281fa31".to_owned()),
+            package,
+        )
+    }
+
+    fn bounded_pretransition_observations() -> Vec<BoundedObservation> {
+        bounded_coexistence_observations()
+            .into_iter()
+            .filter(|observation| {
+                normalize(&observation.relative_path) != format!("{CURRENT_UE4SS_ROOT}\\ue4ss.dll")
+            })
+            .collect()
+    }
+
+    fn bounded_pretransition_inventory() -> InventoryResult {
+        crate::inventory::detect_all(&bounded_pretransition_observations())
+    }
+
     fn write_test_file(path: &std::path::Path, bytes: &[u8]) {
         let mut file = OpenOptions::new()
             .create(true)
@@ -922,6 +1401,152 @@ mod tests {
             .open(path)
             .expect("synthetic test file");
         file.write_all(bytes).expect("synthetic test bytes");
+    }
+
+    #[test]
+    fn package_coordinates_are_root_independent_and_preserve_nested_members() {
+        let root = std::env::temp_dir().join(format!(
+            "palguard-pm20-package-coordinate-{}",
+            std::process::id()
+        ));
+        let win64 = root.join("Pal/Binaries/Win64");
+        let ue4ss = win64.join("ue4ss");
+        fs::create_dir_all(&ue4ss).expect("synthetic Win64 install base");
+        write_test_file(&win64.join("dwmapi.dll"), b"old proxy");
+        write_test_file(&ue4ss.join("UE4SS.dll"), b"old core");
+
+        let observations = vec![
+            BoundedObservation {
+                relative_path: "Pal\\Binaries\\Win64".to_owned(),
+                kind: "directory".to_owned(),
+                status: "observed".to_owned(),
+                area: "binaries-win64".to_owned(),
+                byte_size: 0,
+            },
+            BoundedObservation {
+                relative_path: "Pal\\Binaries\\Win64\\dwmapi.dll".to_owned(),
+                kind: "native-loader".to_owned(),
+                status: "observed".to_owned(),
+                area: "binaries-win64".to_owned(),
+                byte_size: b"old proxy".len() as u64,
+            },
+            BoundedObservation {
+                relative_path: "Pal\\Binaries\\Win64\\ue4ss".to_owned(),
+                kind: "directory".to_owned(),
+                status: "observed".to_owned(),
+                area: "binaries-win64".to_owned(),
+                byte_size: 0,
+            },
+            BoundedObservation {
+                relative_path: "Pal\\Binaries\\Win64\\ue4ss\\UE4SS.dll".to_owned(),
+                kind: "native-loader".to_owned(),
+                status: "observed".to_owned(),
+                area: "binaries-win64".to_owned(),
+                byte_size: b"old core".len() as u64,
+            },
+        ];
+        let package = package_with_members(vec![
+            member("dwmapi.dll", b"new proxy"),
+            member("ue4ss\\UE4SS.dll", b"new core"),
+            member("ue4ss\\UE4SS_SDK_Backends\\UE4SS.json", b"backend manifest"),
+        ]);
+
+        let build = |management_root: &str| {
+            let inventory = inventory(management_root, Vec::new());
+            let assessment =
+                bounded_coexistence_assessment(&inventory, &observations, package.clone());
+            build_update_plan(
+                &win64,
+                "C:\\Palworld",
+                None,
+                true,
+                &inventory,
+                &observations,
+                installed("VERSION_KNOWN", Some("2281fa31")),
+                selected(),
+                package.clone(),
+                assessment,
+            )
+        };
+
+        let legacy_plan = build("Pal\\Binaries\\Win64");
+        let current_plan = build("Pal\\Binaries\\Win64\\ue4ss");
+        for plan in [&legacy_plan, &current_plan] {
+            assert_eq!(plan.plan_status, "UE4SS_UPDATE_PLAN_READY", "{plan:?}");
+            assert_eq!(
+                plan.affected_targets,
+                vec![
+                    "dwmapi.dll",
+                    "ue4ss\\UE4SS.dll",
+                    "ue4ss\\UE4SS_SDK_Backends\\UE4SS.json"
+                ]
+            );
+            assert_eq!(
+                plan.backup_candidate_refs,
+                vec!["dwmapi.dll", "ue4ss\\UE4SS.dll"]
+            );
+            assert!(plan.operations.iter().any(|operation| {
+                operation.action == "REPLACE" && operation.relative_path == "dwmapi.dll"
+            }));
+            assert!(plan.operations.iter().any(|operation| {
+                operation.action == "REPLACE" && operation.relative_path == "ue4ss\\UE4SS.dll"
+            }));
+            assert!(plan.operations.iter().any(|operation| {
+                operation.action == "ADD"
+                    && operation.relative_path == "ue4ss\\UE4SS_SDK_Backends\\UE4SS.json"
+            }));
+            assert!(!plan.operations.iter().any(|operation| operation
+                .relative_path
+                .eq_ignore_ascii_case("ue4ss\\dwmapi.dll")));
+            assert_eq!(plan.ownership, "NOT_GRANTED");
+            assert_eq!(plan.apply_authority, "NOT_GRANTED");
+            assert_eq!(plan.real_environment_writes, 0);
+        }
+        assert_eq!(legacy_plan.operations, current_plan.operations);
+        assert_eq!(legacy_plan.affected_targets, current_plan.affected_targets);
+        assert_eq!(
+            legacy_plan.backup_candidate_refs,
+            current_plan.backup_candidate_refs
+        );
+
+        write_test_file(&win64.join("dwmapi.dll"), b"new proxy");
+        let keep_plan = build("Pal\\Binaries\\Win64\\ue4ss");
+        assert!(keep_plan.operations.iter().any(|operation| {
+            operation.action == "KEEP" && operation.relative_path == "dwmapi.dll"
+        }));
+        assert!(!keep_plan
+            .backup_candidate_refs
+            .iter()
+            .any(|path| path.eq_ignore_ascii_case("dwmapi.dll")));
+
+        fs::remove_file(win64.join("dwmapi.dll")).expect("remove synthetic proxy");
+        let absent_observations = observations
+            .iter()
+            .filter(|observation| !observation.relative_path.ends_with("dwmapi.dll"))
+            .cloned()
+            .collect::<Vec<_>>();
+        let inventory = inventory("Pal\\Binaries\\Win64\\ue4ss", Vec::new());
+        let assessment =
+            bounded_coexistence_assessment(&inventory, &absent_observations, package.clone());
+        let add_plan = build_update_plan(
+            &win64,
+            "C:\\Palworld",
+            None,
+            true,
+            &inventory,
+            &absent_observations,
+            installed("VERSION_KNOWN", Some("2281fa31")),
+            selected(),
+            package,
+            assessment,
+        );
+        assert!(add_plan.operations.iter().any(|operation| {
+            operation.action == "ADD" && operation.relative_path == "dwmapi.dll"
+        }));
+        assert!(!add_plan.operations.iter().any(|operation| operation
+            .relative_path
+            .eq_ignore_ascii_case("ue4ss\\dwmapi.dll")));
+        fs::remove_dir_all(root).expect("remove coordinate fixture");
     }
 
     #[test]
@@ -956,6 +1581,434 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn bounded_coexistence_selects_current_root_and_preserves_legacy_fallback() {
+        let root = std::env::temp_dir().join(format!(
+            "palguard-pm20-bounded-coexistence-{}",
+            std::process::id()
+        ));
+        let current_file = root.join("Pal\\Binaries\\Win64\\ue4ss\\UE4SS.dll");
+        fs::create_dir_all(current_file.parent().expect("current parent"))
+            .expect("synthetic current root");
+        write_test_file(&current_file, b"old");
+        let observations = bounded_coexistence_observations();
+        let inventory = bounded_coexistence_inventory(&observations);
+        let package = bounded_coexistence_package();
+        let assessment = bounded_coexistence_assessment(&inventory, &observations, package.clone());
+
+        assert_eq!(assessment.assessment, "UE4SS_MANAGEMENT_ASSESSMENT_READY");
+        assert!(!assessment
+            .blockers
+            .contains(&"DUPLICATE_OR_AMBIGUOUS_UE4SS_LOADER_SOURCE".to_owned()));
+        assert_eq!(assessment.unknown_content_count, 0);
+        assert!(assessment.files.iter().any(|file| {
+            file.relative_path == "Pal\\Binaries\\Win64\\UE4SS.dll"
+                && file.classification == "preserved legacy fallback evidence"
+        }));
+        assert!(assessment.files.iter().any(|file| {
+            file.relative_path == "Pal\\Binaries\\Win64\\dwmapi.dll"
+                && file.classification == "preserved loader proxy evidence"
+        }));
+        assert!(assessment.files.iter().any(|file| {
+            file.relative_path.ends_with("UE4SS.log")
+                && file.classification == "current-root/runtime evidence"
+        }));
+        assert_eq!(assessment.management_source, "EXTERNAL_OR_UNKNOWN");
+        assert_eq!(assessment.ownership, "NOT_GRANTED");
+        assert_eq!(assessment.apply_authority, "NOT_GRANTED");
+
+        let plan = build_update_plan(
+            &root.join("Pal/Binaries/Win64"),
+            "C:\\Palworld",
+            None,
+            true,
+            &inventory,
+            &observations,
+            installed("VERSION_KNOWN", Some("2281fa31")),
+            selected(),
+            package,
+            assessment,
+        );
+        assert_eq!(
+            plan.plan_status, "UE4SS_UPDATE_PLAN_READY",
+            "{:?}",
+            plan.blockers
+        );
+        assert_eq!(plan.current_ue4ss.root_ref, CURRENT_UE4SS_ROOT);
+        assert!(plan.unknown_refs.is_empty());
+        assert!(!plan
+            .operations
+            .iter()
+            .any(|operation| { operation.relative_path == "Pal\\Binaries\\Win64\\UE4SS.dll" }));
+        assert!(plan.operations.iter().any(|operation| {
+            operation.action == "REPLACE" && operation.relative_path == "ue4ss\\UE4SS.dll"
+        }));
+        assert_eq!(plan.ownership, "NOT_GRANTED");
+        assert_eq!(plan.apply_authority, "NOT_GRANTED");
+        assert_eq!(plan.real_environment_writes, 0);
+    }
+
+    #[test]
+    fn bounded_pretransition_adds_only_the_missing_current_core() {
+        let observations = bounded_pretransition_observations();
+        let inventory = bounded_pretransition_inventory();
+        let package = bounded_coexistence_package();
+        let assessment = bounded_coexistence_assessment(&inventory, &observations, package.clone());
+
+        assert_eq!(assessment.assessment, "UE4SS_MANAGEMENT_ASSESSMENT_READY");
+        assert_eq!(assessment.unknown_content_count, 0);
+        assert!(assessment.files.iter().any(|file| {
+            file.relative_path == "Pal\\Binaries\\Win64\\UE4SS.dll"
+                && file.classification == "preserved legacy fallback evidence"
+        }));
+        assert!(assessment.files.iter().any(|file| {
+            file.relative_path.ends_with("ue4ss\\UE4SS.log")
+                && file.classification == "current-root/runtime evidence"
+        }));
+        assert_eq!(assessment.management_source, "EXTERNAL_OR_UNKNOWN");
+        assert_eq!(assessment.ownership, "NOT_GRANTED");
+        assert_eq!(assessment.apply_authority, "NOT_GRANTED");
+
+        let plan = build_update_plan(
+            Path::new("C:\\missing-palworld\\Pal\\Binaries\\Win64"),
+            "C:\\Palworld",
+            None,
+            true,
+            &inventory,
+            &observations,
+            installed("VERSION_KNOWN", Some("2281fa31")),
+            selected(),
+            package,
+            assessment,
+        );
+        assert_eq!(
+            plan.plan_status, "UE4SS_UPDATE_PLAN_READY",
+            "{:?}",
+            plan.blockers
+        );
+        assert!(plan.operations.iter().any(|operation| {
+            operation.action == "ADD" && operation.relative_path == "ue4ss\\UE4SS.dll"
+        }));
+        assert!(!plan.operations.iter().any(|operation| operation
+            .relative_path
+            .eq_ignore_ascii_case("Pal\\Binaries\\Win64\\UE4SS.dll")));
+        assert!(plan
+            .backup_candidate_refs
+            .iter()
+            .all(|path| !path.eq_ignore_ascii_case("UE4SS.dll")));
+        assert!(!plan
+            .unknown_refs
+            .iter()
+            .any(|path| path.eq_ignore_ascii_case("UE4SS.log")));
+        assert_eq!(plan.current_ue4ss.root_ref, CURRENT_UE4SS_ROOT);
+        assert_eq!(
+            plan.fresh_assessment.management_source,
+            "EXTERNAL_OR_UNKNOWN"
+        );
+        assert_eq!(plan.ownership, "NOT_GRANTED");
+        assert_eq!(plan.apply_authority, "NOT_GRANTED");
+        assert_eq!(plan.real_environment_writes, 0);
+    }
+
+    #[test]
+    fn pretransition_preserves_genuine_current_unknowns() {
+        let mut observations = bounded_pretransition_observations();
+        observations.push(BoundedObservation {
+            relative_path: "Pal\\Binaries\\Win64\\ue4ss\\extra.dll".to_owned(),
+            kind: "native-loader".to_owned(),
+            status: "observed".to_owned(),
+            area: "binaries-win64".to_owned(),
+            byte_size: 1,
+        });
+        let inventory = bounded_pretransition_inventory();
+        let assessment = bounded_coexistence_assessment(
+            &inventory,
+            &observations,
+            bounded_coexistence_package(),
+        );
+
+        assert_eq!(assessment.assessment, "BLOCKED");
+        assert_eq!(assessment.unknown_content_count, 1);
+        assert!(assessment.files.iter().any(|file| {
+            file.relative_path.ends_with("ue4ss\\extra.dll")
+                && file.classification == "unknown/external content"
+        }));
+        assert!(assessment
+            .blockers
+            .contains(&"UNKNOWN_UE4SS_CONTENT".to_owned()));
+    }
+
+    #[test]
+    fn pretransition_gates_remain_fail_closed() {
+        let base_observations = bounded_pretransition_observations();
+        let base_inventory = bounded_pretransition_inventory();
+        let package = bounded_coexistence_package();
+
+        let mut override_observations = base_observations.clone();
+        override_observations.push(BoundedObservation {
+            relative_path: "Pal\\Binaries\\Win64\\ue4ss\\override.txt".to_owned(),
+            kind: "file".to_owned(),
+            status: "observed".to_owned(),
+            area: "binaries-win64".to_owned(),
+            byte_size: 1,
+        });
+        let override_assessment = bounded_coexistence_assessment(
+            &base_inventory,
+            &override_observations,
+            package.clone(),
+        );
+        assert_ne!(
+            override_assessment.assessment,
+            "UE4SS_MANAGEMENT_ASSESSMENT_READY"
+        );
+
+        let mut proxy_observations = base_observations.clone();
+        proxy_observations.push(BoundedObservation {
+            relative_path: "Pal\\Binaries\\Win64\\dwmapi.dll".to_owned(),
+            kind: "native-loader".to_owned(),
+            status: "observed".to_owned(),
+            area: "binaries-win64".to_owned(),
+            byte_size: 5,
+        });
+        let proxy_assessment =
+            bounded_coexistence_assessment(&base_inventory, &proxy_observations, package.clone());
+        assert_ne!(
+            proxy_assessment.assessment,
+            "UE4SS_MANAGEMENT_ASSESSMENT_READY"
+        );
+
+        let mut alternate_inventory = base_inventory.clone();
+        alternate_inventory.items.push(InventoryItem {
+            id: "workshop:ue4ss".to_owned(),
+            technology_candidate: "workshop".to_owned(),
+            relative_path: "SteamWorkshop\\1623730\\UE4SS-loader".to_owned(),
+            kind: "directory".to_owned(),
+            validation_state: "candidate".to_owned(),
+            evidence_summary: "workshop loader".to_owned(),
+            diagnostics: Vec::new(),
+        });
+        let alternate_assessment = bounded_coexistence_assessment(
+            &alternate_inventory,
+            &base_observations,
+            package.clone(),
+        );
+        assert_ne!(
+            alternate_assessment.assessment,
+            "UE4SS_MANAGEMENT_ASSESSMENT_READY"
+        );
+
+        let mut no_add_package = package;
+        no_add_package
+            .members
+            .retain(|member| !normalize(&member.relative_path).ends_with("ue4ss.dll"));
+        let no_add_assessment =
+            bounded_coexistence_assessment(&base_inventory, &base_observations, no_add_package);
+        assert_ne!(
+            no_add_assessment.assessment,
+            "UE4SS_MANAGEMENT_ASSESSMENT_READY"
+        );
+    }
+
+    #[test]
+    fn current_runtime_log_is_known_but_extra_current_content_stays_unknown() {
+        let mut observations = bounded_coexistence_observations();
+        observations.push(BoundedObservation {
+            relative_path: "Pal\\Binaries\\Win64\\ue4ss\\extra.dll".to_owned(),
+            kind: "native-loader".to_owned(),
+            status: "observed".to_owned(),
+            area: "binaries-win64".to_owned(),
+            byte_size: 1,
+        });
+        let inventory = bounded_coexistence_inventory(&observations);
+        let assessment = bounded_coexistence_assessment(
+            &inventory,
+            &observations,
+            bounded_coexistence_package(),
+        );
+
+        assert_eq!(assessment.assessment, "BLOCKED");
+        assert_eq!(assessment.unknown_content_count, 1);
+        assert!(assessment.files.iter().any(|file| {
+            file.relative_path.ends_with("UE4SS.log")
+                && file.classification == "current-root/runtime evidence"
+        }));
+        assert!(assessment.files.iter().any(|file| {
+            file.relative_path.ends_with("extra.dll")
+                && file.classification == "unknown/external content"
+        }));
+        assert!(assessment
+            .blockers
+            .contains(&"UNKNOWN_UE4SS_CONTENT".to_owned()));
+        assert!(!assessment
+            .blockers
+            .contains(&"DUPLICATE_OR_AMBIGUOUS_UE4SS_LOADER_SOURCE".to_owned()));
+    }
+
+    #[test]
+    fn override_or_alternate_loader_keeps_coexistence_fail_closed() {
+        let mut override_observations = bounded_coexistence_observations();
+        override_observations.push(BoundedObservation {
+            relative_path: "Pal\\Binaries\\Win64\\ue4ss\\override.txt".to_owned(),
+            kind: "file".to_owned(),
+            status: "observed".to_owned(),
+            area: "binaries-win64".to_owned(),
+            byte_size: 1,
+        });
+        let override_inventory = bounded_coexistence_inventory(&override_observations);
+        let override_assessment = bounded_coexistence_assessment(
+            &override_inventory,
+            &override_observations,
+            bounded_coexistence_package(),
+        );
+        assert!(override_assessment
+            .blockers
+            .contains(&"DUPLICATE_OR_AMBIGUOUS_UE4SS_LOADER_SOURCE".to_owned()));
+
+        let mut alternate_observations = bounded_coexistence_observations();
+        alternate_observations.push(BoundedObservation {
+            relative_path: "Pal\\Binaries\\Win64\\Mods\\NativeMods\\UE4SS\\UE4SS.dll".to_owned(),
+            kind: "native-loader".to_owned(),
+            status: "observed".to_owned(),
+            area: "legacy-ue4ss-mods".to_owned(),
+            byte_size: 1,
+        });
+        let alternate_inventory = bounded_coexistence_inventory(&alternate_observations);
+        let alternate_assessment = bounded_coexistence_assessment(
+            &alternate_inventory,
+            &alternate_observations,
+            bounded_coexistence_package(),
+        );
+        assert!(alternate_assessment
+            .blockers
+            .contains(&"DUPLICATE_OR_AMBIGUOUS_UE4SS_LOADER_SOURCE".to_owned()));
+        assert_eq!(alternate_assessment.ownership, "NOT_GRANTED");
+        assert_eq!(alternate_assessment.apply_authority, "NOT_GRANTED");
+    }
+
+    #[test]
+    fn single_legacy_and_current_layouts_keep_existing_root_selection() {
+        let legacy_observations = vec![
+            BoundedObservation {
+                relative_path: "Pal\\Binaries\\Win64".to_owned(),
+                kind: "directory".to_owned(),
+                status: "observed".to_owned(),
+                area: "binaries-win64".to_owned(),
+                byte_size: 0,
+            },
+            BoundedObservation {
+                relative_path: "Pal\\Binaries\\Win64\\UE4SS.dll".to_owned(),
+                kind: "native-loader".to_owned(),
+                status: "observed".to_owned(),
+                area: "binaries-win64".to_owned(),
+                byte_size: 1,
+            },
+        ];
+        let legacy_inventory = bounded_coexistence_inventory(&legacy_observations);
+        let legacy_assessment = bounded_coexistence_assessment(
+            &legacy_inventory,
+            &legacy_observations,
+            package_with_members(vec![member("UE4SS.dll", b"legacy core")]),
+        );
+        assert_eq!(
+            legacy_assessment.assessment,
+            "UE4SS_MANAGEMENT_ASSESSMENT_READY"
+        );
+        assert!(legacy_assessment.files.iter().any(|file| {
+            file.relative_path.ends_with("UE4SS.dll")
+                && file.classification == "official-package evidence"
+        }));
+
+        let current_observations = bounded_coexistence_observations()
+            .into_iter()
+            .filter(|observation| {
+                normalize(&observation.relative_path) != format!("{LEGACY_UE4SS_ROOT}")
+                    && normalize(&observation.relative_path)
+                        != format!("{LEGACY_UE4SS_ROOT}\\ue4ss.dll")
+            })
+            .collect::<Vec<_>>();
+        let current_inventory = bounded_coexistence_inventory(&current_observations);
+        let current_assessment = bounded_coexistence_assessment(
+            &current_inventory,
+            &current_observations,
+            bounded_coexistence_package(),
+        );
+        assert_eq!(
+            current_assessment.assessment,
+            "UE4SS_MANAGEMENT_ASSESSMENT_READY"
+        );
+        assert!(!current_assessment
+            .blockers
+            .contains(&"DUPLICATE_OR_AMBIGUOUS_UE4SS_LOADER_SOURCE".to_owned()));
+    }
+
+    #[test]
+    fn bounded_coexistence_preserves_protected_content_without_authority() {
+        let mut observations = bounded_coexistence_observations();
+        observations.extend([
+            BoundedObservation {
+                relative_path: "Pal\\Binaries\\Win64\\ue4ss\\Mods".to_owned(),
+                kind: "directory".to_owned(),
+                status: "observed".to_owned(),
+                area: "ue4ss-mods".to_owned(),
+                byte_size: 0,
+            },
+            BoundedObservation {
+                relative_path: "Pal\\Binaries\\Win64\\ue4ss\\Mods\\mods.json".to_owned(),
+                kind: "file".to_owned(),
+                status: "observed".to_owned(),
+                area: "ue4ss-mods".to_owned(),
+                byte_size: 4,
+            },
+        ]);
+        let inventory = bounded_coexistence_inventory(&observations);
+        let package = package_with_members(vec![
+            member("ue4ss\\UE4SS.dll", b"new core"),
+            member("ue4ss\\UE4SS-settings.ini", b"settings"),
+            member("ue4ss\\Mods\\mods.json", b"package"),
+        ]);
+        let assessment = bounded_coexistence_assessment(&inventory, &observations, package.clone());
+        assert!(assessment.protected_content_count >= 2);
+        assert_eq!(assessment.unknown_content_count, 0);
+        assert_eq!(assessment.ownership, "NOT_GRANTED");
+        assert_eq!(assessment.apply_authority, "NOT_GRANTED");
+
+        let root = std::env::temp_dir().join(format!(
+            "palguard-pm20-protected-coexistence-{}",
+            std::process::id()
+        ));
+        let current_file = root.join("Pal\\Binaries\\Win64\\ue4ss\\UE4SS.dll");
+        fs::create_dir_all(current_file.parent().expect("current parent"))
+            .expect("synthetic protected root");
+        write_test_file(&current_file, b"old");
+        let plan = build_update_plan(
+            &root.join("Pal/Binaries/Win64"),
+            "C:\\Palworld",
+            None,
+            true,
+            &inventory,
+            &observations,
+            installed("VERSION_KNOWN", Some("2281fa31")),
+            selected(),
+            package,
+            assessment,
+        );
+        assert!(plan
+            .protected_refs
+            .iter()
+            .any(|path| path.eq_ignore_ascii_case("ue4ss\\ue4ss-settings.ini")));
+        assert!(plan
+            .protected_refs
+            .iter()
+            .any(|path| path.eq_ignore_ascii_case("ue4ss\\mods\\mods.json")));
+        assert!(!plan.operations.iter().any(|operation| {
+            matches!(operation.action.as_str(), "ADD" | "REPLACE")
+                && (operation.relative_path.ends_with("UE4SS-settings.ini")
+                    || operation.relative_path.ends_with("Mods\\mods.json"))
+        }));
+        assert_eq!(plan.ownership, "NOT_GRANTED");
+        assert_eq!(plan.apply_authority, "NOT_GRANTED");
     }
 
     #[test]
@@ -1064,9 +2117,9 @@ mod tests {
             },
         ];
         let package = package_with_members(vec![
-            member("ue4ss.dll", b"new"),
+            member("ue4ss\\ue4ss.dll", b"new"),
             member("new.dll", b"new target"),
-            member("UE4SS-settings.ini", b"official default"),
+            member("ue4ss\\UE4SS-settings.ini", b"official default"),
         ]);
         let inventory = inventory("Pal\\Binaries\\Win64\\ue4ss", Vec::new());
         let assessment = assess(
@@ -1077,7 +2130,7 @@ mod tests {
             package.clone(),
         );
         let plan = build_update_plan(
-            &root,
+            &root.join("Pal/Binaries/Win64"),
             "C:\\Palworld",
             None,
             true,
@@ -1093,28 +2146,236 @@ mod tests {
             "{:?}",
             plan.blockers
         );
-        assert_eq!(plan.backup_candidate_refs, vec!["ue4ss.dll"]);
-        assert_eq!(plan.affected_targets, vec!["new.dll", "ue4ss.dll"]);
-        assert!(plan.operations.iter().any(
-            |operation| operation.action == "REPLACE" && operation.relative_path == "ue4ss.dll"
-        ));
+        assert_eq!(plan.backup_candidate_refs, vec!["ue4ss\\ue4ss.dll"]);
+        assert_eq!(plan.affected_targets, vec!["new.dll", "ue4ss\\ue4ss.dll"]);
+        assert!(plan
+            .operations
+            .iter()
+            .any(|operation| operation.action == "REPLACE"
+                && operation.relative_path == "ue4ss\\ue4ss.dll"));
         assert!(plan
             .operations
             .iter()
             .any(|operation| operation.action == "ADD" && operation.relative_path == "new.dll"));
         assert!(plan.operations.iter().any(|operation| {
             operation.action == "PRESERVE_PROTECTED"
-                && operation.relative_path == "UE4SS-settings.ini"
+                && operation.relative_path == "ue4ss\\ue4ss-settings.ini"
         }));
         assert!(plan.operations.iter().any(|operation| {
-            operation.action == "PRESERVE_UNKNOWN" && operation.relative_path == "extra.dll"
+            operation.action == "PRESERVE_UNKNOWN" && operation.relative_path == "ue4ss\\extra.dll"
         }));
         assert_eq!(plan.apply_authority, "NOT_GRANTED");
         assert_eq!(plan.real_environment_writes, 0);
         assert!(plan
             .expected_post_state
             .iter()
-            .any(|entry| entry.relative_path == "extra.dll" && entry.state == "PRESERVED_UNKNOWN"));
+            .any(|entry| entry.relative_path == "ue4ss\\extra.dll"
+                && entry.state == "PRESERVED_UNKNOWN"));
+    }
+
+    #[test]
+    fn legacy_flat_root_filters_game_content_but_preserves_ue4ss_and_runtime_evidence() {
+        let root = std::env::temp_dir().join(format!(
+            "palguard-pm20-namespace-boundary-{}",
+            std::process::id()
+        ));
+        let win64_root = root.join("Pal\\Binaries\\Win64");
+        fs::create_dir_all(&win64_root).expect("synthetic legacy root");
+        write_test_file(&win64_root.join("boost_1_83.dll"), b"boost");
+        write_test_file(&win64_root.join("tbb.dll"), b"tbb");
+        write_test_file(&win64_root.join("tbb12.dll"), b"tbb12");
+
+        let observed = |path: &str, kind: &str, byte_size: u64| BoundedObservation {
+            relative_path: path.to_owned(),
+            kind: kind.to_owned(),
+            status: "observed".to_owned(),
+            area: "binaries-win64".to_owned(),
+            byte_size,
+        };
+        let observations = vec![
+            observed("Pal\\Binaries\\Win64", "directory", 0),
+            observed("Pal\\Binaries\\Win64\\UE4SS.dll", "native-loader", 0),
+            observed("Pal\\Binaries\\Win64\\dwmapi.dll", "native-loader", 0),
+            observed("Pal\\Binaries\\Win64\\boost_1_83.dll", "native-loader", 5),
+            observed("Pal\\Binaries\\Win64\\tbb.dll", "native-loader", 3),
+            observed("Pal\\Binaries\\Win64\\tbb12.dll", "native-loader", 4),
+            observed("Pal\\Binaries\\Win64\\D3D12", "directory", 0),
+            observed(
+                "Pal\\Binaries\\Win64\\OpenImageDenoise.dll",
+                "native-loader",
+                0,
+            ),
+            observed(
+                "Pal\\Binaries\\Win64\\Palworld-Win64-Shipping.exe",
+                "file",
+                0,
+            ),
+            observed("Pal\\Binaries\\Win64\\ue4ss\\extra.dll", "native-loader", 0),
+        ];
+        let package = package_with_members(vec![
+            member("boost_1_83.dll", b"boost"),
+            member("tbb.dll", b"tbb"),
+            member("tbb12.dll", b"tbb12"),
+            member("runtime.dll", b"runtime"),
+        ]);
+        let inventory = inventory("Pal\\Binaries\\Win64", Vec::new());
+        let assessment = assess(
+            &inventory,
+            &observations,
+            installed("VERSION_UNKNOWN", None),
+            None,
+            package.clone(),
+        );
+        let plan = build_update_plan(
+            &root.join("Pal/Binaries/Win64"),
+            "C:\\Palworld",
+            None,
+            true,
+            &inventory,
+            &observations,
+            installed("VERSION_UNKNOWN", None),
+            selected(),
+            package,
+            assessment.clone(),
+        );
+
+        assert_eq!(
+            assessment.unknown_content_count, 3,
+            "only legacy UE4SS evidence and current-root unknown content remain"
+        );
+        assert!(assessment
+            .files
+            .iter()
+            .any(|file| file.relative_path.ends_with("UE4SS.dll")));
+        assert!(assessment
+            .files
+            .iter()
+            .any(|file| file.relative_path.ends_with("dwmapi.dll")));
+        for path in [
+            "Pal\\Binaries\\Win64\\D3D12",
+            "Pal\\Binaries\\Win64\\OpenImageDenoise.dll",
+            "Pal\\Binaries\\Win64\\Palworld-Win64-Shipping.exe",
+        ] {
+            assert!(!assessment
+                .files
+                .iter()
+                .any(|file| file.relative_path == path));
+            assert!(!plan.unknown_refs.iter().any(|ref_path| ref_path == path));
+            assert!(!plan
+                .operations
+                .iter()
+                .any(|operation| operation.relative_path == path));
+        }
+        for path in ["boost_1_83.dll", "tbb.dll", "tbb12.dll"] {
+            assert!(assessment.files.iter().any(|file| {
+                file.relative_path.ends_with(path)
+                    && file.classification == "official-package evidence"
+            }));
+        }
+        assert!(plan.unknown_refs.iter().any(|path| path == "ue4ss.dll"));
+        assert!(plan.unknown_refs.iter().any(|path| path == "dwmapi.dll"));
+        assert!(plan
+            .unknown_refs
+            .iter()
+            .any(|path| path == "ue4ss\\extra.dll"));
+        assert_eq!(assessment.management_source, "EXTERNAL_OR_UNKNOWN");
+        assert_eq!(assessment.apply_authority, "NOT_GRANTED");
+        assert_eq!(assessment.ownership, "NOT_GRANTED");
+        assert_eq!(assessment.installed.state, "VERSION_UNKNOWN");
+        assert_eq!(assessment.target_status, "UNKNOWN");
+        assert!(assessment
+            .blockers
+            .contains(&"INSTALLED_UE4SS_VERSION_UNKNOWN".to_owned()));
+        assert!(assessment
+            .blockers
+            .contains(&"UE4SS_TARGET_COMPARISON_UNKNOWN".to_owned()));
+        assert_eq!(plan.apply_authority, "NOT_GRANTED");
+        assert_eq!(plan.ownership, "NOT_GRANTED");
+        assert_eq!(plan.real_environment_writes, 0);
+    }
+
+    #[test]
+    fn update_plan_excludes_prefixed_protected_package_members_but_keeps_runtime_mutations() {
+        let root = std::env::temp_dir().join(format!(
+            "palguard-pm20-protected-members-{}",
+            std::process::id()
+        ));
+        let ue4ss_root = root.join("Pal\\Binaries\\Win64\\ue4ss");
+        fs::create_dir_all(&ue4ss_root).expect("synthetic protected-member root");
+        fs::create_dir_all(ue4ss_root.join("Mods")).expect("synthetic Mods directory");
+        write_test_file(&ue4ss_root.join("Mods\\mods.json"), b"user mods json");
+        let observations = vec![
+            BoundedObservation {
+                relative_path: "Pal\\Binaries\\Win64".to_owned(),
+                kind: "directory".to_owned(),
+                status: "observed".to_owned(),
+                area: "ue4ss".to_owned(),
+                byte_size: 0,
+            },
+            BoundedObservation {
+                relative_path: "Pal\\Binaries\\Win64\\ue4ss\\Mods\\mods.json".to_owned(),
+                kind: "file".to_owned(),
+                status: "observed".to_owned(),
+                area: "binaries-win64".to_owned(),
+                byte_size: 14,
+            },
+        ];
+        let package = package_with_members(vec![
+            member("ue4ss\\UE4SS-settings.ini", b"official settings"),
+            member("ue4ss\\Mods\\mods.json", b"official mods json"),
+            member("ue4ss\\Mods\\mods.txt", b"official mods txt"),
+            member("ue4ss\\runtime.dll", b"runtime"),
+        ]);
+        let inventory = inventory("Pal\\Binaries\\Win64", Vec::new());
+        let assessment = assess(
+            &inventory,
+            &observations,
+            installed("VERSION_UNKNOWN", None),
+            None,
+            package.clone(),
+        );
+        let plan = build_update_plan(
+            &root.join("Pal/Binaries/Win64"),
+            "C:\\Palworld",
+            None,
+            true,
+            &inventory,
+            &observations,
+            installed("VERSION_UNKNOWN", None),
+            selected(),
+            package,
+            assessment,
+        );
+
+        assert!(!plan.operations.iter().any(|operation| {
+            matches!(operation.action.as_str(), "ADD" | "REPLACE")
+                && [
+                    "ue4ss\\UE4SS-settings.ini",
+                    "ue4ss\\Mods\\mods.json",
+                    "ue4ss\\Mods\\mods.txt",
+                ]
+                .contains(&operation.relative_path.as_str())
+        }));
+        assert!(!plan
+            .backup_candidate_refs
+            .iter()
+            .any(|path| path.eq_ignore_ascii_case("ue4ss\\Mods\\mods.json")));
+        assert!(plan
+            .protected_refs
+            .iter()
+            .any(|path| path.eq_ignore_ascii_case("ue4ss\\Mods\\mods.json")));
+        assert!(plan.operations.iter().any(|operation| {
+            operation.action == "ADD" && operation.relative_path == "ue4ss\\runtime.dll"
+        }));
+        assert!(plan.unknown_refs.is_empty());
+        assert_eq!(
+            plan.fresh_assessment.management_source,
+            "EXTERNAL_OR_UNKNOWN"
+        );
+        assert_eq!(plan.fresh_assessment.assessment, "UNKNOWN");
+        assert_eq!(plan.apply_authority, "NOT_GRANTED");
+        assert_eq!(plan.ownership, "NOT_GRANTED");
+        assert_eq!(plan.real_environment_writes, 0);
     }
 
     #[test]
@@ -1139,7 +2400,7 @@ mod tests {
             package.clone(),
         );
         let plan = build_update_plan(
-            Path::new("C:\\missing-palworld"),
+            Path::new("C:\\missing-palworld\\Pal\\Binaries\\Win64"),
             "C:\\missing-palworld",
             None,
             true,
@@ -1181,7 +2442,7 @@ mod tests {
                 byte_size: 4,
             },
         ];
-        let package = package_with_members(vec![member("ue4ss.dll", b"same")]);
+        let package = package_with_members(vec![member("ue4ss\\ue4ss.dll", b"same")]);
         let inventory = inventory("Pal\\Binaries\\Win64\\ue4ss", Vec::new());
         let assessment = assess(
             &inventory,
@@ -1191,7 +2452,7 @@ mod tests {
             package.clone(),
         );
         let plan = build_update_plan(
-            &root,
+            &root.join("Pal/Binaries/Win64"),
             "C:\\Palworld",
             None,
             true,

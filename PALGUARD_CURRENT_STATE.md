@@ -2,7 +2,7 @@
 
 - Repository: `NaN-De-NaN/PalGuard`
 - State type: Dynamic repository source of truth
-- Updated: 2026-09-15 (Asia/Tokyo)
+- Updated: 2026-09-20 (Asia/Tokyo)
 - Live Git verification required: Yes
 
 > This file intentionally summarizes the current actionable state. Historical Stage detail belongs in `docs/audits/` and Git history rather than accumulating indefinitely here.
@@ -10,10 +10,10 @@
 ## 1. Current Decision
 
 ```text
-Current Track: PM16_FIX3_HUMAN_UI_REVIEW_PASS / PM-16 CLOSED
+Current Track: PM19_UE4SS_DURABLE_RECOVERY_GATE_PASS / PM-19 CLOSED
 Desktop Shell Decision: TAURI_2
 MVP Support Strategy: CURRENT_MAINTAINER_PC_FIRST
-Static Containment: ACTIVE_WITH_PM11_PM12A_PM12B_PM13_PM14_BOUNDED_WRITE / PM15_SYNTHETIC_ONLY
+Static Containment: ACTIVE_WITH_PM11_PM12A_PM12B_PM13_PM14_PM15_BOUNDED_WRITE / PM19_SYNTHETIC_RECOVERY
 Real Palworld Writes: OPERATION-SPECIFIC_ONLY
 Save/User-data Writes: PROHIBITED
 PM-12: CLOSED
@@ -124,8 +124,8 @@ warning; in-game runtime effect and ownership are `UNVERIFIED`.
 ## 3D. PM-14 — Manual PAK Batch Install
 
 ```text
-Result: PM14_MANUAL_PAK_BATCH_INSTALL_IMPLEMENTATION_PASS
-Real Batch Install Proof: REQUIRED / NOT PERFORMED
+Result: PM14_REAL_PROOF_CLOSED
+Real Batch Install Proof: CLOSED
 Supported Operation: BOUNDED_EXTERNAL_MANUAL_PAK_BATCH_INSTALL
 Batch Bound: 2..64 sources
 Transaction: OPERATION-SPECIFIC DURABLE JOURNAL
@@ -134,7 +134,7 @@ Failure Handling: IDENTITY-BOUND ROLLBACK / RECOVERY_REQUIRED
 Cross-operation Interlock: PM-11 / PM-12A / PM-12B / PM-13 / PM-14
 Save/User-data Writes: NONE
 Real Environment Writes: NONE
-Commit / Push: eedc286 pushed to origin/main
+Commit / Push: historical eedc286; current live HEAD 5e2db9a; no new commit/push
 ```
 
 PM-14 implementation and synthetic validation cover exact batch preview and
@@ -145,16 +145,14 @@ recovery, fail-closed journal handling, runtime safety gating, and strict
 renderer response parsing. Directory boundaries are identity-checked and held
 through apply/recovery on the supported Windows path.
 
-This result does not prove a real Palworld batch install. No PM-14 Execute was
-run against a real Palworld target. PM-14 remains open pending separately
-authorized bounded real proof; PM-12A, PM-12B, and PM-13 historical closures
-remain unchanged.
+PM-14 real proof is closed in the current live state. PM-12A, PM-12B, and
+PM-13 historical closures remain unchanged.
 
 ## PM-15 — Manual PAK Batch Uninstall
 
 ```text
-Result: PM15_MANUAL_PAK_BATCH_UNINSTALL_IMPLEMENTATION_PASS
-Real Batch Uninstall Proof: REQUIRED / NOT PERFORMED
+Result: PM15_REAL_PROOF_CLOSED
+Real Batch Uninstall Proof: CLOSED
 Supported Operation: PROVENANCE-ONLY MANUAL PAK BATCH UNINSTALL
 Batch Bound: 2..64 managed installed targets
 Authority: committed PM-12A or committed PM-14 target provenance only
@@ -165,7 +163,7 @@ Recovery: durable PM-15 journal; corrupt/ambiguous state fail-closed
 Cross-operation Interlock: PM-11 / PM-12A / PM-12B / PM-13 / PM-14 / PM-15
 Synthetic Temp-root Proof: PASS
 Real Environment Writes: NONE
-Commit / Push: eedc286 pushed to origin/main
+Commit / Push: historical eedc286; current live HEAD 5e2db9a; no new commit/push
 ```
 
 PM-15 accepts only opaque managed-install provenance references. Renderer paths,
@@ -179,10 +177,8 @@ other mutation operations. Synthetic validation covered the bounded contract,
 exact approval binding, two-target execute/commit, and restore-collision
 no-overwrite behavior.
 
-This result does not prove a real Palworld batch uninstall. No real PM-15
-execute, PAK delete, PAK restore, save/user-data write, or PM-14 real proof was
-performed. The implementation was committed as `eedc286` and pushed to
-`origin/main`. PM-15 remains open pending separately authorized real proof.
+PM-15 real proof is closed in the current live state. No save/user-data write
+or unknown-content cleanup authority was added.
 
 ## 3A. PM-12A — Single Manual PAK Install
 
@@ -603,6 +599,35 @@ For this Stage, execute rejects non-synthetic roots with
 `REAL_UE4SS_APPLY_NOT_AUTHORIZED`. A real UE4SS update remains separately
 unauthorized. PM-18 closure does not authorize execution against a real
 Palworld environment.
+
+## 3J-B. PM-19 — UE4SS Durable Recovery Gate
+
+```text
+Result: PM19_UE4SS_DURABLE_RECOVERY_GATE_PASS
+Mode: SYNTHETIC RECOVERY / REAL APPLY BLOCKED
+Stage: PM-19 — UE4SS DURABLE RECOVERY GATE
+Execution Topology: SINGLE_AGENT
+Commit: 5e2db9a
+Durable journal: current-root-bound phase / ADD / REPLACE / pre-post digest+identity / verified backup refs
+Recovery discovery: discover_ue4ss_recovery; malformed, ambiguous, wrong-root, and reparse state fail-closed
+Recovery command: recover_ue4ss_transaction; exact ADD removal and verified REPLACE restore only
+Interlock: unfinished UE4SS recovery blocks PM-11..PM-15 and PM-18 through existing write gate
+UI: normal-user recovery entry shows root, phase, target count, and explicit approval
+Synthetic proof: ADD interruption PASS; REPLACE interruption PASS; drift/backup/collision/wrong-root fail-closed PASS
+Protected content: unchanged
+Real UE4SS Apply: NOT EXECUTED / NOT AUTHORIZED
+Real Palworld Writes: 0
+Save/User-data Writes: 0
+Protected/Unknown Mutation: 0
+Commit / Push: NOT PERFORMED
+Human Review: REQUIRED
+```
+
+PM-19 adds no Real Apply authority, no MOD enable/disable authority, no
+PalSchema mutation, and no settings/mods.txt/mods.json/load-order mutation.
+COMMITTED and ROLLED_BACK UE4SS journals remain historical and non-blocking;
+unfinished or malformed journals remain blocking until the user completes the
+recovery entry or human review resolves the blocker.
 
 ## 3K. Independent UX Stages
 

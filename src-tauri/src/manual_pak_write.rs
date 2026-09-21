@@ -366,7 +366,60 @@ pub(crate) fn real_recovery_blocks_new_operation(state: &Path) -> bool {
     matches!(
         transaction::discover_real_recovery(state),
         Ok(Some(_)) | Err(_)
-    )
+    ) || crate::ue4ss_transaction::has_unfinished_recovery(state)
+}
+
+pub(crate) fn has_pending_operation(state: &ManualPakWriteState) -> Result<bool, String> {
+    Ok(state.single_pending()?
+        || state
+            .batch_pending
+            .lock()
+            .map_err(|_| "STATE_LOCK_FAILED".to_owned())?
+            .is_some()
+        || state
+            .install_pending
+            .lock()
+            .map_err(|_| "STATE_LOCK_FAILED".to_owned())?
+            .is_some()
+        || state
+            .batch_install_pending
+            .lock()
+            .map_err(|_| "STATE_LOCK_FAILED".to_owned())?
+            .is_some()
+        || state
+            .uninstall_pending
+            .lock()
+            .map_err(|_| "STATE_LOCK_FAILED".to_owned())?
+            .is_some()
+        || state
+            .batch_uninstall_pending
+            .lock()
+            .map_err(|_| "STATE_LOCK_FAILED".to_owned())?
+            .is_some())
+}
+
+pub(crate) fn has_unfinished_write_recovery(state: &Path) -> Result<bool, String> {
+    if has_unfinished_manual_pak_recovery(state)?
+        || crate::ue4ss_transaction::has_unfinished_recovery(state)
+    {
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+pub(crate) fn has_unfinished_manual_pak_recovery(state: &Path) -> Result<bool, String> {
+    if matches!(
+        transaction::discover_real_recovery(state),
+        Ok(Some(_)) | Err(_)
+    ) || crate::manual_pak_batch::has_unfinished_batch(state)?
+        || crate::manual_pak_install::has_unfinished_install(state)?
+        || crate::manual_pak_uninstall::has_unfinished_uninstall(state)?
+        || crate::manual_pak_batch_install::has_unfinished_batch_install(state)?
+        || crate::manual_pak_batch_uninstall::has_unfinished_batch_uninstall(state)?
+    {
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 pub(crate) fn runtime_safety_state() -> RuntimeSafetyState {

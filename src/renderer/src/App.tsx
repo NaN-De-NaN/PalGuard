@@ -52,6 +52,10 @@ import {
   type ManualPakBatchUninstallResponse
 } from './manualPakBatchUninstallContract.ts'
 import {
+  parseUe4ssRecoveryResponse,
+  type Ue4ssRecoveryResponse
+} from './ue4ssRecoveryContract.ts'
+import {
   parseCommittedManualPakInstallCandidates,
   type CommittedManualPakInstallCandidate
 } from './manualPakProvenanceContract.ts'
@@ -183,6 +187,11 @@ type ManualPakBatchUninstallRecoveryDiscoveryState =
 type ManualPakProvenanceDiscoveryState =
   | { readonly kind: 'idle' | 'loading' }
   | { readonly kind: 'success'; readonly candidates: readonly CommittedManualPakInstallCandidate[] }
+  | { readonly kind: 'failure'; readonly message: string }
+
+type Ue4ssRecoveryDiscoveryState =
+  | { readonly kind: 'idle' | 'loading' }
+  | { readonly kind: 'success'; readonly response: Ue4ssRecoveryResponse }
   | { readonly kind: 'failure'; readonly message: string }
 
 function isBatchEligible(item: InventoryItem, action: 'disable' | 'enable'): boolean {
@@ -928,6 +937,9 @@ function App(): JSX.Element {
     | { readonly kind: 'failure'; readonly message: string }
   >({ kind: 'idle' })
   const [ue4ssApplyApproved, setUe4ssApplyApproved] = useState(false)
+  const [ue4ssRecoveryState, setUe4ssRecoveryState] =
+    useState<Ue4ssRecoveryDiscoveryState>({ kind: 'idle' })
+  const [ue4ssRecoveryApproved, setUe4ssRecoveryApproved] = useState(false)
   const [previewItemId, setPreviewItemId] = useState<string | null>(null)
   const [manualPakWriteStates, setManualPakWriteStates] = useState<
     ReadonlyMap<string, ManualPakWriteUiState>
@@ -992,6 +1004,51 @@ function App(): JSX.Element {
     }
   }
 
+  const discoverUe4ssRecovery = async (root: string): Promise<void> => {
+    setUe4ssRecoveryState({ kind: 'loading' })
+    setUe4ssRecoveryApproved(false)
+    try {
+      const raw = await invoke<unknown>('discover_ue4ss_recovery', {
+        request: { candidateRoot: root }
+      })
+      setUe4ssRecoveryState({
+        kind: 'success',
+        response: parseUe4ssRecoveryResponse(raw)
+      })
+    } catch (error: unknown) {
+      setUe4ssRecoveryState({ kind: 'failure', message: errorMessage(error) })
+    }
+  }
+
+  const recoverUe4ssTransaction = async (): Promise<void> => {
+    if (
+      candidateRoot === null ||
+      ue4ssRecoveryState.kind !== 'success' ||
+      ue4ssRecoveryState.response.operationId === null ||
+      ue4ssRecoveryState.response.approvalDigest === null ||
+      !ue4ssRecoveryApproved
+    ) {
+      return
+    }
+    try {
+      const raw = await invoke<unknown>('recover_ue4ss_transaction', {
+        request: {
+          candidateRoot,
+          operationId: ue4ssRecoveryState.response.operationId,
+          approved: true,
+          approvalDigest: ue4ssRecoveryState.response.approvalDigest
+        }
+      })
+      setUe4ssRecoveryState({
+        kind: 'success',
+        response: parseUe4ssRecoveryResponse(raw)
+      })
+      setUe4ssRecoveryApproved(false)
+    } catch (error: unknown) {
+      setUe4ssRecoveryState({ kind: 'failure', message: errorMessage(error) })
+    }
+  }
+
   const chooseRoot = async (): Promise<void> => {
     try {
       const selected = await open({
@@ -1007,6 +1064,8 @@ function App(): JSX.Element {
         setUe4ssAssessmentState({ kind: 'idle' })
         setPalSchemaAdoptionState({ kind: 'idle' })
         setUe4ssUpdatePlanState({ kind: 'idle' })
+        setUe4ssRecoveryState({ kind: 'idle' })
+        setUe4ssRecoveryApproved(false)
         setPreviewItemId(null)
         setManualPakWriteStates(new Map())
         setManualPakBatchSelectedIds(new Set())
@@ -1044,6 +1103,8 @@ function App(): JSX.Element {
       setSelectedPalSchemaReleaseId(null)
       setPalSchemaAdoptionState({ kind: 'idle' })
       setUe4ssUpdatePlanState({ kind: 'idle' })
+      setUe4ssRecoveryState({ kind: 'loading' })
+      setUe4ssRecoveryApproved(false)
       setPreviewItemId(null)
       setManualPakWriteStates(new Map())
       setManualPakBatchSelectedIds(new Set())
@@ -1061,6 +1122,7 @@ function App(): JSX.Element {
       setState({ kind: 'success', result })
       void discoverManualPakProvenance(candidateRoot)
       void discoverManualPakBatchUninstallRecovery(candidateRoot)
+      void discoverUe4ssRecovery(candidateRoot)
       void checkPrerequisiteReleaseMetadata(candidateRoot)
       void assessUe4ssManagement(candidateRoot)
     } catch (error: unknown) {
@@ -1790,6 +1852,104 @@ function App(): JSX.Element {
                   </div>
                 ))}
               </div>
+            </section>
+
+            <section className="prerequisite-section ue4ss-recovery-section" aria-labelledby="ue4ss-recovery-title">
+              <div className="section-heading">
+                <div>
+                  <p className="section-kicker">UE4SS transaction safety</p>
+                  <h2 id="ue4ss-recovery-title">未完了のUE4SS更新</h2>
+                </div>
+              </div>
+              {ue4ssRecoveryState.kind === 'loading' && (
+                <p className="prerequisite-note">未完了のUE4SS更新を確認しています…</p>
+              )}
+              {ue4ssRecoveryState.kind === 'failure' && (
+                <div className="prerequisite-error">
+                  未完了のUE4SS更新を安全に確認できません。操作はブロックされています。
+                  <details className="prerequisite-technical-details">
+                    <summary>技術詳細</summary>
+                    <code>{ue4ssRecoveryState.message}</code>
+                  </details>
+                </div>
+              )}
+              {ue4ssRecoveryState.kind === 'success' &&
+                (ue4ssRecoveryState.response.status === 'none' ? (
+                  <p className="prerequisite-note">未完了のUE4SS更新はありません。</p>
+                ) : (
+                  <aside className="manual-pak-recovery-entry" aria-labelledby="ue4ss-recovery-entry-title">
+                    <h3 id="ue4ss-recovery-entry-title">
+                      {ue4ssRecoveryState.response.status === 'recovery-completed'
+                        ? 'UE4SS更新を安全に終了しました'
+                        : '未完了のUE4SS更新があります'}
+                    </h3>
+                    {ue4ssRecoveryState.response.status === 'recovery-completed' ? (
+                      <p>対象は更新前の状態へ戻りました。再スキャンしてください。</p>
+                    ) : (
+                      <>
+                        <p>
+                          PalGuardの再起動・中断後に残った更新を、確認できる対象だけ安全に終了します。
+                          Real UE4SS Applyはこの画面から解禁されません。
+                        </p>
+                        <dl className="prerequisite-details">
+                          <div>
+                            <dt>対象root</dt>
+                            <dd><code>{ue4ssRecoveryState.response.rootRef ?? '確認できません'}</code></dd>
+                          </div>
+                          <div>
+                            <dt>transaction phase</dt>
+                            <dd><code>{ue4ssRecoveryState.response.phase ?? '確認できません'}</code></dd>
+                          </div>
+                          <div>
+                            <dt>対象件数</dt>
+                            <dd>{ue4ssRecoveryState.response.targetCount}件</dd>
+                          </div>
+                          <div>
+                            <dt>ADD / REPLACE</dt>
+                            <dd>
+                              {ue4ssRecoveryState.response.addTargets.length}件 /{' '}
+                              {ue4ssRecoveryState.response.replaceTargets.length}件
+                            </dd>
+                          </div>
+                        </dl>
+                        <details className="manual-pak-recovery-details">
+                          <summary>対象とBackupの詳細</summary>
+                          <p>ADD: {ue4ssRecoveryState.response.addTargets.join('、') || 'なし'}</p>
+                          <p>REPLACE: {ue4ssRecoveryState.response.replaceTargets.join('、') || 'なし'}</p>
+                          <p>Backup: {ue4ssRecoveryState.response.backupTargets.join('、') || 'なし'}</p>
+                        </details>
+                        {ue4ssRecoveryState.response.status === 'blocked' ? (
+                          <p className="prerequisite-error">別の未完了操作または安全確認不足のためブロックされています。</p>
+                        ) : (
+                          <>
+                            <label className="manual-pak-approval">
+                              <input
+                                type="checkbox"
+                                checked={ue4ssRecoveryApproved}
+                                onChange={(event) => setUe4ssRecoveryApproved(event.target.checked)}
+                              />{' '}
+                              表示されたUE4SS更新を安全に終了することを確認しました
+                            </label>
+                            <button
+                              className="button button-danger manual-pak-recovery-entry-button"
+                              type="button"
+                              disabled={!ue4ssRecoveryApproved}
+                              onClick={() => void recoverUe4ssTransaction()}
+                            >
+                              未完了のUE4SS更新を安全に終了
+                            </button>
+                          </>
+                        )}
+                      </>
+                    )}
+                    {ue4ssRecoveryState.response.blockers.length > 0 && (
+                      <details className="prerequisite-technical-details">
+                        <summary>技術詳細</summary>
+                        <code>{ue4ssRecoveryState.response.blockers.join(', ')}</code>
+                      </details>
+                    )}
+                  </aside>
+                ))}
             </section>
 
             <section className="prerequisite-section" aria-labelledby="prerequisite-title">

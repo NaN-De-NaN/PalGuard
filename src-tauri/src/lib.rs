@@ -43,6 +43,7 @@ const MAX_DIRECTORY_ENTRIES_PER_AREA: usize = 64;
 const MAX_HELPER_OUTPUT_BYTES: usize = 1024 * 1024;
 const MAX_REPORT_CONTENT_BYTES: usize = 2 * 1024 * 1024;
 const REPORT_DIRECTORY: &str = "reports";
+const UE4SS_PACKAGE_INSTALL_BASE: &str = "Pal/Binaries/Win64";
 static REPORT_FILENAME_COUNTER: AtomicU64 = AtomicU64::new(0);
 static UE4SS_OPERATION_COUNTER: AtomicU64 = AtomicU64::new(0);
 #[cfg(windows)]
@@ -91,6 +92,21 @@ pub struct ExecuteUe4ssUpdateRequest {
     pub approval_digest: String,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DiscoverUe4ssRecoveryRequest {
+    pub candidate_root: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RecoverUe4ssTransactionRequest {
+    pub candidate_root: String,
+    pub operation_id: String,
+    pub approved: bool,
+    pub approval_digest: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Ue4ssApplyResponse {
@@ -109,6 +125,23 @@ pub(crate) struct Ue4ssApplyResponse {
     pub(crate) unknown_refs: Vec<String>,
     pub(crate) expected_post_state: Vec<ue4ss_management::Ue4ssExpectedPostState>,
     pub(crate) plan: Option<ue4ss_management::Ue4ssUpdatePlan>,
+    pub(crate) blockers: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Ue4ssRecoveryResponse {
+    pub(crate) status: String,
+    pub(crate) operation_id: Option<String>,
+    pub(crate) approval_required: bool,
+    pub(crate) approval_digest: Option<String>,
+    pub(crate) root_ref: Option<String>,
+    pub(crate) root_identity: Option<String>,
+    pub(crate) phase: Option<String>,
+    pub(crate) target_count: usize,
+    pub(crate) add_targets: Vec<String>,
+    pub(crate) replace_targets: Vec<String>,
+    pub(crate) backup_targets: Vec<String>,
     pub(crate) blockers: Vec<String>,
 }
 
@@ -1801,13 +1834,16 @@ async fn build_ue4ss_update_plan(
     } else {
         PathBuf::from(&request.candidate_root)
     };
+    let package_install_base =
+        validate_directory_chain(&root, Path::new(UE4SS_PACKAGE_INSTALL_BASE))
+            .map_err(|error| error.to_string())?;
     let root_identity = if request.candidate_root == MVP1_FIXTURE_LOCATOR {
         Some(format!("synthetic-root:{}", root.display()))
     } else {
         scan.root_identity.clone()
     };
     Ok(ue4ss_management::build_update_plan(
-        &root,
+        &package_install_base,
         &request.candidate_root,
         root_identity,
         scan.complete,
@@ -1905,6 +1941,77 @@ fn ue4ss_apply_response(
     }
 }
 
+fn ue4ss_recovery_response(
+    status: &str,
+    candidate: Option<&ue4ss_transaction::Ue4ssRecoveryCandidate>,
+    approval_required: bool,
+    blockers: Vec<String>,
+) -> Ue4ssRecoveryResponse {
+    let Some(candidate) = candidate else {
+        return Ue4ssRecoveryResponse {
+            status: status.to_owned(),
+            operation_id: None,
+            approval_required,
+            approval_digest: None,
+            root_ref: None,
+            root_identity: None,
+            phase: None,
+            target_count: 0,
+            add_targets: Vec::new(),
+            replace_targets: Vec::new(),
+            backup_targets: Vec::new(),
+            blockers,
+        };
+    };
+    Ue4ssRecoveryResponse {
+        status: status.to_owned(),
+        operation_id: Some(candidate.operation_id.clone()),
+        approval_required,
+        approval_digest: Some(candidate.approval_digest.clone()),
+        root_ref: Some(candidate.root_ref.clone()),
+        root_identity: Some(candidate.root_identity.clone()),
+        phase: Some(candidate.phase.clone()),
+        target_count: candidate.target_count,
+        add_targets: candidate.add_targets.clone(),
+        replace_targets: candidate.replace_targets.clone(),
+        backup_targets: candidate.backup_targets.clone(),
+        blockers,
+    }
+}
+
+fn resolve_ue4ss_package_install_base(candidate_root: &str) -> Result<PathBuf, String> {
+    let root = if candidate_root == MVP1_FIXTURE_LOCATOR {
+        resolve_repository_fixture().map_err(|error| error.to_string())?
+    } else {
+        PathBuf::from(candidate_root)
+    };
+    validate_directory_chain(&root, Path::new(UE4SS_PACKAGE_INSTALL_BASE))
+        .map_err(|error| error.to_string())
+}
+
+fn resolve_recovery_root(candidate_root: &str) -> Result<(PathBuf, String), String> {
+    if candidate_root == MVP1_FIXTURE_LOCATOR {
+        let root = resolve_repository_fixture().map_err(|error| error.to_string())?;
+        let package_install_base =
+            validate_directory_chain(&root, Path::new(UE4SS_PACKAGE_INSTALL_BASE))
+                .map_err(|error| error.to_string())?;
+        return Ok((
+            package_install_base,
+            format!("synthetic-root:{}", root.display()),
+        ));
+    }
+    let scan = scan_steam_client(ScanRequest {
+        candidate_root: candidate_root.to_owned(),
+    })?;
+    let root_identity = scan
+        .root_identity
+        .ok_or_else(|| "ROOT_IDENTITY_UNVERIFIED".to_owned())?;
+    Ok((
+        resolve_ue4ss_package_install_base(candidate_root)?,
+        root_identity,
+    ))
+}
+
 fn next_ue4ss_operation_id() -> String {
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1916,7 +2023,9 @@ fn next_ue4ss_operation_id() -> String {
 
 #[tauri::command(rename = "prepare_ue4ss_update")]
 async fn prepare_ue4ss_update_command(
+    app: tauri::AppHandle,
     state: tauri::State<'_, Ue4ssApplyState>,
+    pak_state: tauri::State<'_, manual_pak_write::ManualPakWriteState>,
     request: PrepareUe4ssUpdateRequest,
 ) -> Result<Ue4ssApplyResponse, String> {
     if !request.approved {
@@ -1929,6 +2038,12 @@ async fn prepare_ue4ss_update_command(
         .is_some()
     {
         return Err("UE4SS_UPDATE_ALREADY_PENDING".to_owned());
+    }
+    let state_directory = manual_pak_write::transaction_state_directory(&app)?;
+    if manual_pak_write::has_pending_operation(&pak_state)?
+        || manual_pak_write::has_unfinished_write_recovery(&state_directory)?
+    {
+        return Err("RECOVERY_BLOCKED".to_owned());
     }
     let plan = build_ue4ss_update_plan(&Ue4ssUpdatePlanRequest {
         candidate_root: request.candidate_root.clone(),
@@ -1960,11 +2075,7 @@ async fn prepare_ue4ss_update_command(
     let pending = PendingUe4ssUpdate {
         operation_id,
         approval_digest,
-        root: if request.candidate_root == MVP1_FIXTURE_LOCATOR {
-            resolve_repository_fixture().map_err(|error| error.to_string())?
-        } else {
-            PathBuf::from(&request.candidate_root)
-        },
+        root: resolve_ue4ss_package_install_base(&request.candidate_root)?,
         root_ref: request.candidate_root,
         root_identity,
         plan,
@@ -1993,7 +2104,9 @@ async fn prepare_ue4ss_update_command(
 
 #[tauri::command(rename = "execute_ue4ss_update")]
 fn execute_ue4ss_update_command(
+    app: tauri::AppHandle,
     state: tauri::State<'_, Ue4ssApplyState>,
+    pak_state: tauri::State<'_, manual_pak_write::ManualPakWriteState>,
     request: ExecuteUe4ssUpdateRequest,
 ) -> Result<Ue4ssApplyResponse, String> {
     let _gate = state
@@ -2022,6 +2135,17 @@ fn execute_ue4ss_update_command(
             vec!["REAL_UE4SS_APPLY_NOT_AUTHORIZED".to_owned()],
         ));
     }
+    let state_directory = manual_pak_write::transaction_state_directory(&app)?;
+    if manual_pak_write::has_pending_operation(&pak_state)?
+        || manual_pak_write::has_unfinished_write_recovery(&state_directory)?
+    {
+        return Ok(ue4ss_apply_response(
+            "blocked",
+            Some(&pending),
+            false,
+            vec!["RECOVERY_BLOCKED".to_owned()],
+        ));
+    }
     if let Some(blocker) = manual_pak_write::process_blocker() {
         return Ok(ue4ss_apply_response(
             "blocked",
@@ -2033,10 +2157,9 @@ fn execute_ue4ss_update_command(
     let fresh = scan_steam_client(ScanRequest {
         candidate_root: pending.root_ref.clone(),
     })?;
-    if !fresh.complete
-        || !fresh.inventory.complete
-        || fresh.root_identity.as_deref() != Some(pending.root_identity.as_str())
-    {
+    let fresh_root_identity_matches = pending.root_ref == MVP1_FIXTURE_LOCATOR
+        || fresh.root_identity.as_deref() == Some(pending.root_identity.as_str());
+    if !fresh.complete || !fresh.inventory.complete || !fresh_root_identity_matches {
         return Ok(ue4ss_apply_response(
             "blocked",
             Some(&pending),
@@ -2052,9 +2175,13 @@ fn execute_ue4ss_update_command(
             vec![blocker],
         ));
     }
-    let result = ue4ss_transaction::run_bounded_transaction(
+    let result = ue4ss_transaction::run_durable_transaction(
         &pending.plan,
         &pending.root,
+        &pending.root_ref,
+        &pending.root_identity,
+        &state_directory,
+        &pending.operation_id,
         &pending.archive,
         ue4ss_transaction::FailurePoint::None,
     );
@@ -2079,6 +2206,126 @@ fn execute_ue4ss_update_command(
             },
             Some(&pending),
             false,
+            vec![error],
+        )),
+    }
+}
+
+#[tauri::command(rename = "discover_ue4ss_recovery")]
+fn discover_ue4ss_recovery_command(
+    app: tauri::AppHandle,
+    request: DiscoverUe4ssRecoveryRequest,
+) -> Result<Ue4ssRecoveryResponse, String> {
+    validate_request(&ScanRequest {
+        candidate_root: request.candidate_root.clone(),
+    })
+    .map_err(|error| error.to_string())?;
+    let Some(state_directory) = manual_pak_write::existing_transaction_state_directory(&app)?
+    else {
+        return Ok(ue4ss_recovery_response("none", None, false, Vec::new()));
+    };
+    let (_, root_identity) = resolve_recovery_root(&request.candidate_root)?;
+    let candidate = ue4ss_transaction::discover_recovery_at_state(
+        &state_directory,
+        &request.candidate_root,
+        &root_identity,
+    )?;
+    Ok(ue4ss_recovery_response(
+        if candidate.is_some() {
+            "recovery-required"
+        } else {
+            "none"
+        },
+        candidate.as_ref(),
+        candidate.is_some(),
+        if candidate.is_some() {
+            vec!["RECOVERY_REQUIRED".to_owned()]
+        } else {
+            Vec::new()
+        },
+    ))
+}
+
+#[tauri::command(rename = "recover_ue4ss_transaction")]
+fn recover_ue4ss_transaction_command(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Ue4ssApplyState>,
+    pak_state: tauri::State<'_, manual_pak_write::ManualPakWriteState>,
+    request: RecoverUe4ssTransactionRequest,
+) -> Result<Ue4ssRecoveryResponse, String> {
+    if !request.approved {
+        return Err("APPROVAL_REQUIRED".to_owned());
+    }
+    let _gate = state
+        .operation_gate
+        .lock()
+        .map_err(|_| "STATE_LOCK_FAILED".to_owned())?;
+    let Some(state_directory) = manual_pak_write::existing_transaction_state_directory(&app)?
+    else {
+        return Ok(ue4ss_recovery_response(
+            "blocked",
+            None,
+            false,
+            vec!["NO_RECOVERY_FOUND".to_owned()],
+        ));
+    };
+    if manual_pak_write::has_pending_operation(&pak_state)?
+        || manual_pak_write::has_unfinished_manual_pak_recovery(&state_directory)?
+    {
+        return Ok(ue4ss_recovery_response(
+            "blocked",
+            None,
+            false,
+            vec!["RECOVERY_BLOCKED".to_owned()],
+        ));
+    }
+    if let Some(blocker) = manual_pak_write::process_blocker() {
+        return Ok(ue4ss_recovery_response(
+            "blocked",
+            None,
+            false,
+            vec![blocker],
+        ));
+    }
+    let (root, root_identity) = resolve_recovery_root(&request.candidate_root)?;
+    let candidate = ue4ss_transaction::discover_recovery_at_state(
+        &state_directory,
+        &request.candidate_root,
+        &root_identity,
+    )?
+    .ok_or_else(|| "NO_RECOVERY_FOUND".to_owned())?;
+    if candidate.operation_id != request.operation_id
+        || candidate.approval_digest != request.approval_digest
+    {
+        return Ok(ue4ss_recovery_response(
+            "recovery-required",
+            Some(&candidate),
+            true,
+            vec!["APPROVAL_BINDING_MISMATCH".to_owned()],
+        ));
+    }
+    match ue4ss_transaction::recover_transaction(
+        &state_directory,
+        &root,
+        &request.candidate_root,
+        &root_identity,
+        &request.operation_id,
+        &request.approval_digest,
+    ) {
+        Ok(_) => {
+            let mut completed = candidate;
+            completed.phase = "ROLLED_BACK".to_owned();
+            Ok(ue4ss_recovery_response(
+                "recovery-completed",
+                Some(&completed),
+                false,
+                vec!["ROLLED_BACK".to_owned()],
+            ))
+        }
+        Err(error) => Ok(ue4ss_recovery_response(
+            "recovery-required",
+            Some(&candidate),
+            true,
             vec![error],
         )),
     }
@@ -2447,6 +2694,8 @@ pub fn run() {
             preview_ue4ss_update_plan_command,
             prepare_ue4ss_update_command,
             execute_ue4ss_update_command,
+            discover_ue4ss_recovery_command,
+            recover_ue4ss_transaction_command,
             assess_palschema_adoption_command,
             list_palschema_releases_command,
             export_diagnostic_report_command,
