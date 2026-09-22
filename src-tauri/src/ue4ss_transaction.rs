@@ -1731,6 +1731,7 @@ mod tests {
                     evidence: "preserve".to_owned(),
                 },
             ],
+            ambiguous_candidates: Vec::new(),
             protected_content_count: 1,
             unknown_content_count: 0,
             assessment: "UE4SS_MANAGEMENT_ASSESSMENT_READY".to_owned(),

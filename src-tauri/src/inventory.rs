@@ -13,6 +13,7 @@ const MANUAL_MODS_ROOT: &str = "pal\\content\\paks\\mods";
 const LOGIC_MODS_ROOT: &str = "pal\\content\\paks\\logicmods";
 const CURRENT_UE4SS_ROOT: &str = "pal\\binaries\\win64\\ue4ss";
 const LEGACY_UE4SS_ROOT: &str = "pal\\binaries\\win64";
+const NATIVEMODS_UE4SS_ROOT: &str = "pal\\binaries\\win64\\mods\\nativemods\\ue4ss";
 const PALSCHEMA_ROOT: &str = "pal\\binaries\\win64\\ue4ss\\mods\\palschema";
 const MEMBER_VARIABLE_LAYOUT: &str = "pal\\binaries\\win64\\ue4ss\\membervariablelayout.ini";
 const MEMBER_VARIABLE_LAYOUT_LOCATOR: &str =
@@ -356,8 +357,20 @@ fn has_current_core_evidence(observations: &[BoundedObservation], root: &str) ->
     })
 }
 
-fn ue4ss_marker_evidence(observations: &[BoundedObservation], root: &str) -> Vec<String> {
+pub(crate) fn ue4ss_candidate_evidence(
+    observations: &[BoundedObservation],
+    root: &str,
+) -> Vec<String> {
     let root = normalized(root);
+    if root == NATIVEMODS_UE4SS_ROOT {
+        return observations
+            .iter()
+            .filter(|observation| {
+                is_observed(observation) && is_under(&normalized(&observation.relative_path), &root)
+            })
+            .map(|observation| observation.relative_path.replace('/', "\\"))
+            .collect();
+    }
     observations
         .iter()
         .filter_map(|observation| {
@@ -372,7 +385,7 @@ fn ue4ss_marker_evidence(observations: &[BoundedObservation], root: &str) -> Vec
 }
 
 fn nativemods_ue4ss_evidence(observations: &[BoundedObservation]) -> Vec<String> {
-    let root = "pal\\binaries\\win64\\mods\\nativemods\\ue4ss";
+    let root = NATIVEMODS_UE4SS_ROOT;
     observations
         .iter()
         .filter(|observation| is_under(&normalized(&observation.relative_path), root))
@@ -487,8 +500,8 @@ pub fn detect_ue4ss(observations: &[BoundedObservation]) -> DetectorResult {
         diagnostics.push("DUPLICATE_LOADER_CANDIDATE".to_owned());
     }
     if ambiguous_layout || (manual && official) {
-        let legacy_marker_evidence = ue4ss_marker_evidence(observations, LEGACY_UE4SS_ROOT);
-        let current_marker_evidence = ue4ss_marker_evidence(observations, CURRENT_UE4SS_ROOT);
+        let legacy_marker_evidence = ue4ss_candidate_evidence(observations, LEGACY_UE4SS_ROOT);
+        let current_marker_evidence = ue4ss_candidate_evidence(observations, CURRENT_UE4SS_ROOT);
         for candidate in &mut items {
             append_duplicate_loader_explanation(
                 candidate,

@@ -76,6 +76,7 @@ import {
   prerequisiteTargetStatusLabel,
   prerequisiteUe4ssPrerequisiteLabel,
   prerequisiteVersionValueLabel,
+  shouldShowUe4ssAmbiguousCandidates,
   palschemaAdoptionStatusLabel,
   palschemaAdoptionAssessmentLabel,
   ue4ssAssessmentStatusLabel,
@@ -2853,6 +2854,39 @@ function App(): JSX.Element {
                               )
                             })}
                           </ul>
+                        </div>
+                      )}
+                      {shouldShowUe4ssAmbiguousCandidates(ue4ssAssessmentState.assessment) && (
+                        <div className="prerequisite-blockers">
+                          <strong>UE4SS候補を複数検出しました</strong>
+                          <p>
+                            複数候補があるため、現在使用されているUE4SSをPalGuardは一つに確定していません。
+                          </p>
+                          <ul>
+                            {ue4ssAssessmentState.assessment.ambiguousCandidates.map((candidate, index) => (
+                              <li key={candidate.rootRef}>
+                                <span>
+                                  候補 {index + 1} · 場所: <code>{candidate.rootRef}</code>
+                                </span>
+                                <small>種類: {candidate.classification}</small>
+                                <small>
+                                  根拠:
+                                  {candidate.evidence.length > 0 ? (
+                                    <ul>
+                                      {candidate.evidence.map((evidence) => (
+                                        <li key={evidence}>{evidence}</li>
+                                      ))}
+                                    </ul>
+                                  ) : (
+                                    ' 観測されたmarkerはありません。'
+                                  )}
+                                </small>
+                              </li>
+                            ))}
+                          </ul>
+                          <small>
+                            今すること: ファイルを変更せず候補と根拠を確認してください。PalGuardは候補を自動選択・削除・無効化しません。
+                          </small>
                         </div>
                       )}
                       <p className="prerequisite-note">

@@ -56,6 +56,14 @@ pub(crate) struct Ue4ssFileClassification {
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct Ue4ssAmbiguousCandidate {
+    pub root_ref: String,
+    pub classification: String,
+    pub evidence: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Ue4ssManagementAssessment {
     pub schema: String,
     pub installed: InstalledVersionEvidence,
@@ -64,6 +72,7 @@ pub(crate) struct Ue4ssManagementAssessment {
     pub official_package: Ue4ssOfficialPackageEvidence,
     pub management_source: String,
     pub files: Vec<Ue4ssFileClassification>,
+    pub ambiguous_candidates: Vec<Ue4ssAmbiguousCandidate>,
     pub protected_content_count: usize,
     pub unknown_content_count: usize,
     pub assessment: String,
@@ -71,6 +80,55 @@ pub(crate) struct Ue4ssManagementAssessment {
     pub apply_authority: String,
     pub ownership: String,
     pub real_environment_writes: u32,
+}
+
+fn ambiguous_candidate_classification(root: &str) -> String {
+    match normalize(root).as_str() {
+        CURRENT_UE4SS_ROOT => "current UE4SS layout candidate".to_owned(),
+        LEGACY_UE4SS_ROOT => "legacy UE4SS layout candidate".to_owned(),
+        NATIVEMODS_UE4SS_ROOT => "NativeMods UE4SS path candidate".to_owned(),
+        _ => "UE4SS detector candidate".to_owned(),
+    }
+}
+
+fn ambiguous_candidates(
+    inventory: &InventoryResult,
+    observations: &[BoundedObservation],
+    duplicate: bool,
+) -> Vec<Ue4ssAmbiguousCandidate> {
+    if !duplicate {
+        return Vec::new();
+    }
+
+    let mut candidates = inventory
+        .items
+        .iter()
+        .filter(|item| item.technology_candidate == "ue4ss")
+        .map(|item| {
+            let root_ref = item.relative_path.replace('/', "\\");
+            Ue4ssAmbiguousCandidate {
+                classification: ambiguous_candidate_classification(&root_ref),
+                evidence: crate::inventory::ue4ss_candidate_evidence(observations, &root_ref),
+                root_ref,
+            }
+        })
+        .collect::<Vec<_>>();
+
+    let native_mods_evidence =
+        crate::inventory::ue4ss_candidate_evidence(observations, NATIVEMODS_UE4SS_ROOT);
+    if !native_mods_evidence.is_empty()
+        && !candidates
+            .iter()
+            .any(|candidate| normalize(&candidate.root_ref) == NATIVEMODS_UE4SS_ROOT)
+    {
+        candidates.push(Ue4ssAmbiguousCandidate {
+            root_ref: NATIVEMODS_UE4SS_ROOT.replace('/', "\\"),
+            classification: ambiguous_candidate_classification(NATIVEMODS_UE4SS_ROOT),
+            evidence: native_mods_evidence,
+        });
+    }
+
+    candidates
 }
 
 pub(crate) fn inspect_official_package(
@@ -346,6 +404,7 @@ pub(crate) fn assess(
                 .flat_map(|detector| detector.diagnostics.iter()),
         )
         .any(|diagnostic| diagnostic == "DUPLICATE_LOADER_CANDIDATE" || diagnostic == "AMBIGUOUS");
+    let ambiguous_candidates = ambiguous_candidates(inventory, observations, duplicate);
     let management_source = if ue4ss_items.is_empty() {
         "NOT_DETECTED"
     } else {
@@ -488,6 +547,7 @@ pub(crate) fn assess(
         official_package,
         management_source: management_source.to_owned(),
         files,
+        ambiguous_candidates,
         protected_content_count,
         unknown_content_count,
         assessment: assessment.to_owned(),
@@ -2456,6 +2516,57 @@ mod tests {
         assert_eq!(result.apply_authority, "NOT_GRANTED");
         assert_eq!(result.ownership, "NOT_GRANTED");
         assert_eq!(result.real_environment_writes, 0);
+    }
+
+    #[test]
+    fn ambiguous_candidates_keep_marker_evidence_bound_to_each_root() {
+        let observations = bounded_coexistence_observations();
+        let inventory = bounded_coexistence_inventory(&observations);
+        let result = assess(
+            &inventory,
+            &observations,
+            installed("DETECTED_VERSION_UNKNOWN", None),
+            None,
+            unknown_package("test package"),
+        );
+
+        assert_eq!(result.installed.state, "DETECTED_VERSION_UNKNOWN");
+        assert_eq!(result.ownership, "NOT_GRANTED");
+        assert_eq!(result.apply_authority, "NOT_GRANTED");
+        assert_eq!(result.real_environment_writes, 0);
+        assert!(result
+            .blockers
+            .contains(&"DUPLICATE_OR_AMBIGUOUS_UE4SS_LOADER_SOURCE".to_owned()));
+        assert_eq!(result.ambiguous_candidates.len(), 2);
+
+        let legacy = result
+            .ambiguous_candidates
+            .iter()
+            .find(|candidate| candidate.root_ref.eq_ignore_ascii_case(LEGACY_UE4SS_ROOT))
+            .expect("legacy candidate");
+        assert_eq!(legacy.classification, "legacy UE4SS layout candidate");
+        assert!(legacy
+            .evidence
+            .contains(&"Pal\\Binaries\\Win64\\UE4SS.dll".to_owned()));
+        assert!(!legacy
+            .evidence
+            .contains(&"Pal\\Binaries\\Win64\\ue4ss\\UE4SS.dll".to_owned()));
+
+        let current = result
+            .ambiguous_candidates
+            .iter()
+            .find(|candidate| candidate.root_ref.eq_ignore_ascii_case(CURRENT_UE4SS_ROOT))
+            .expect("current candidate");
+        assert_eq!(current.classification, "current UE4SS layout candidate");
+        assert!(current
+            .evidence
+            .contains(&"Pal\\Binaries\\Win64\\ue4ss\\UE4SS.dll".to_owned()));
+        assert!(current
+            .evidence
+            .contains(&"Pal\\Binaries\\Win64\\ue4ss\\UE4SS-settings.ini".to_owned()));
+        assert!(!current
+            .evidence
+            .contains(&"Pal\\Binaries\\Win64\\UE4SS.dll".to_owned()));
     }
 
     #[test]

@@ -72,6 +72,11 @@ export interface Ue4ssManagementAssessment {
     readonly packageMember: string | null
     readonly evidence: string
   }[]
+  readonly ambiguousCandidates: readonly {
+    readonly rootRef: string
+    readonly classification: string
+    readonly evidence: readonly string[]
+  }[]
   readonly protectedContentCount: number
   readonly unknownContentCount: number
   readonly assessment: string
@@ -79,6 +84,15 @@ export interface Ue4ssManagementAssessment {
   readonly applyAuthority: string
   readonly ownership: string
   readonly realEnvironmentWrites: number
+}
+
+export function shouldShowUe4ssAmbiguousCandidates(
+  assessment: Pick<Ue4ssManagementAssessment, 'blockers' | 'ambiguousCandidates'>
+): boolean {
+  return (
+    assessment.blockers.includes('DUPLICATE_OR_AMBIGUOUS_UE4SS_LOADER_SOURCE') &&
+    assessment.ambiguousCandidates.length > 0
+  )
 }
 
 export type Ue4ssUpdatePlanStatus =

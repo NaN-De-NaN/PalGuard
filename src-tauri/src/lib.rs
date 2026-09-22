@@ -3664,6 +3664,7 @@ mod tests {
             official_package,
             management_source: "EXTERNAL_OR_UNKNOWN".to_owned(),
             files: Vec::new(),
+            ambiguous_candidates: Vec::new(),
             protected_content_count: 0,
             unknown_content_count: 0,
             assessment: "UE4SS_MANAGEMENT_ASSESSMENT_READY".to_owned(),

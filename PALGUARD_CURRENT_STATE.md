@@ -10,7 +10,7 @@
 ## 1. Current Decision
 
 ```text
-Current Track: PM24_UE4SS_INSTALLED_VERSION_EVIDENCE_PASS / PM-24 CLOSED
+Current Track: PM25_UE4SS_AMBIGUOUS_ROOT_EXPLAINABILITY_PASS / PM-25 CLOSED
 Desktop Shell Decision: TAURI_2
 MVP Support Strategy: CURRENT_MAINTAINER_PC_FIRST
 Static Containment: ACTIVE_WITH_PM11_PM12A_PM12B_PM13_PM14_PM15_BOUNDED_WRITE / PM19_SYNTHETIC_RECOVERY / PM20_REAL_UE4SS_APPLY_PROOF
@@ -779,6 +779,45 @@ Apply Authority: NOT_GRANTED
 ```
 
 PM-24 proves the exact-package VERSION_KNOWN path through machine tests and proves the real environment's duplicate/ambiguous-root fail-closed path through Human Review. The real environment must not be recorded as having proven installed version `2281fa31`.
+
+## 3K-E. PM-25 — PALGUARD_UE4SS_AMBIGUOUS_ROOT_EXPLAINABILITY
+
+```text
+Result: PASS / CLOSED
+
+Implementation:
+- ambiguity candidates are exposed as bounded read-only evidence
+- candidate root, layout classification, and actually observed marker evidence are shown
+- candidate winner is not selected
+- no repair/delete/disable recommendation is generated
+- single-root / non-ambiguous state does not show PM-25 candidate UI
+
+Human Review:
+- PASS
+- real environment showed two UE4SS candidates separately
+- per-candidate evidence was understandable
+- the reason for DETECTED_VERSION_UNKNOWN was understandable
+- no winner or repair inference was shown
+
+Observed candidates:
+- pal\\binaries\\win64 — legacy UE4SS layout candidate
+- pal\\binaries\\win64\\ue4ss — current UE4SS layout candidate
+
+Authority:
+- Installed version: DETECTED_VERSION_UNKNOWN
+- Ownership: NOT_GRANTED
+- Apply Authority: NOT_GRANTED
+- Management authority: unchanged
+
+Safety:
+- Real Palworld Writes: 0
+- Save/User-data Writes: 0
+- UE4SS Apply: 0
+- delete/move/rename: 0
+- MOD mutation: 0
+```
+
+`legacy` and `current` are layout classifications only. PM-25 does not establish the active UE4SS root, a preferred candidate, or any removal, disable, rename, repair, or apply action. It proves ambiguity explainability, not ambiguity resolution.
 
 ## 3L. PM-17 — Prerequisite Update UX Integration
 

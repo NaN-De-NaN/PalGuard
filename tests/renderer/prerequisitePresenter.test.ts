@@ -17,6 +17,7 @@ import {
   prerequisiteVersionValueLabel,
   palschemaAdoptionAssessmentLabel,
   ue4ssAssessmentStatusLabel,
+  shouldShowUe4ssAmbiguousCandidates,
   canManagePalSchema,
   palSchemaManagementBlockMessage
 } from '../../src/renderer/src/prerequisitePresenter.ts'
@@ -61,6 +62,35 @@ test('turns backend blocker codes into actionable Japanese without hiding raw id
   assert.match(prerequisiteBlockerPresentation('future-code').reason, /安全条件/)
   assert.equal(prerequisiteOperationLabel('REPLACE'), '置換候補')
   assert.equal(ue4ssAssessmentStatusLabel('UE4SS_MANAGEMENT_ASSESSMENT_READY'), '更新Previewを確認できます')
+})
+
+test('shows UE4SS candidate details only for an ambiguous assessment with candidates', () => {
+  const candidate = {
+    rootRef: 'Pal\\Binaries\\Win64\\ue4ss',
+    classification: 'current UE4SS layout candidate',
+    evidence: ['Pal\\Binaries\\Win64\\ue4ss\\UE4SS.dll']
+  }
+  assert.equal(
+    shouldShowUe4ssAmbiguousCandidates({
+      blockers: ['DUPLICATE_OR_AMBIGUOUS_UE4SS_LOADER_SOURCE'],
+      ambiguousCandidates: [candidate]
+    }),
+    true
+  )
+  assert.equal(
+    shouldShowUe4ssAmbiguousCandidates({
+      blockers: [],
+      ambiguousCandidates: [candidate]
+    }),
+    false
+  )
+  assert.equal(
+    shouldShowUe4ssAmbiguousCandidates({
+      blockers: ['DUPLICATE_OR_AMBIGUOUS_UE4SS_LOADER_SOURCE'],
+      ambiguousCandidates: []
+    }),
+    false
+  )
 })
 
 test('keeps prerequisite raw values out of primary labels', () => {
