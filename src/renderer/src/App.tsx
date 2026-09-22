@@ -85,6 +85,10 @@ import {
   type Ue4ssManagementAssessment,
   type Ue4ssUpdatePlan
 } from './prerequisitePresenter.ts'
+import {
+  buildPm20RealUe4ssAuthorizationRequest,
+  isPm20RealUe4ssProofPrepared
+} from './pm20ProofContract.ts'
 
 type ScanViewState =
   | { readonly kind: 'idle' }
@@ -130,6 +134,12 @@ type Ue4ssUpdatePlanViewState =
   | { readonly kind: 'idle' }
   | { readonly kind: 'loading' }
   | { readonly kind: 'success'; readonly plan: Ue4ssUpdatePlan }
+  | { readonly kind: 'failure'; readonly message: string }
+
+type Ue4ssProofAuthorizationState =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'authorizing' }
+  | { readonly kind: 'authorized' }
   | { readonly kind: 'failure'; readonly message: string }
 
 type DiagnosticTone = 'info' | 'attention' | 'problem'
@@ -936,6 +946,8 @@ function App(): JSX.Element {
     | { readonly kind: 'prepared' | 'result'; readonly response: Ue4ssApplyResponse }
     | { readonly kind: 'failure'; readonly message: string }
   >({ kind: 'idle' })
+  const [ue4ssProofAuthorizationState, setUe4ssProofAuthorizationState] =
+    useState<Ue4ssProofAuthorizationState>({ kind: 'idle' })
   const [ue4ssApplyApproved, setUe4ssApplyApproved] = useState(false)
   const [ue4ssRecoveryState, setUe4ssRecoveryState] =
     useState<Ue4ssRecoveryDiscoveryState>({ kind: 'idle' })
@@ -1064,6 +1076,8 @@ function App(): JSX.Element {
         setUe4ssAssessmentState({ kind: 'idle' })
         setPalSchemaAdoptionState({ kind: 'idle' })
         setUe4ssUpdatePlanState({ kind: 'idle' })
+        setUe4ssApplyState({ kind: 'idle' })
+        setUe4ssProofAuthorizationState({ kind: 'idle' })
         setUe4ssRecoveryState({ kind: 'idle' })
         setUe4ssRecoveryApproved(false)
         setPreviewItemId(null)
@@ -1103,6 +1117,8 @@ function App(): JSX.Element {
       setSelectedPalSchemaReleaseId(null)
       setPalSchemaAdoptionState({ kind: 'idle' })
       setUe4ssUpdatePlanState({ kind: 'idle' })
+      setUe4ssApplyState({ kind: 'idle' })
+      setUe4ssProofAuthorizationState({ kind: 'idle' })
       setUe4ssRecoveryState({ kind: 'loading' })
       setUe4ssRecoveryApproved(false)
       setPreviewItemId(null)
@@ -1166,6 +1182,8 @@ function App(): JSX.Element {
       setPalSchemaCatalogState({ kind: 'success', releases })
       setSelectedPalSchemaReleaseId(releases[0]?.releaseId ?? null)
       setUe4ssUpdatePlanState({ kind: 'idle' })
+      setUe4ssApplyState({ kind: 'idle' })
+      setUe4ssProofAuthorizationState({ kind: 'idle' })
     } catch (error: unknown) {
       setPalSchemaCatalogState({ kind: 'failure', message: errorMessage(error) })
     }
@@ -1187,6 +1205,7 @@ function App(): JSX.Element {
   const previewUe4ssUpdatePlan = async (root: string, releaseId: number): Promise<void> => {
     setUe4ssUpdatePlanState({ kind: 'loading' })
     setUe4ssApplyState({ kind: 'idle' })
+    setUe4ssProofAuthorizationState({ kind: 'idle' })
     setUe4ssApplyApproved(false)
     try {
       const plan = await invoke<Ue4ssUpdatePlan>('preview_ue4ss_update_plan', {
@@ -1208,6 +1227,7 @@ function App(): JSX.Element {
       return
     }
     setUe4ssApplyState({ kind: 'preparing' })
+    setUe4ssProofAuthorizationState({ kind: 'idle' })
     try {
       const response = await invoke<Ue4ssApplyResponse>('prepare_ue4ss_update', {
         request: {
@@ -1222,10 +1242,36 @@ function App(): JSX.Element {
     }
   }
 
+  const authorizePm20RealUe4ssApply = async (): Promise<void> => {
+    if (candidateRoot === null || ue4ssApplyState.kind !== 'prepared') return
+    const request = buildPm20RealUe4ssAuthorizationRequest(
+      candidateRoot,
+      ue4ssApplyState.response
+    )
+    if (request === null) return
+
+    setUe4ssProofAuthorizationState({ kind: 'authorizing' })
+    try {
+      await invoke<Ue4ssApplyResponse>('authorize_pm20_real_ue4ss_apply_proof', { request })
+      setUe4ssProofAuthorizationState({ kind: 'authorized' })
+    } catch (error: unknown) {
+      setUe4ssProofAuthorizationState({ kind: 'failure', message: errorMessage(error) })
+    }
+  }
+
   const executeUe4ssUpdate = async (): Promise<void> => {
     if (ue4ssApplyState.kind !== 'prepared') return
+    const isSyntheticFixture = candidateRoot === 'repo://fixtures/mvp1-steam-client'
+    if (
+      !isSyntheticFixture &&
+      (ue4ssProofAuthorizationState.kind !== 'authorized' ||
+        !isPm20RealUe4ssProofPrepared(candidateRoot, ue4ssApplyState.response))
+    ) {
+      return
+    }
     const response = ue4ssApplyState.response
     if (response.operationId === null || response.approvalDigest === null) return
+    setUe4ssProofAuthorizationState({ kind: 'idle' })
     try {
       const result = await invoke<Ue4ssApplyResponse>('execute_ue4ss_update', {
         request: {
@@ -1667,6 +1713,10 @@ function App(): JSX.Element {
       new Set(manualPakBatchEligibleItems.slice(0, 64).map((item) => item.id))
     )
   }
+
+  const pm20ProofPrepared =
+    ue4ssApplyState.kind === 'prepared' &&
+    isPm20RealUe4ssProofPrepared(candidateRoot, ue4ssApplyState.response)
 
   return (
     <main className="scan-app" aria-labelledby="scan-title">
@@ -2430,12 +2480,41 @@ function App(): JSX.Element {
                                     <p className="manual-pak-real-write-warning">
                                       ⚠ 実行するとUE4SS本体ファイルをPalworld環境へ書き込みます。
                                     </p>
-                                    {ue4ssApplyState.kind === 'prepared' && (
+                                    {ue4ssApplyState.kind === 'prepared' && pm20ProofPrepared && (
+                                      <div className="manual-pak-approval">
+                                        <button
+                                          className="button button-danger manual-pak-real-write-button"
+                                          type="button"
+                                          disabled={
+                                            ue4ssProofAuthorizationState.kind === 'authorizing' ||
+                                            ue4ssProofAuthorizationState.kind === 'authorized' ||
+                                            !palworldStopped ||
+                                            !steamIdle
+                                          }
+                                          onClick={() => void authorizePm20RealUe4ssApply()}
+                                        >
+                                          {ue4ssProofAuthorizationState.kind === 'authorizing'
+                                            ? 'PM-20 実環境適用Proofを承認中…'
+                                            : ue4ssProofAuthorizationState.kind === 'authorized'
+                                              ? 'PM-20 実環境適用Proofを承認済み'
+                                              : 'PM-20 実環境適用Proofを承認'}
+                                        </button>
+                                        {ue4ssProofAuthorizationState.kind === 'authorized' && (
+                                          <p>Proof承認済み。UE4SSを更新する操作は別途必要です。</p>
+                                        )}
+                                        {ue4ssProofAuthorizationState.kind === 'failure' && (
+                                          <p>{ue4ssProofAuthorizationState.message}</p>
+                                        )}
+                                      </div>
+                                    )}
+                                    {ue4ssApplyState.kind === 'prepared' &&
+                                      (candidateRoot === 'repo://fixtures/mvp1-steam-client' ||
+                                        (pm20ProofPrepared &&
+                                          ue4ssProofAuthorizationState.kind === 'authorized')) && (
                                       <button
                                         className="button button-danger manual-pak-real-write-button"
                                         type="button"
                                         disabled={
-                                          candidateRoot !== 'repo://fixtures/mvp1-steam-client' ||
                                           !palworldStopped ||
                                           !steamIdle
                                         }
@@ -2464,11 +2543,29 @@ function App(): JSX.Element {
                                       <p>operation-bound approvalを発行しました。内容が変わった場合は実行せず再Previewしてください。</p>
                                     )}
                                     {ue4ssApplyState.kind === 'result' && (
-                                      <p>更新結果: {ue4ssApplyState.response.status} · 次回Scanで状態を確認してください。</p>
+                                      <>
+                                        <p>更新結果: {ue4ssApplyState.response.status} · 次回Scanで状態を確認してください。</p>
+                                        {ue4ssApplyState.response.status === 'blocked' &&
+                                          ue4ssApplyState.response.blockers.length > 0 && (
+                                            <div className="prerequisite-blockers">
+                                              <strong>停止理由</strong>
+                                              <ul>
+                                                {ue4ssApplyState.response.blockers.map((blocker) => (
+                                                  <li key={blocker}>{blocker}</li>
+                                                ))}
+                                              </ul>
+                                            </div>
+                                          )}
+                                      </>
                                     )}
-                                    {candidateRoot !== 'repo://fixtures/mvp1-steam-client' && (
+                                    {candidateRoot !== 'repo://fixtures/mvp1-steam-client' &&
+                                      !pm20ProofPrepared && (
                                       <p>このStageでは実PalworldへのUE4SS Applyは未承認です。Real Applyは別途明示承認が必要です。</p>
                                     )}
+                                    {pm20ProofPrepared &&
+                                      ue4ssProofAuthorizationState.kind !== 'authorized' && (
+                                        <p>PM-20 exact proofを確認後、専用ボタンで明示承認してください。</p>
+                                      )}
                                     {(!palworldStopped || !steamIdle) && (
                                       <p>Palworld停止中・Steamの更新/インストール待機中を確認するまでApply準備は無効です。</p>
                                     )}

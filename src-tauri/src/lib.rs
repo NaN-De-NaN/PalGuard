@@ -44,6 +44,15 @@ const MAX_HELPER_OUTPUT_BYTES: usize = 1024 * 1024;
 const MAX_REPORT_CONTENT_BYTES: usize = 2 * 1024 * 1024;
 const REPORT_DIRECTORY: &str = "reports";
 const UE4SS_PACKAGE_INSTALL_BASE: &str = "Pal/Binaries/Win64";
+const PM20_REAL_UE4SS_APPLY_AUTHORIZATION: &str = "GO_PM20_REAL_UE4SS_APPLY_PROOF";
+const PM20_REAL_UE4SS_APPLY_ROOT: &str = r"D:\steam\steamapps\common\Palworld";
+const PM20_REAL_UE4SS_REQUIRED: &str = "2281fa31";
+const PM20_REAL_UE4SS_ARCHIVE_SHA256: &str =
+    "f7543d57f8fdf5eab3731ac52121e6e7ff142fb3bfa17156e931037d0e44875b";
+const PM20_REAL_UE4SS_ADD_TARGETS: &[&str] =
+    &[r"ue4ss\UE4SS.dll", r"ue4ss\UE4SS_SDK_Backends\UE4SS.json"];
+const PM20_REAL_UE4SS_REPLACE_TARGETS: &[&str] = &["dwmapi.dll", r"ue4ss\MemberVariableLayout.ini"];
+const PM20_REAL_UE4SS_BACKUP_TARGETS: &[&str] = &["dwmapi.dll", r"ue4ss\MemberVariableLayout.ini"];
 static REPORT_FILENAME_COUNTER: AtomicU64 = AtomicU64::new(0);
 static UE4SS_OPERATION_COUNTER: AtomicU64 = AtomicU64::new(0);
 #[cfg(windows)]
@@ -89,6 +98,15 @@ pub struct PrepareUe4ssUpdateRequest {
 pub struct ExecuteUe4ssUpdateRequest {
     pub operation_id: String,
     pub approved: bool,
+    pub approval_digest: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct AuthorizePm20RealUe4ssApplyRequest {
+    pub authorization: String,
+    pub candidate_root: String,
+    pub operation_id: String,
     pub approval_digest: String,
 }
 
@@ -148,6 +166,7 @@ pub(crate) struct Ue4ssRecoveryResponse {
 #[derive(Debug, Default)]
 pub struct Ue4ssApplyState {
     pending: Mutex<Option<PendingUe4ssUpdate>>,
+    pm20_proof_authorization: Mutex<Option<Pm20RealUe4ssApplyProofAuthorization>>,
     operation_gate: Mutex<()>,
 }
 
@@ -160,6 +179,22 @@ struct PendingUe4ssUpdate {
     root_identity: String,
     plan: ue4ss_management::Ue4ssUpdatePlan,
     archive: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Pm20RealUe4ssApplyProofAuthorization {
+    authorization: String,
+    candidate_root: String,
+    root_identity: String,
+    required_ue4ss: String,
+    archive_sha256: String,
+    add_targets: Vec<String>,
+    replace_targets: Vec<String>,
+    backup_targets: Vec<String>,
+    unknown_refs: usize,
+    protected_mutations: usize,
+    operation_id: String,
+    approval_digest: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1883,6 +1918,236 @@ fn ue4ss_plan_digest(
     ))
 }
 
+fn normalized_pm20_paths<I>(paths: I) -> Vec<String>
+where
+    I: IntoIterator<Item = String>,
+{
+    let mut normalized = paths
+        .into_iter()
+        .map(|path| path.replace('/', "\\").to_ascii_lowercase())
+        .collect::<Vec<_>>();
+    normalized.sort();
+    normalized
+}
+
+fn pm20_operation_paths(plan: &ue4ss_management::Ue4ssUpdatePlan, action: &str) -> Vec<String> {
+    normalized_pm20_paths(
+        plan.operations
+            .iter()
+            .filter(|operation| operation.action == action)
+            .map(|operation| operation.relative_path.clone()),
+    )
+}
+
+fn pm20_expected_paths(paths: &[&str]) -> Vec<String> {
+    normalized_pm20_paths(paths.iter().map(|path| (*path).to_owned()))
+}
+
+fn pm20_proof_assessment_is_eligible(plan: &ue4ss_management::Ue4ssUpdatePlan) -> bool {
+    const PRETRANSITION_BLOCKERS: [&str; 2] = [
+        "INSTALLED_UE4SS_VERSION_UNKNOWN",
+        "UE4SS_TARGET_COMPARISON_UNKNOWN",
+    ];
+
+    let normal_ready = plan.fresh_assessment.assessment == "UE4SS_MANAGEMENT_ASSESSMENT_READY"
+        && plan.fresh_assessment.blockers.is_empty();
+    let pretransition_ready = plan.bounded_pretransition
+        && plan.fresh_assessment.installed.state == "DETECTED_VERSION_UNKNOWN"
+        && plan.fresh_assessment.target_status == "UNKNOWN"
+        && plan.fresh_assessment.assessment == "UNKNOWN"
+        && plan.fresh_assessment.blockers.len() == PRETRANSITION_BLOCKERS.len()
+        && PRETRANSITION_BLOCKERS.iter().all(|allowed| {
+            plan.fresh_assessment
+                .blockers
+                .iter()
+                .any(|actual| actual == allowed)
+        });
+
+    (normal_ready || pretransition_ready)
+        && plan.fresh_assessment.unknown_content_count == 0
+        && plan
+            .fresh_assessment
+            .files
+            .iter()
+            .all(|file| file.classification != "unknown/external content")
+}
+
+fn pm20_real_ue4ss_proof_authorization(
+    pending: &PendingUe4ssUpdate,
+    request: &AuthorizePm20RealUe4ssApplyRequest,
+) -> Result<Pm20RealUe4ssApplyProofAuthorization, String> {
+    if request.authorization != PM20_REAL_UE4SS_APPLY_AUTHORIZATION {
+        return Err("PM20_PROOF_AUTHORIZATION_MISMATCH".to_owned());
+    }
+    if request.candidate_root != PM20_REAL_UE4SS_APPLY_ROOT
+        || pending.root_ref != PM20_REAL_UE4SS_APPLY_ROOT
+        || pending.plan.root_ref != PM20_REAL_UE4SS_APPLY_ROOT
+        || request.operation_id != pending.operation_id
+        || request.approval_digest != pending.approval_digest
+    {
+        return Err("PM20_PROOF_BINDING_MISMATCH".to_owned());
+    }
+
+    let root_identity = pending
+        .plan
+        .root_identity
+        .as_deref()
+        .filter(|identity| !identity.is_empty())
+        .ok_or_else(|| "ROOT_IDENTITY_UNVERIFIED".to_owned())?;
+    if root_identity != pending.root_identity {
+        return Err("PM20_PROOF_ROOT_IDENTITY_MISMATCH".to_owned());
+    }
+
+    if pending.plan.plan_status != "UE4SS_UPDATE_PLAN_READY"
+        || !pending.plan.blockers.is_empty()
+        || !pm20_proof_assessment_is_eligible(&pending.plan)
+        || pending.plan.unknown_refs.len() != 0
+        || pending.plan.apply_authority != "NOT_GRANTED"
+        || pending.plan.ownership != "NOT_GRANTED"
+        || pending.plan.approval_token_generated
+        || pending.plan.transaction_started
+        || pending.plan.real_environment_writes != 0
+        || pending.plan.fresh_assessment.apply_authority != "NOT_GRANTED"
+        || pending.plan.fresh_assessment.ownership != "NOT_GRANTED"
+    {
+        return Err("PM20_PROOF_PLAN_NOT_EXACT".to_owned());
+    }
+
+    let selected = pending
+        .plan
+        .selected_pal_schema_release
+        .as_ref()
+        .ok_or_else(|| "PM20_PROOF_PLAN_NOT_EXACT".to_owned())?;
+    let target = &pending.plan.target_ue4ss;
+    let official = &pending.plan.fresh_assessment.official_package;
+    if selected.required_ue4ss != PM20_REAL_UE4SS_REQUIRED
+        || target.tag.as_deref() != Some(PM20_REAL_UE4SS_REQUIRED)
+        || target.archive_sha256.as_deref() != Some(PM20_REAL_UE4SS_ARCHIVE_SHA256)
+        || official.status != "VERIFIED"
+        || official.archive_sha256.as_deref() != Some(PM20_REAL_UE4SS_ARCHIVE_SHA256)
+    {
+        return Err("PM20_PROOF_PACKAGE_NOT_EXACT".to_owned());
+    }
+
+    let protected_mutations = pending
+        .plan
+        .operations
+        .iter()
+        .filter(|operation| {
+            matches!(operation.action.as_str(), "ADD" | "REPLACE")
+                && ue4ss_transaction::is_protected_path(&operation.relative_path)
+        })
+        .count();
+    if protected_mutations != 0 {
+        return Err("PM20_PROOF_PROTECTED_MUTATION".to_owned());
+    }
+
+    let add_targets = pm20_operation_paths(&pending.plan, "ADD");
+    let replace_targets = pm20_operation_paths(&pending.plan, "REPLACE");
+    let backup_targets = normalized_pm20_paths(pending.plan.backup_candidate_refs.clone());
+    if add_targets != pm20_expected_paths(PM20_REAL_UE4SS_ADD_TARGETS)
+        || replace_targets != pm20_expected_paths(PM20_REAL_UE4SS_REPLACE_TARGETS)
+        || backup_targets != pm20_expected_paths(PM20_REAL_UE4SS_BACKUP_TARGETS)
+    {
+        return Err("PM20_PROOF_MUTATION_SET_MISMATCH".to_owned());
+    }
+
+    Ok(Pm20RealUe4ssApplyProofAuthorization {
+        authorization: request.authorization.clone(),
+        candidate_root: pending.root_ref.clone(),
+        root_identity: pending.root_identity.clone(),
+        required_ue4ss: selected.required_ue4ss.clone(),
+        archive_sha256: target
+            .archive_sha256
+            .clone()
+            .ok_or_else(|| "PM20_PROOF_PACKAGE_NOT_EXACT".to_owned())?,
+        add_targets,
+        replace_targets,
+        backup_targets,
+        unknown_refs: pending.plan.unknown_refs.len(),
+        protected_mutations,
+        operation_id: pending.operation_id.clone(),
+        approval_digest: pending.approval_digest.clone(),
+    })
+}
+
+impl Pm20RealUe4ssApplyProofAuthorization {
+    fn matches_pending(&self, pending: &PendingUe4ssUpdate) -> bool {
+        self.authorization == PM20_REAL_UE4SS_APPLY_AUTHORIZATION
+            && self.candidate_root == pending.root_ref
+            && self.root_identity == pending.root_identity
+            && self.required_ue4ss
+                == pending
+                    .plan
+                    .selected_pal_schema_release
+                    .as_ref()
+                    .map(|release| release.required_ue4ss.as_str())
+                    .unwrap_or_default()
+            && self.archive_sha256
+                == pending
+                    .plan
+                    .target_ue4ss
+                    .archive_sha256
+                    .as_deref()
+                    .unwrap_or_default()
+            && self.add_targets == pm20_operation_paths(&pending.plan, "ADD")
+            && self.replace_targets == pm20_operation_paths(&pending.plan, "REPLACE")
+            && self.backup_targets
+                == normalized_pm20_paths(pending.plan.backup_candidate_refs.clone())
+            && self.unknown_refs == pending.plan.unknown_refs.len()
+            && self.protected_mutations
+                == pending
+                    .plan
+                    .operations
+                    .iter()
+                    .filter(|operation| {
+                        matches!(operation.action.as_str(), "ADD" | "REPLACE")
+                            && ue4ss_transaction::is_protected_path(&operation.relative_path)
+                    })
+                    .count()
+            && self.operation_id == pending.operation_id
+            && self.approval_digest == pending.approval_digest
+    }
+}
+
+fn real_ue4ss_apply_is_authorized(
+    pending: &PendingUe4ssUpdate,
+    proof_authorization: Option<&Pm20RealUe4ssApplyProofAuthorization>,
+) -> bool {
+    pending.root_ref == MVP1_FIXTURE_LOCATOR
+        || proof_authorization.is_some_and(|authorization| authorization.matches_pending(pending))
+}
+
+fn take_pm20_proof_for_execute(
+    proof_authorization: &mut Option<Pm20RealUe4ssApplyProofAuthorization>,
+    pending: &PendingUe4ssUpdate,
+    request: &ExecuteUe4ssUpdateRequest,
+) -> Result<bool, String> {
+    if !request.approved {
+        return Err("APPROVAL_REQUIRED".to_owned());
+    }
+    if pending.operation_id != request.operation_id
+        || pending.approval_digest != request.approval_digest
+    {
+        return Err("APPROVAL_BINDING_MISMATCH".to_owned());
+    }
+
+    if pending.root_ref == MVP1_FIXTURE_LOCATOR {
+        return Ok(true);
+    }
+
+    if proof_authorization.is_none() {
+        return Ok(false);
+    }
+
+    if !real_ue4ss_apply_is_authorized(pending, proof_authorization.as_ref()) {
+        return Err("PM20_PROOF_AUTHORIZATION_MISMATCH".to_owned());
+    }
+
+    let _ = proof_authorization.take();
+    Ok(true)
+}
+
 fn ue4ss_apply_response(
     status: &str,
     pending: Option<&PendingUe4ssUpdate>,
@@ -2021,6 +2286,41 @@ fn next_ue4ss_operation_id() -> String {
     format!("pm18-ue4ss-{timestamp:x}-{counter:x}")
 }
 
+#[tauri::command(rename = "authorize_pm20_real_ue4ss_apply_proof")]
+fn authorize_pm20_real_ue4ss_apply_proof_command(
+    state: tauri::State<'_, Ue4ssApplyState>,
+    request: AuthorizePm20RealUe4ssApplyRequest,
+) -> Result<Ue4ssApplyResponse, String> {
+    let _gate = state
+        .operation_gate
+        .lock()
+        .map_err(|_| "STATE_LOCK_FAILED".to_owned())?;
+    let mut authorization = state
+        .pm20_proof_authorization
+        .lock()
+        .map_err(|_| "STATE_LOCK_FAILED".to_owned())?;
+    if authorization.is_some() {
+        return Err("PM20_PROOF_AUTHORIZATION_ALREADY_PRESENT".to_owned());
+    }
+    let pending_guard = state
+        .pending
+        .lock()
+        .map_err(|_| "STATE_LOCK_FAILED".to_owned())?;
+    let pending = pending_guard
+        .as_ref()
+        .ok_or_else(|| "NO_PENDING_UE4SS_UPDATE".to_owned())?;
+    ue4ss_transaction::validate_transaction_candidate(&pending.plan, true, &pending.archive)
+        .map_err(|_| "PM20_PROOF_PLAN_NOT_EXACT".to_owned())?;
+    let proof = pm20_real_ue4ss_proof_authorization(pending, &request)?;
+    authorization.replace(proof);
+    Ok(ue4ss_apply_response(
+        "pm20-proof-authorized",
+        Some(pending),
+        false,
+        Vec::new(),
+    ))
+}
+
 #[tauri::command(rename = "prepare_ue4ss_update")]
 async fn prepare_ue4ss_update_command(
     app: tauri::AppHandle,
@@ -2116,25 +2416,32 @@ fn execute_ue4ss_update_command(
     if !request.approved {
         return Err("APPROVAL_REQUIRED".to_owned());
     }
-    let pending = state
+    let mut proof_authorization = state
+        .pm20_proof_authorization
+        .lock()
+        .map_err(|_| "STATE_LOCK_FAILED".to_owned())?;
+    let mut pending_guard = state
         .pending
         .lock()
-        .map_err(|_| "STATE_LOCK_FAILED".to_owned())?
-        .take()
+        .map_err(|_| "STATE_LOCK_FAILED".to_owned())?;
+    let pending = pending_guard
+        .as_ref()
         .ok_or_else(|| "NO_PENDING_UE4SS_UPDATE".to_owned())?;
-    if pending.operation_id != request.operation_id
-        || pending.approval_digest != request.approval_digest
-    {
-        return Err("APPROVAL_BINDING_MISMATCH".to_owned());
-    }
-    if pending.root_ref != MVP1_FIXTURE_LOCATOR {
+    let authorized =
+        take_pm20_proof_for_execute(&mut proof_authorization, pending, &request)?;
+    if !authorized {
         return Ok(ue4ss_apply_response(
             "blocked",
-            Some(&pending),
+            Some(pending),
             false,
             vec!["REAL_UE4SS_APPLY_NOT_AUTHORIZED".to_owned()],
         ));
     }
+    let pending = pending_guard
+        .take()
+        .ok_or_else(|| "NO_PENDING_UE4SS_UPDATE".to_owned())?;
+    drop(pending_guard);
+    drop(proof_authorization);
     let state_directory = manual_pak_write::transaction_state_directory(&app)?;
     if manual_pak_write::has_pending_operation(&pak_state)?
         || manual_pak_write::has_unfinished_write_recovery(&state_directory)?
@@ -2693,6 +3000,7 @@ pub fn run() {
             assess_ue4ss_management_command,
             preview_ue4ss_update_plan_command,
             prepare_ue4ss_update_command,
+            authorize_pm20_real_ue4ss_apply_proof_command,
             execute_ue4ss_update_command,
             discover_ue4ss_recovery_command,
             recover_ue4ss_transaction_command,
@@ -3287,6 +3595,442 @@ mod tests {
         );
 
         fs::remove_dir_all(reports_directory).expect("remove temporary report directory");
+    }
+
+    fn pm20_test_pending() -> PendingUe4ssUpdate {
+        let operation_id = "pm20-proof-operation".to_owned();
+        let approval_digest = "pm20-proof-approval".to_owned();
+        let root_identity = "fresh-root-identity".to_owned();
+        let selected = ue4ss_management::Ue4ssSelectedPalSchemaRelease {
+            release_id: 1,
+            tag: "0.6.71".to_owned(),
+            required_ue4ss: PM20_REAL_UE4SS_REQUIRED.to_owned(),
+            asset_id: 2,
+            asset_name: "PalSchema_0.6.71.zip".to_owned(),
+        };
+        let target = ue4ss_management::Ue4ssTargetPackage {
+            release_id: Some(3),
+            tag: Some(PM20_REAL_UE4SS_REQUIRED.to_owned()),
+            asset_id: Some(4),
+            asset_name: Some("UE4SS-Palworld.zip".to_owned()),
+            archive_sha256: Some(PM20_REAL_UE4SS_ARCHIVE_SHA256.to_owned()),
+            members: Vec::new(),
+        };
+        let official_package = ue4ss_management::Ue4ssOfficialPackageEvidence {
+            status: "VERIFIED".to_owned(),
+            repository: "Okaetsu/RE-UE4SS".to_owned(),
+            release_id: target.release_id,
+            tag: target.tag.clone(),
+            asset_id: target.asset_id,
+            asset_name: target.asset_name.clone(),
+            official_digest: None,
+            archive_sha256: target.archive_sha256.clone(),
+            namespace: "UE4SS runtime archive".to_owned(),
+            members: Vec::new(),
+            error: None,
+        };
+        let fresh_assessment = ue4ss_management::Ue4ssManagementAssessment {
+            schema: "palguard.pm12g.ue4ss-management-assessment.v1".to_owned(),
+            installed: prerequisite::InstalledVersionEvidence {
+                state: "VERSION_KNOWN".to_owned(),
+                version: Some(PM20_REAL_UE4SS_REQUIRED.to_owned()),
+                evidence: Vec::new(),
+            },
+            target_required_ue4ss: Some(PM20_REAL_UE4SS_REQUIRED.to_owned()),
+            target_status: "CURRENT".to_owned(),
+            official_package,
+            management_source: "EXTERNAL_OR_UNKNOWN".to_owned(),
+            files: Vec::new(),
+            protected_content_count: 0,
+            unknown_content_count: 0,
+            assessment: "UE4SS_MANAGEMENT_ASSESSMENT_READY".to_owned(),
+            blockers: Vec::new(),
+            apply_authority: "NOT_GRANTED".to_owned(),
+            ownership: "NOT_GRANTED".to_owned(),
+            real_environment_writes: 0,
+        };
+        let operations = vec![
+            ue4ss_management::Ue4ssUpdateOperation {
+                action: "REPLACE".to_owned(),
+                relative_path: "dwmapi.dll".to_owned(),
+                current_sha256: Some("1".repeat(64)),
+                target_sha256: Some("2".repeat(64)),
+            },
+            ue4ss_management::Ue4ssUpdateOperation {
+                action: "REPLACE".to_owned(),
+                relative_path: r"ue4ss\MemberVariableLayout.ini".to_owned(),
+                current_sha256: Some("3".repeat(64)),
+                target_sha256: Some("4".repeat(64)),
+            },
+            ue4ss_management::Ue4ssUpdateOperation {
+                action: "ADD".to_owned(),
+                relative_path: r"ue4ss\UE4SS.dll".to_owned(),
+                current_sha256: None,
+                target_sha256: Some("5".repeat(64)),
+            },
+            ue4ss_management::Ue4ssUpdateOperation {
+                action: "ADD".to_owned(),
+                relative_path: r"ue4ss\UE4SS_SDK_Backends\UE4SS.json".to_owned(),
+                current_sha256: None,
+                target_sha256: Some("6".repeat(64)),
+            },
+        ];
+        let plan = ue4ss_management::Ue4ssUpdatePlan {
+            schema: "palguard.pm12h.ue4ss-update-plan.v1".to_owned(),
+            selected_pal_schema_release: Some(selected),
+            target_ue4ss: target,
+            current_ue4ss: ue4ss_management::Ue4ssCurrentState {
+                root_ref: r"pal\binaries\win64\ue4ss".to_owned(),
+                installed: fresh_assessment.installed.clone(),
+                management_source: "EXTERNAL_OR_UNKNOWN".to_owned(),
+                observed_file_count: 4,
+            },
+            root_ref: PM20_REAL_UE4SS_APPLY_ROOT.to_owned(),
+            root_identity: Some(root_identity.clone()),
+            plan_status: "UE4SS_UPDATE_PLAN_READY".to_owned(),
+            operations: operations.clone(),
+            affected_targets: operations
+                .iter()
+                .map(|operation| operation.relative_path.clone())
+                .collect(),
+            backup_candidate_refs: vec![
+                "dwmapi.dll".to_owned(),
+                r"ue4ss\MemberVariableLayout.ini".to_owned(),
+            ],
+            protected_refs: Vec::new(),
+            unknown_refs: Vec::new(),
+            expected_post_state: Vec::new(),
+            blockers: Vec::new(),
+            fresh_assessment,
+            apply_authority: "NOT_GRANTED".to_owned(),
+            ownership: "NOT_GRANTED".to_owned(),
+            approval_token_generated: false,
+            transaction_started: false,
+            real_environment_writes: 0,
+            bounded_pretransition: false,
+        };
+        PendingUe4ssUpdate {
+            operation_id,
+            approval_digest,
+            root: PathBuf::from(r"D:\steam\steamapps\common\Palworld\Pal\Binaries\Win64"),
+            root_ref: PM20_REAL_UE4SS_APPLY_ROOT.to_owned(),
+            root_identity,
+            plan,
+            archive: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn pm20_real_apply_proof_is_exact_and_single_use() {
+        let pending = pm20_test_pending();
+        let request = AuthorizePm20RealUe4ssApplyRequest {
+            authorization: PM20_REAL_UE4SS_APPLY_AUTHORIZATION.to_owned(),
+            candidate_root: PM20_REAL_UE4SS_APPLY_ROOT.to_owned(),
+            operation_id: pending.operation_id.clone(),
+            approval_digest: pending.approval_digest.clone(),
+        };
+        let proof = pm20_real_ue4ss_proof_authorization(&pending, &request)
+            .expect("exact PM-20 proof authorization");
+        assert_eq!(proof.required_ue4ss, PM20_REAL_UE4SS_REQUIRED);
+        assert_eq!(proof.archive_sha256, PM20_REAL_UE4SS_ARCHIVE_SHA256);
+        assert_eq!(proof.unknown_refs, 0);
+        assert_eq!(proof.protected_mutations, 0);
+        assert_eq!(
+            proof.add_targets,
+            pm20_expected_paths(PM20_REAL_UE4SS_ADD_TARGETS)
+        );
+        assert_eq!(
+            proof.replace_targets,
+            pm20_expected_paths(PM20_REAL_UE4SS_REPLACE_TARGETS)
+        );
+        assert_eq!(
+            proof.backup_targets,
+            pm20_expected_paths(PM20_REAL_UE4SS_BACKUP_TARGETS)
+        );
+
+        let state = Ue4ssApplyState::default();
+        state
+            .pm20_proof_authorization
+            .lock()
+            .expect("proof state lock")
+            .replace(proof.clone());
+        assert_eq!(
+            state
+                .pm20_proof_authorization
+                .lock()
+                .expect("proof state lock")
+                .take(),
+            Some(proof)
+        );
+        assert!(state
+            .pm20_proof_authorization
+            .lock()
+            .expect("proof state lock")
+            .take()
+            .is_none());
+
+        let mut wrong_root = request.clone();
+        wrong_root.candidate_root = r"D:\steam\other\Palworld".to_owned();
+        assert_eq!(
+            pm20_real_ue4ss_proof_authorization(&pending, &wrong_root).unwrap_err(),
+            "PM20_PROOF_BINDING_MISMATCH"
+        );
+
+        let mut wrong_set = pending.clone();
+        wrong_set
+            .plan
+            .unknown_refs
+            .push(r"ue4ss\unknown.dll".to_owned());
+        assert_eq!(
+            pm20_real_ue4ss_proof_authorization(&wrong_set, &request).unwrap_err(),
+            "PM20_PROOF_PLAN_NOT_EXACT"
+        );
+    }
+
+    #[test]
+    fn pm20_proof_handoff_preserves_invalid_requests_and_consumes_valid_execute() {
+        let pending = pm20_test_pending();
+        let authorization_request = AuthorizePm20RealUe4ssApplyRequest {
+            authorization: PM20_REAL_UE4SS_APPLY_AUTHORIZATION.to_owned(),
+            candidate_root: PM20_REAL_UE4SS_APPLY_ROOT.to_owned(),
+            operation_id: pending.operation_id.clone(),
+            approval_digest: pending.approval_digest.clone(),
+        };
+        let proof = pm20_real_ue4ss_proof_authorization(&pending, &authorization_request)
+            .expect("exact PM-20 proof authorization");
+
+        assert!(real_ue4ss_apply_is_authorized(&pending, Some(&proof)));
+        assert!(!real_ue4ss_apply_is_authorized(&pending, None));
+        let mut stale_pending = pending.clone();
+        stale_pending.operation_id = "stale-operation".to_owned();
+        assert!(!real_ue4ss_apply_is_authorized(&stale_pending, Some(&proof)));
+
+        let mut stored = Some(proof);
+        let mismatched_request = ExecuteUe4ssUpdateRequest {
+            operation_id: "wrong-operation".to_owned(),
+            approved: true,
+            approval_digest: pending.approval_digest.clone(),
+        };
+        assert_eq!(
+            take_pm20_proof_for_execute(&mut stored, &pending, &mismatched_request)
+                .unwrap_err(),
+            "APPROVAL_BINDING_MISMATCH"
+        );
+        assert!(stored.is_some(), "binding failure must not consume proof");
+
+        let mismatched_digest_request = ExecuteUe4ssUpdateRequest {
+            operation_id: pending.operation_id.clone(),
+            approved: true,
+            approval_digest: "wrong-digest".to_owned(),
+        };
+        assert_eq!(
+            take_pm20_proof_for_execute(&mut stored, &pending, &mismatched_digest_request)
+                .unwrap_err(),
+            "APPROVAL_BINDING_MISMATCH"
+        );
+        assert!(stored.is_some(), "digest failure must not consume proof");
+
+        let not_approved_request = ExecuteUe4ssUpdateRequest {
+            operation_id: pending.operation_id.clone(),
+            approved: false,
+            approval_digest: pending.approval_digest.clone(),
+        };
+        assert_eq!(
+            take_pm20_proof_for_execute(&mut stored, &pending, &not_approved_request)
+                .unwrap_err(),
+            "APPROVAL_REQUIRED"
+        );
+        assert!(stored.is_some(), "approval failure must not consume proof");
+
+        let valid_request = ExecuteUe4ssUpdateRequest {
+            operation_id: pending.operation_id.clone(),
+            approved: true,
+            approval_digest: pending.approval_digest.clone(),
+        };
+        assert!(take_pm20_proof_for_execute(&mut stored, &pending, &valid_request).unwrap());
+        assert!(stored.is_none(), "valid execute consumes proof exactly once");
+    }
+
+    #[test]
+    fn pm20_proof_consumption_distinguishes_none_and_mismatch() {
+        let pending = pm20_test_pending();
+        let authorization_request = AuthorizePm20RealUe4ssApplyRequest {
+            authorization: PM20_REAL_UE4SS_APPLY_AUTHORIZATION.to_owned(),
+            candidate_root: PM20_REAL_UE4SS_APPLY_ROOT.to_owned(),
+            operation_id: pending.operation_id.clone(),
+            approval_digest: pending.approval_digest.clone(),
+        };
+        let proof = pm20_real_ue4ss_proof_authorization(&pending, &authorization_request)
+            .expect("exact PM-20 proof authorization");
+        let execute_request = ExecuteUe4ssUpdateRequest {
+            operation_id: pending.operation_id.clone(),
+            approved: true,
+            approval_digest: pending.approval_digest.clone(),
+        };
+
+        let mut no_proof = None;
+        assert!(!take_pm20_proof_for_execute(
+            &mut no_proof,
+            &pending,
+            &execute_request
+        )
+        .expect("missing proof is a blocked authorization result"));
+        assert!(no_proof.is_none(), "missing proof must remain absent");
+
+        let mut exact = Some(proof.clone());
+        assert!(take_pm20_proof_for_execute(
+            &mut exact,
+            &pending,
+            &execute_request
+        )
+        .expect("exact proof authorizes execute"));
+        assert!(exact.is_none(), "exact proof is single-use");
+        assert!(!take_pm20_proof_for_execute(
+            &mut exact,
+            &pending,
+            &execute_request
+        )
+        .expect("a consumed proof becomes unauthorized"));
+
+        let mut wrong_root = pending.clone();
+        wrong_root.root_ref = r"D:\steam\other\Palworld".to_owned();
+        let mut stored = Some(proof.clone());
+        assert_eq!(
+            take_pm20_proof_for_execute(&mut stored, &wrong_root, &execute_request)
+                .unwrap_err(),
+            "PM20_PROOF_AUTHORIZATION_MISMATCH"
+        );
+        assert!(stored.is_some(), "root mismatch must preserve proof");
+
+        let mut wrong_operation = pending.clone();
+        wrong_operation.operation_id = "pm20-proof-other-operation".to_owned();
+        let wrong_operation_request = ExecuteUe4ssUpdateRequest {
+            operation_id: wrong_operation.operation_id.clone(),
+            approved: true,
+            approval_digest: wrong_operation.approval_digest.clone(),
+        };
+        let mut stored = Some(proof.clone());
+        assert_eq!(
+            take_pm20_proof_for_execute(
+                &mut stored,
+                &wrong_operation,
+                &wrong_operation_request
+            )
+            .unwrap_err(),
+            "PM20_PROOF_AUTHORIZATION_MISMATCH"
+        );
+        assert!(stored.is_some(), "operation mismatch must preserve proof");
+
+        let mut wrong_digest = pending.clone();
+        wrong_digest.approval_digest = "pm20-proof-other-approval".to_owned();
+        let wrong_digest_request = ExecuteUe4ssUpdateRequest {
+            operation_id: wrong_digest.operation_id.clone(),
+            approved: true,
+            approval_digest: wrong_digest.approval_digest.clone(),
+        };
+        let mut stored = Some(proof.clone());
+        assert_eq!(
+            take_pm20_proof_for_execute(&mut stored, &wrong_digest, &wrong_digest_request)
+                .unwrap_err(),
+            "PM20_PROOF_AUTHORIZATION_MISMATCH"
+        );
+        assert!(stored.is_some(), "digest mismatch must preserve proof");
+
+        let mut wrong_archive = pending.clone();
+        wrong_archive.plan.target_ue4ss.archive_sha256 = Some("0".repeat(64));
+        let mut stored = Some(proof.clone());
+        assert_eq!(
+            take_pm20_proof_for_execute(&mut stored, &wrong_archive, &execute_request)
+                .unwrap_err(),
+            "PM20_PROOF_AUTHORIZATION_MISMATCH"
+        );
+        assert!(stored.is_some(), "archive mismatch must preserve proof");
+
+        let mut wrong_mutation = pending.clone();
+        wrong_mutation.plan.operations[0].relative_path = "different.dll".to_owned();
+        let mut stored = Some(proof.clone());
+        assert_eq!(
+            take_pm20_proof_for_execute(&mut stored, &wrong_mutation, &execute_request)
+                .unwrap_err(),
+            "PM20_PROOF_AUTHORIZATION_MISMATCH"
+        );
+        assert!(stored.is_some(), "mutation mismatch must preserve proof");
+
+        let mut wrong_backup = pending.clone();
+        wrong_backup
+            .plan
+            .backup_candidate_refs
+            .push("different-backup.dll".to_owned());
+        let mut stored = Some(proof);
+        assert_eq!(
+            take_pm20_proof_for_execute(&mut stored, &wrong_backup, &execute_request)
+                .unwrap_err(),
+            "PM20_PROOF_AUTHORIZATION_MISMATCH"
+        );
+        assert!(stored.is_some(), "backup mismatch must preserve proof");
+    }
+
+    #[test]
+    fn pm20_real_apply_proof_accepts_only_exact_pretransition_assessment() {
+        let pending = pm20_test_pending();
+        let request = AuthorizePm20RealUe4ssApplyRequest {
+            authorization: PM20_REAL_UE4SS_APPLY_AUTHORIZATION.to_owned(),
+            candidate_root: PM20_REAL_UE4SS_APPLY_ROOT.to_owned(),
+            operation_id: pending.operation_id.clone(),
+            approval_digest: pending.approval_digest.clone(),
+        };
+
+        let mut pretransition = pending.clone();
+        pretransition.plan.bounded_pretransition = true;
+        pretransition.plan.fresh_assessment.installed = prerequisite::InstalledVersionEvidence {
+            state: "DETECTED_VERSION_UNKNOWN".to_owned(),
+            version: None,
+            evidence: vec!["bounded pre-transition evidence".to_owned()],
+        };
+        pretransition.plan.fresh_assessment.target_status = "UNKNOWN".to_owned();
+        pretransition.plan.fresh_assessment.assessment = "UNKNOWN".to_owned();
+        pretransition.plan.fresh_assessment.blockers = vec![
+            "INSTALLED_UE4SS_VERSION_UNKNOWN".to_owned(),
+            "UE4SS_TARGET_COMPARISON_UNKNOWN".to_owned(),
+        ];
+        assert!(
+            pm20_real_ue4ss_proof_authorization(&pretransition, &request).is_ok(),
+            "exact bounded pre-transition assessment must be proof-eligible"
+        );
+
+        let mut unbounded = pretransition.clone();
+        unbounded.plan.bounded_pretransition = false;
+        assert_eq!(
+            pm20_real_ue4ss_proof_authorization(&unbounded, &request).unwrap_err(),
+            "PM20_PROOF_PLAN_NOT_EXACT"
+        );
+
+        let mut extra_blocker = pretransition.clone();
+        extra_blocker
+            .plan
+            .fresh_assessment
+            .blockers
+            .push("UNKNOWN_UE4SS_CONTENT".to_owned());
+        assert_eq!(
+            pm20_real_ue4ss_proof_authorization(&extra_blocker, &request).unwrap_err(),
+            "PM20_PROOF_PLAN_NOT_EXACT"
+        );
+
+        let mut unknown_file = pretransition;
+        unknown_file
+            .plan
+            .fresh_assessment
+            .files
+            .push(ue4ss_management::Ue4ssFileClassification {
+                relative_path: r"ue4ss\external.dll".to_owned(),
+                classification: "unknown/external content".to_owned(),
+                package_member: None,
+                evidence: "untrusted".to_owned(),
+            });
+        assert_eq!(
+            pm20_real_ue4ss_proof_authorization(&unknown_file, &request).unwrap_err(),
+            "PM20_PROOF_PLAN_NOT_EXACT"
+        );
     }
 }
 

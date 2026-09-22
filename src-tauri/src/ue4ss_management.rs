@@ -777,6 +777,8 @@ pub(crate) struct Ue4ssUpdatePlan {
     pub approval_token_generated: bool,
     pub transaction_started: bool,
     pub real_environment_writes: u32,
+    #[serde(skip)]
+    pub bounded_pretransition: bool,
 }
 
 pub(crate) fn select_exact_palschema_release(
@@ -1129,6 +1131,7 @@ pub(crate) fn build_update_plan(
         approval_token_generated: false,
         transaction_started: false,
         real_environment_writes: 0,
+        bounded_pretransition,
     }
 }
 
@@ -1190,6 +1193,7 @@ pub(crate) fn blocked_update_plan(
         approval_token_generated: false,
         transaction_started: false,
         real_environment_writes: 0,
+        bounded_pretransition: false,
     }
 }
 
@@ -1637,6 +1641,7 @@ mod tests {
             plan.blockers
         );
         assert_eq!(plan.current_ue4ss.root_ref, CURRENT_UE4SS_ROOT);
+        assert!(!plan.bounded_pretransition);
         assert!(plan.unknown_refs.is_empty());
         assert!(!plan
             .operations
@@ -1703,6 +1708,7 @@ mod tests {
             .iter()
             .any(|path| path.eq_ignore_ascii_case("UE4SS.log")));
         assert_eq!(plan.current_ue4ss.root_ref, CURRENT_UE4SS_ROOT);
+        assert!(plan.bounded_pretransition);
         assert_eq!(
             plan.fresh_assessment.management_source,
             "EXTERNAL_OR_UNKNOWN"

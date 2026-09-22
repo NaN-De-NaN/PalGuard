@@ -115,6 +115,7 @@ pub(crate) fn validate_transaction_candidate(
     archive_bytes: &[u8],
 ) -> Result<(), String> {
     let _ = validated_archive(plan, archive_bytes)?;
+    let bounded_pretransition_version_unknown = is_bounded_pretransition_version_unknown(plan);
     if plan.schema != PLAN_SCHEMA || plan.plan_status != "UE4SS_UPDATE_PLAN_READY" {
         return Err("UE4SS_UPDATE_PLAN_NOT_READY".to_owned());
     }
@@ -130,7 +131,7 @@ pub(crate) fn validate_transaction_candidate(
         return Err("UE4SS_PRODUCTION_AUTHORITY_PRESENT".to_owned());
     }
     if !plan.blockers.is_empty()
-        || !plan.fresh_assessment.blockers.is_empty()
+        || (!bounded_pretransition_version_unknown && !plan.fresh_assessment.blockers.is_empty())
         || !plan.unknown_refs.is_empty()
         || plan.fresh_assessment.unknown_content_count != 0
         || plan
@@ -149,7 +150,8 @@ pub(crate) fn validate_transaction_candidate(
         || selected.asset_id == 0
         || selected.tag.is_empty()
         || selected.asset_name != format!("PalSchema_{}.zip", selected.tag)
-        || plan.fresh_assessment.assessment != "UE4SS_MANAGEMENT_ASSESSMENT_READY"
+        || (plan.fresh_assessment.assessment != "UE4SS_MANAGEMENT_ASSESSMENT_READY"
+            && !bounded_pretransition_version_unknown)
     {
         return Err("EXACT_PALSCHEMA_RELEASE_REQUIRED".to_owned());
     }
@@ -174,6 +176,25 @@ pub(crate) fn validate_transaction_candidate(
         return Err("SINGLE_UE4SS_LAYOUT_REQUIRED".to_owned());
     }
     validate_operations(plan)
+}
+
+fn is_bounded_pretransition_version_unknown(plan: &Ue4ssUpdatePlan) -> bool {
+    const ALLOWED_BLOCKERS: [&str; 2] = [
+        "INSTALLED_UE4SS_VERSION_UNKNOWN",
+        "UE4SS_TARGET_COMPARISON_UNKNOWN",
+    ];
+
+    plan.bounded_pretransition
+        && plan.fresh_assessment.installed.state == "DETECTED_VERSION_UNKNOWN"
+        && plan.fresh_assessment.target_status == "UNKNOWN"
+        && plan.fresh_assessment.assessment == "UNKNOWN"
+        && plan.fresh_assessment.blockers.len() == ALLOWED_BLOCKERS.len()
+        && ALLOWED_BLOCKERS.iter().all(|allowed| {
+            plan.fresh_assessment
+                .blockers
+                .iter()
+                .any(|actual| actual == allowed)
+        })
 }
 
 fn same_package_members(left: &[Ue4ssPackageMember], right: &[Ue4ssPackageMember]) -> bool {
@@ -523,8 +544,6 @@ pub(crate) fn recover_transaction(
     if recovery_approval_digest(&record)? != approval_digest {
         return Err("APPROVAL_BINDING_MISMATCH".to_owned());
     }
-    validate_recovery_root(root, &record)?;
-
     if matches!(
         record.phase.as_str(),
         "CREATED" | "VALIDATED" | "STAGED" | "BACKED_UP"
@@ -533,6 +552,8 @@ pub(crate) fn recover_transaction(
         write_record(&workspace.join("transaction.json"), &record)?;
         return Ok(recovery_proof(&record, "ABORTED_BEFORE_TARGET_MUTATION"));
     }
+
+    validate_recovery_root(root, &record)?;
 
     let mut add_removals = Vec::new();
     let mut replace_restores = Vec::new();
@@ -811,6 +832,7 @@ impl SyntheticTransaction {
             if (!install_base_coordinates || is_management_namespace_path(&path))
                 && !is_protected(&path)
                 && !allowed.contains(&folded(&path))
+                && folded(&path) != "ue4ss\\ue4ss.log"
             {
                 return Err("UNKNOWN_UE4SS_CONTENT".to_owned());
             }
@@ -1547,6 +1569,10 @@ fn is_protected(path: &str) -> bool {
         || path.starts_with("mods\\")
 }
 
+pub(crate) fn is_protected_path(path: &str) -> bool {
+    is_protected(path)
+}
+
 fn is_management_namespace_path(path: &str) -> bool {
     let path = folded(path);
     path == "ue4ss" || path.starts_with("ue4ss\\") || path == "dwmapi.dll"
@@ -1775,6 +1801,7 @@ mod tests {
             approval_token_generated: false,
             transaction_started: false,
             real_environment_writes: 0,
+            bounded_pretransition: false,
         }
     }
 
@@ -1969,6 +1996,59 @@ mod tests {
     }
 
     #[test]
+    fn bounded_pretransition_allows_only_exact_version_unknown_assessment() {
+        let (root, archive, mut plan) = fixture("pretransition-version-unknown");
+        plan.bounded_pretransition = true;
+        plan.fresh_assessment.installed = InstalledVersionEvidence {
+            state: "DETECTED_VERSION_UNKNOWN".to_owned(),
+            version: None,
+            evidence: vec!["bounded legacy fallback evidence".to_owned()],
+        };
+        plan.fresh_assessment.target_status = "UNKNOWN".to_owned();
+        plan.fresh_assessment.assessment = "UNKNOWN".to_owned();
+        plan.fresh_assessment.blockers = vec![
+            "INSTALLED_UE4SS_VERSION_UNKNOWN".to_owned(),
+            "UE4SS_TARGET_COMPARISON_UNKNOWN".to_owned(),
+        ];
+
+        assert!(validate_transaction_candidate(&plan, true, &archive).is_ok());
+
+        let mut fallback = plan.clone();
+        fallback.bounded_pretransition = false;
+        assert_eq!(
+            validate_transaction_candidate(&fallback, true, &archive).unwrap_err(),
+            "UNKNOWN_OR_UNSAFE_UE4SS_STATE"
+        );
+
+        let mut extra_blocker = plan.clone();
+        extra_blocker
+            .fresh_assessment
+            .blockers
+            .push("UNKNOWN_UE4SS_CONTENT".to_owned());
+        assert_eq!(
+            validate_transaction_candidate(&extra_blocker, true, &archive).unwrap_err(),
+            "UNKNOWN_OR_UNSAFE_UE4SS_STATE"
+        );
+
+        let mut unknown_file = plan.clone();
+        unknown_file
+            .fresh_assessment
+            .files
+            .push(Ue4ssFileClassification {
+                relative_path: "ue4ss\\external.dll".to_owned(),
+                classification: "unknown/external content".to_owned(),
+                package_member: None,
+                evidence: "untrusted".to_owned(),
+            });
+        assert_eq!(
+            validate_transaction_candidate(&unknown_file, true, &archive).unwrap_err(),
+            "UNKNOWN_OR_UNSAFE_UE4SS_STATE"
+        );
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn mid_apply_rolls_back_exact_add_and_replace_and_never_commits_partial_state() {
         let (root, archive, plan) = fixture("rollback");
         let proof = run_bounded_transaction(&plan, &root, &archive, FailurePoint::MidApply)
@@ -2016,6 +2096,103 @@ mod tests {
         assert_eq!(
             validate_transaction_candidate(&plan, true, &archive).unwrap_err(),
             "UE4SS_UPDATE_PLAN_NOT_READY"
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn exact_ue4ss_runtime_log_is_preserved_and_not_a_transaction_target() {
+        let (root, archive, mut plan) = fixture("runtime-log");
+        let ue4ss = root.join("ue4ss");
+        fs::create_dir(&ue4ss).expect("ue4ss directory");
+        fs::write(ue4ss.join("sentinel.dll"), b"sentinel").expect("known descendant");
+        let log = ue4ss.join("UE4SS.log");
+        fs::write(&log, b"runtime evidence").expect("runtime log");
+        plan.operations.push(Ue4ssUpdateOperation {
+            action: "KEEP".to_owned(),
+            relative_path: "ue4ss\\sentinel.dll".to_owned(),
+            current_sha256: None,
+            target_sha256: Some(sha(b"sentinel")),
+        });
+
+        assert!(!plan.operations.iter().any(|operation| {
+            operation.relative_path.eq_ignore_ascii_case("ue4ss\\UE4SS.log")
+        }));
+        assert!(!plan
+            .backup_candidate_refs
+            .iter()
+            .any(|path| path.eq_ignore_ascii_case("ue4ss\\UE4SS.log")));
+        let proof = run_bounded_transaction(&plan, &root, &archive, FailurePoint::None)
+            .expect("exact runtime evidence log is allowed");
+        assert!(!proof
+            .staged_targets
+            .iter()
+            .any(|path| path.eq_ignore_ascii_case("ue4ss\\UE4SS.log")));
+        assert!(!proof
+            .backup_targets
+            .iter()
+            .any(|path| path.eq_ignore_ascii_case("ue4ss\\UE4SS.log")));
+        assert_eq!(fs::read(&log).expect("runtime log remains"), b"runtime evidence");
+        assert_eq!(proof.real_environment_writes, 0);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn other_ue4ss_log_remains_unknown_content() {
+        let (root, archive, mut plan) = fixture("other-log");
+        let ue4ss = root.join("ue4ss");
+        fs::create_dir(&ue4ss).expect("ue4ss directory");
+        fs::write(ue4ss.join("sentinel.dll"), b"sentinel").expect("known descendant");
+        fs::write(ue4ss.join("Other.log"), b"other log").expect("other log");
+        plan.operations.push(Ue4ssUpdateOperation {
+            action: "KEEP".to_owned(),
+            relative_path: "ue4ss\\sentinel.dll".to_owned(),
+            current_sha256: None,
+            target_sha256: Some(sha(b"sentinel")),
+        });
+        assert_eq!(
+            run_bounded_transaction(&plan, &root, &archive, FailurePoint::None).unwrap_err(),
+            "UNKNOWN_UE4SS_CONTENT"
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn nested_ue4ss_runtime_log_remains_unknown_content() {
+        let (root, archive, mut plan) = fixture("nested-runtime-log");
+        let nested = root.join("ue4ss/nested");
+        fs::create_dir_all(&nested).expect("nested ue4ss directory");
+        fs::write(nested.join("sentinel.dll"), b"sentinel").expect("known nested descendant");
+        fs::write(nested.join("UE4SS.log"), b"nested runtime log").expect("nested log");
+        plan.operations.push(Ue4ssUpdateOperation {
+            action: "KEEP".to_owned(),
+            relative_path: "ue4ss\\nested\\sentinel.dll".to_owned(),
+            current_sha256: None,
+            target_sha256: Some(sha(b"sentinel")),
+        });
+        assert_eq!(
+            run_bounded_transaction(&plan, &root, &archive, FailurePoint::None).unwrap_err(),
+            "UNKNOWN_UE4SS_CONTENT"
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn ue4ss_runtime_log_directory_is_not_runtime_evidence() {
+        let (root, archive, mut plan) = fixture("runtime-log-directory");
+        let ue4ss = root.join("ue4ss");
+        fs::create_dir(&ue4ss).expect("ue4ss directory");
+        fs::write(ue4ss.join("sentinel.dll"), b"sentinel").expect("known descendant");
+        fs::create_dir_all(ue4ss.join("UE4SS.log")).expect("runtime log directory");
+        plan.operations.push(Ue4ssUpdateOperation {
+            action: "KEEP".to_owned(),
+            relative_path: "ue4ss\\sentinel.dll".to_owned(),
+            current_sha256: None,
+            target_sha256: Some(sha(b"sentinel")),
+        });
+        assert_eq!(
+            run_bounded_transaction(&plan, &root, &archive, FailurePoint::None).unwrap_err(),
+            "UNKNOWN_UE4SS_CONTENT"
         );
         let _ = fs::remove_dir_all(root);
     }
@@ -2231,6 +2408,179 @@ mod tests {
             "RECOVERY_ADD_IDENTITY_MISMATCH"
         );
         assert!(has_unfinished_recovery(&state));
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(state);
+    }
+
+    #[test]
+    fn pre_mutation_recovery_aborts_unknown_content_without_target_mutation() {
+        for (index, phase) in ["CREATED", "VALIDATED", "STAGED", "BACKED_UP"]
+            .iter()
+            .copied()
+            .enumerate()
+        {
+            let (root, archive, plan) = fixture(&format!("pm20-pre-mutation-{index}"));
+            let state = durable_state(&format!("pm20-pre-mutation-{index}"));
+            let root_ref = root.to_string_lossy().to_string();
+            let root_identity = format!("synthetic-root:{root_ref}");
+            let operation_id = format!("pm20-pre-mutation-{index}");
+            fs::write(root.join("external.dll"), b"unknown").expect("unknown content");
+
+            assert_eq!(
+                run_durable_transaction(
+                    &plan,
+                    &root,
+                    &root_ref,
+                    &root_identity,
+                    &state,
+                    &operation_id,
+                    &archive,
+                    FailurePoint::None,
+                )
+                .unwrap_err(),
+                "UNKNOWN_UE4SS_CONTENT"
+            );
+
+            let (workspace, mut record) = read_durable_records(&state)
+                .expect("pre-mutation journal")
+                .into_iter()
+                .next()
+                .expect("one pre-mutation journal");
+            assert_eq!(record.phase, "VALIDATED");
+            record.phase = phase.to_owned();
+            write_record(&workspace.join("transaction.json"), &record).expect("phase update");
+
+            let candidate = discover_recovery_at_state(&state, &root_ref, &root_identity)
+                .expect("discover pre-mutation recovery")
+                .expect("pre-mutation candidate");
+            assert_eq!(candidate.phase, phase);
+            assert_eq!(candidate.operation_id, operation_id);
+
+            if phase == "VALIDATED" {
+                assert_eq!(
+                    recover_transaction(
+                        &state,
+                        &root,
+                        &root_ref,
+                        &root_identity,
+                        "wrong-operation",
+                        &candidate.approval_digest,
+                    )
+                    .unwrap_err(),
+                    "NO_RECOVERY_FOUND"
+                );
+                assert_eq!(
+                    recover_transaction(
+                        &state,
+                        &root,
+                        "wrong-root",
+                        &root_identity,
+                        &candidate.operation_id,
+                        &candidate.approval_digest,
+                    )
+                    .unwrap_err(),
+                    "UE4SS_RECOVERY_ROOT_MISMATCH"
+                );
+                assert_eq!(
+                    recover_transaction(
+                        &state,
+                        &root,
+                        &root_ref,
+                        "wrong-identity",
+                        &candidate.operation_id,
+                        &candidate.approval_digest,
+                    )
+                    .unwrap_err(),
+                    "UE4SS_RECOVERY_ROOT_MISMATCH"
+                );
+                assert_eq!(
+                    recover_transaction(
+                        &state,
+                        &root,
+                        &root_ref,
+                        &root_identity,
+                        &candidate.operation_id,
+                        "wrong-approval",
+                    )
+                    .unwrap_err(),
+                    "APPROVAL_BINDING_MISMATCH"
+                );
+            }
+
+            let before = [
+                fs::read(root.join("ue4ss.dll")).expect("replace before"),
+                fs::read(root.join("keep.dll")).expect("keep before"),
+                fs::read(root.join("UE4SS-settings.ini")).expect("protected before"),
+                fs::read(root.join("external.dll")).expect("unknown before"),
+            ];
+            let proof = recover_transaction(
+                &state,
+                &root,
+                &root_ref,
+                &root_identity,
+                &candidate.operation_id,
+                &candidate.approval_digest,
+            )
+            .expect("pre-mutation recovery");
+            assert_eq!(proof.status, "ROLLED_BACK");
+            assert_eq!(proof.rollback, "ABORTED_BEFORE_TARGET_MUTATION");
+            assert_eq!(proof.phase, "ROLLED_BACK");
+            assert_eq!(proof.real_environment_writes, 0);
+            assert_eq!(
+                [
+                    fs::read(root.join("ue4ss.dll")).expect("replace after"),
+                    fs::read(root.join("keep.dll")).expect("keep after"),
+                    fs::read(root.join("UE4SS-settings.ini")).expect("protected after"),
+                    fs::read(root.join("external.dll")).expect("unknown after"),
+                ],
+                before
+            );
+            assert!(!has_unfinished_recovery(&state));
+
+            let _ = fs::remove_dir_all(root);
+            let _ = fs::remove_dir_all(state);
+        }
+    }
+
+    #[test]
+    fn applying_recovery_keeps_unknown_content_fail_closed() {
+        let (root, archive, plan) = fixture("pm20-applying-unknown");
+        let state = durable_state("pm20-applying-unknown");
+        let root_ref = root.to_string_lossy().to_string();
+        let root_identity = format!("synthetic-root:{root_ref}");
+        assert_eq!(
+            run_durable_transaction(
+                &plan,
+                &root,
+                &root_ref,
+                &root_identity,
+                &state,
+                "pm20-applying-unknown",
+                &archive,
+                FailurePoint::InterruptAfterReplace,
+            )
+            .unwrap_err(),
+            "TRANSACTION_INTERRUPTED"
+        );
+        fs::write(root.join("external.dll"), b"unknown").expect("unknown content");
+        let candidate = discover_recovery_at_state(&state, &root_ref, &root_identity)
+            .expect("discover applying recovery")
+            .expect("applying candidate");
+        assert_eq!(candidate.phase, "APPLYING");
+        assert_eq!(
+            recover_transaction(
+                &state,
+                &root,
+                &root_ref,
+                &root_identity,
+                &candidate.operation_id,
+                &candidate.approval_digest,
+            )
+            .unwrap_err(),
+            "RECOVERY_UNKNOWN_CONTENT"
+        );
+        assert!(has_unfinished_recovery(&state));
+
         let _ = fs::remove_dir_all(root);
         let _ = fs::remove_dir_all(state);
     }

@@ -2,7 +2,7 @@
 
 - Repository: `NaN-De-NaN/PalGuard`
 - State type: Dynamic repository source of truth
-- Updated: 2026-09-20 (Asia/Tokyo)
+- Updated: 2026-09-22 (Asia/Tokyo)
 - Live Git verification required: Yes
 
 > This file intentionally summarizes the current actionable state. Historical Stage detail belongs in `docs/audits/` and Git history rather than accumulating indefinitely here.
@@ -10,16 +10,16 @@
 ## 1. Current Decision
 
 ```text
-Current Track: PM19_UE4SS_DURABLE_RECOVERY_GATE_PASS / PM-19 CLOSED
+Current Track: PM20_REAL_UE4SS_APPLY_PROOF_PASS / PM-20 CLOSED
 Desktop Shell Decision: TAURI_2
 MVP Support Strategy: CURRENT_MAINTAINER_PC_FIRST
-Static Containment: ACTIVE_WITH_PM11_PM12A_PM12B_PM13_PM14_PM15_BOUNDED_WRITE / PM19_SYNTHETIC_RECOVERY
+Static Containment: ACTIVE_WITH_PM11_PM12A_PM12B_PM13_PM14_PM15_BOUNDED_WRITE / PM19_SYNTHETIC_RECOVERY / PM20_REAL_UE4SS_APPLY_PROOF
 Real Palworld Writes: OPERATION-SPECIFIC_ONLY
 Save/User-data Writes: PROHIBITED
 PM-12: CLOSED
 ```
 
-PM-12B is closed on the supplied exact real proof. Further lifecycle expansion remains operation-specific, explicitly authorized, backed up, verified, and fail-closed; save/user-data writes remain prohibited. The next PM-12 lifecycle operation has not been selected.
+PM-12B is closed on the supplied exact real proof. PM-20 is now closed on the supplied exact Real UE4SS Apply proof. Further Palworld mutation remains operation-specific, explicitly authorized, backed up, verified, and fail-closed; save/user-data writes remain prohibited, and no additional Real Palworld mutation is authorized.
 
 ## PM-16 — Evidence-Based Dependency / Conflict Candidate Diagnostics
 
@@ -586,7 +586,7 @@ Runtime / stale target / collision gates: fail-closed
 Production command: prepare_ue4ss_update / execute_ue4ss_update only
 Synthetic proof: PM-12I focused transaction tests pass
 Human UI Review: PASS
-Real UE4SS Apply: NOT PERFORMED / NOT AUTHORIZED
+At PM-13 closure: Real UE4SS Apply was NOT PERFORMED / NOT AUTHORIZED.
 Real Environment Writes: 0
 Save/User-data Writes: 0
 PalSchema mutation: 0
@@ -595,10 +595,10 @@ Commit / Push: NOT AUTHORIZED
 
 The PM-18 implementation keeps `EXTERNAL_OR_UNKNOWN` separate from
 `PALGUARD_MANAGED`; approval grants authority only to the exact operation.
-For this Stage, execute rejects non-synthetic roots with
+At PM-18 closure, execute rejected non-synthetic roots with
 `REAL_UE4SS_APPLY_NOT_AUTHORIZED`. A real UE4SS update remains separately
-unauthorized. PM-18 closure does not authorize execution against a real
-Palworld environment.
+controlled by the later PM-20 proof contract; PM-18 closure itself did not
+authorize execution against a real Palworld environment.
 
 ## 3J-B. PM-19 — UE4SS Durable Recovery Gate
 
@@ -628,6 +628,31 @@ PalSchema mutation, and no settings/mods.txt/mods.json/load-order mutation.
 COMMITTED and ROLLED_BACK UE4SS journals remain historical and non-blocking;
 unfinished or malformed journals remain blocking until the user completes the
 recovery entry or human review resolves the blocker.
+
+## 3J-C. PM-20 — Real UE4SS Apply Proof
+
+```text
+Result: PM20_REAL_UE4SS_APPLY_PROOF_PASS / PM-20 CLOSED
+Mode: REAL UE4SS APPLY PROOF / STATIC CONTAINMENT
+Execution Topology: SINGLE_AGENT
+Real transaction: COMMITTED
+Post-apply fresh Preview: all 4 target files unchanged
+Backup targets: 0
+Blockers: NONE
+Installed UE4SS version authority: DETECTED_VERSION_UNKNOWN
+Ownership authority: NOT_GRANTED
+Management authority: NOT_GRANTED
+GO_PM20_REAL_UE4SS_APPLY_PROOF: CONSUMED
+Additional Real Palworld mutation: NOT AUTHORIZED
+Real Palworld Writes: 0 additional beyond the recorded proof
+Save/User-data Writes: 0
+Commit / Push: NOT PERFORMED
+```
+
+The PM-20 proof records a committed Real UE4SS transaction whose post-apply
+fresh Preview observed no changes in the four target files. The proof does not
+upgrade installed-version authority, ownership, or management authority, and
+does not authorize another Real Palworld mutation.
 
 ## 3K. Independent UX Stages
 
