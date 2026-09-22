@@ -721,6 +721,21 @@ Human Review:
 PM-22は新しい診断・推薦・write authorityを追加していない。
 既存のScan結果を、結果 → 意味 → 今すること、の順で理解できるようにしたRenderer UX Stageである。
 
+## 3K-C. PM-23 — PALGUARD_SCAN_RESULT_INFORMATION_DENSITY_UX
+
+```text
+Result: PM-23 PASS / CLOSED
+Relationship: attention系を初期表示、confirmedをcollapse
+Inventory: diagnosticsありを初期表示、通常候補をcollapse
+Search / technologyFilter / attentionOnly: filtered resultを直接表示
+PM-22 Action Guidance: 保持
+Scope: renderer presentation only
+Real Palworld Writes: 0
+Human UI Review: PASS
+```
+
+PM-23は新しい分類エンジンや診断・relationship semanticsを追加せず、既存のrelationship stateとitem diagnosticsだけでScan結果の初期表示密度を調整した。検索・技術filter・注意のみの利用時は、ユーザーが指定したfiltered resultを折りたたみ内へ隠さず直接表示する。
+
 ## 3L. PM-17 — Prerequisite Update UX Integration
 
 ```text

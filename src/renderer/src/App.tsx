@@ -1632,6 +1632,14 @@ function App(): JSX.Element {
         : presentRelationshipSummaries(result.inventory.relationships, result.inventory.items),
     [result]
   )
+  const attentionRelationshipSummaries = useMemo(
+    () => relationshipSummaries.filter((summary) => summary.state !== 'confirmed'),
+    [relationshipSummaries]
+  )
+  const routineRelationshipSummaries = useMemo(
+    () => relationshipSummaries.filter((summary) => summary.state === 'confirmed'),
+    [relationshipSummaries]
+  )
   const unresolvedRelationships =
     result === undefined || loadOrderAnalysis === undefined
       ? []
@@ -1688,6 +1696,16 @@ function App(): JSX.Element {
       return matchesTechnology && matchesAttention && matchesQuery
     })
   }, [attentionOnly, query, result, technologyFilter])
+  const isDefaultInventoryView =
+    query.trim().length === 0 && technologyFilter === 'all' && !attentionOnly
+  const attentionItems = useMemo(
+    () => filteredItems.filter((item) => item.diagnostics.length > 0),
+    [filteredItems]
+  )
+  const routineItems = useMemo(
+    () => filteredItems.filter((item) => item.diagnostics.length === 0),
+    [filteredItems]
+  )
   const categoryCounts = useMemo(() => {
     const counts = new Map<string, number>()
     result?.inventory.items.forEach((item) =>
@@ -1745,6 +1763,32 @@ function App(): JSX.Element {
   const pm20ProofPrepared =
     ue4ssApplyState.kind === 'prepared' &&
     isPm20RealUe4ssProofPrepared(candidateRoot, ue4ssApplyState.response)
+  const renderInventoryItem = (item: InventoryItem): JSX.Element => {
+    const plan = manualPakPlans.get(item.id)
+    return (
+      <InventoryRow
+        key={item.id}
+        item={item}
+        selectable={manualPakBatchEligibleItems.some((eligible) => eligible.id === item.id)}
+        selected={manualPakBatchSelectedIds.has(item.id)}
+        onSelect={() => toggleManualPakBatchSelection(item.id)}
+        canPreview={plan?.currentState.sourceRef !== null && plan !== undefined}
+        previewPlan={previewItemId === item.id ? plan : undefined}
+        onPreview={() => setPreviewItemId(item.id)}
+        writeState={manualPakWriteStates.get(item.id) ?? { kind: 'idle' }}
+        onPrepare={() => {
+          if (plan !== undefined) {
+            void prepareManualPakWrite(item.id, plan.kind)
+          }
+        }}
+        onExecute={(operationId) => {
+          if (plan !== undefined) {
+            void executeManualPakWrite(item.id, operationId, plan.kind)
+          }
+        }}
+      />
+    )
+  }
 
   return (
     <main className="scan-app" aria-labelledby="scan-title">
@@ -2886,15 +2930,43 @@ function App(): JSX.Element {
                   関係が表示されていないことは、依存関係や競合が存在しないことを意味しません。
                 </p>
               ) : (
-                <ul className="relationship-list">
-                  {relationshipSummaries.map((summary) => (
-                    <RelationshipRow
-                      key={summary.key}
-                      summary={summary}
-                      items={result.inventory.items}
-                    />
-                  ))}
-                </ul>
+                <>
+                  {attentionRelationshipSummaries.length > 0 && (
+                    <>
+                      <h3 className="result-group-heading">
+                        要確認の関係{' '}
+                        <span className="result-group-count">
+                          {attentionRelationshipSummaries.length}件
+                        </span>
+                      </h3>
+                      <ul className="relationship-list">
+                        {attentionRelationshipSummaries.map((summary) => (
+                          <RelationshipRow
+                            key={summary.key}
+                            summary={summary}
+                            items={result.inventory.items}
+                          />
+                        ))}
+                      </ul>
+                    </>
+                  )}
+                  {routineRelationshipSummaries.length > 0 && (
+                    <details className="collapsed-result-group">
+                      <summary>
+                        確認済みの関係 {routineRelationshipSummaries.length}件を見る
+                      </summary>
+                      <ul className="relationship-list">
+                        {routineRelationshipSummaries.map((summary) => (
+                          <RelationshipRow
+                            key={summary.key}
+                            summary={summary}
+                            items={result.inventory.items}
+                          />
+                        ))}
+                      </ul>
+                    </details>
+                  )}
+                </>
               )}
               <p className="relationship-safety-note">
                 表示内容は観測された関係の根拠です。自動修正は行わず、勝者・互換性・実行時状態は確定していません。
@@ -3547,36 +3619,27 @@ function App(): JSX.Element {
                 <p className="inventory-empty">
                   {inventoryEmptyMessage(result.inventory.items.length, filteredItems.length)}
                 </p>
+              ) : isDefaultInventoryView ? (
+                <>
+                  {attentionItems.length > 0 && (
+                    <>
+                      <h3 className="result-group-heading">
+                        要確認の候補{' '}
+                        <span className="result-group-count">{attentionItems.length}件</span>
+                      </h3>
+                      <ul className="inventory-list">{attentionItems.map(renderInventoryItem)}</ul>
+                    </>
+                  )}
+                  {routineItems.length > 0 && (
+                    <details className="collapsed-result-group">
+                      <summary>その他の候補 {routineItems.length}件を見る</summary>
+                      <ul className="inventory-list">{routineItems.map(renderInventoryItem)}</ul>
+                    </details>
+                  )}
+                </>
               ) : (
                 <ul className="inventory-list">
-                  {filteredItems.map((item) => {
-                    const plan = manualPakPlans.get(item.id)
-                    return (
-                      <InventoryRow
-                        key={item.id}
-                        item={item}
-                        selectable={manualPakBatchEligibleItems.some(
-                          (eligible) => eligible.id === item.id
-                        )}
-                        selected={manualPakBatchSelectedIds.has(item.id)}
-                        onSelect={() => toggleManualPakBatchSelection(item.id)}
-                        canPreview={plan?.currentState.sourceRef !== null && plan !== undefined}
-                        previewPlan={previewItemId === item.id ? plan : undefined}
-                        onPreview={() => setPreviewItemId(item.id)}
-                        writeState={manualPakWriteStates.get(item.id) ?? { kind: 'idle' }}
-                        onPrepare={() => {
-                          if (plan !== undefined) {
-                            void prepareManualPakWrite(item.id, plan.kind)
-                          }
-                        }}
-                        onExecute={(operationId) => {
-                          if (plan !== undefined) {
-                            void executeManualPakWrite(item.id, operationId, plan.kind)
-                          }
-                        }}
-                      />
-                    )
-                  })}
+                  {filteredItems.map(renderInventoryItem)}
                 </ul>
               )}
             </section>
