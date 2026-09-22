@@ -64,6 +64,14 @@ pub(crate) struct Ue4ssAmbiguousCandidate {
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct Ue4ssCompositeLayoutCorrelation {
+    pub status: String,
+    pub release_tag: Option<String>,
+    pub evidence: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Ue4ssManagementAssessment {
     pub schema: String,
     pub installed: InstalledVersionEvidence,
@@ -73,6 +81,7 @@ pub(crate) struct Ue4ssManagementAssessment {
     pub management_source: String,
     pub files: Vec<Ue4ssFileClassification>,
     pub ambiguous_candidates: Vec<Ue4ssAmbiguousCandidate>,
+    pub composite_layout_correlation: Ue4ssCompositeLayoutCorrelation,
     pub protected_content_count: usize,
     pub unknown_content_count: usize,
     pub assessment: String,
@@ -80,6 +89,22 @@ pub(crate) struct Ue4ssManagementAssessment {
     pub apply_authority: String,
     pub ownership: String,
     pub real_environment_writes: u32,
+}
+
+fn composite_not_applicable() -> Ue4ssCompositeLayoutCorrelation {
+    Ue4ssCompositeLayoutCorrelation {
+        status: "NOT_APPLICABLE".to_owned(),
+        release_tag: None,
+        evidence: Vec::new(),
+    }
+}
+
+fn composite_unresolved(reason: impl Into<String>) -> Ue4ssCompositeLayoutCorrelation {
+    Ue4ssCompositeLayoutCorrelation {
+        status: "UNRESOLVED".to_owned(),
+        release_tag: None,
+        evidence: vec![reason.into()],
+    }
 }
 
 fn ambiguous_candidate_classification(root: &str) -> String {
@@ -204,27 +229,60 @@ pub(crate) fn refine_installed_version_evidence(
     let Some(package_install_base) = package_install_base else {
         return unknown();
     };
-    if !scan_complete || !inventory.complete || !single_unambiguous_ue4ss_root(inventory) {
+    if !scan_complete || !inventory.complete {
+        return unknown();
+    }
+    let composite = composite_layout_correlation(
+        inventory,
+        observations,
+        scan_complete,
+        Some(package_install_base),
+        official_package,
+    );
+    if !single_unambiguous_ue4ss_root(inventory) && composite.status != "CORRELATED_SAME_BUILD" {
         return unknown();
     }
     let Some(tag) = verified_official_package_tag(official_package) else {
         return unknown();
     };
 
+    if !exact_current_package_identity(package_install_base, observations, official_package) {
+        return unknown();
+    }
+
+    InstalledVersionEvidence {
+        state: "VERSION_KNOWN".to_owned(),
+        version: Some(tag.to_owned()),
+        evidence: vec![
+            "Exact official runtime package match.".to_owned(),
+            format!("Official package: Okaetsu/RE-UE4SS release tag {tag}."),
+            "Matched verified identity file set.".to_owned(),
+            "Protected mutable/user content and runtime evidence were excluded from identity."
+                .to_owned(),
+            "Installed build evidence does not grant ownership or mutation authority.".to_owned(),
+        ],
+    }
+}
+
+fn exact_current_package_identity(
+    package_install_base: &Path,
+    observations: &[BoundedObservation],
+    official_package: &Ue4ssOfficialPackageEvidence,
+) -> bool {
     let mut identity_members = Vec::new();
     let mut seen_members = HashSet::new();
     for member in &official_package.members {
         let Some(relative) = safe_member_path(&member.relative_path) else {
-            return unknown();
+            return false;
         };
         if !seen_members.insert(relative.clone())
             || !matches!(member.entry_type.as_str(), "FILE" | "DIRECTORY")
         {
-            return unknown();
+            return false;
         }
         if member.entry_type == "FILE" {
             if !valid_digest(&member.sha256) {
-                return unknown();
+                return false;
             }
             if !is_protected(&relative) && !is_current_runtime_relative("", &relative) {
                 identity_members.push((relative, member));
@@ -232,7 +290,7 @@ pub(crate) fn refine_installed_version_evidence(
         }
     }
     if identity_members.is_empty() {
-        return unknown();
+        return false;
     }
 
     let mut observed_counts = BTreeMap::<String, usize>::new();
@@ -248,42 +306,198 @@ pub(crate) fn refine_installed_version_evidence(
     for (relative, member) in &identity_members {
         let expected_observation = normalize(&format!("{LEGACY_UE4SS_ROOT}\\{relative}"));
         if observed_counts.get(&expected_observation) != Some(&1) {
-            return unknown();
+            return false;
         }
         let Some(observation) = observations.iter().find(|observation| {
             observation.status == "observed"
                 && observation.kind != "directory"
                 && normalize(&observation.relative_path) == expected_observation
         }) else {
-            return unknown();
+            return false;
         };
         if observation.byte_size != member.uncompressed_size {
-            return unknown();
+            return false;
         }
         let path = package_install_base.join(path_from_member(relative));
         let Ok((size, digest)) = crate::transaction::read_only_file_digest(&path) else {
-            return unknown();
+            return false;
         };
         if size != observation.byte_size || size != member.uncompressed_size {
-            return unknown();
+            return false;
         }
         if !digest.eq_ignore_ascii_case(&member.sha256) {
-            return unknown();
+            return false;
         }
     }
+    true
+}
 
-    InstalledVersionEvidence {
-        state: "VERSION_KNOWN".to_owned(),
-        version: Some(tag.to_owned()),
+pub(crate) fn composite_layout_correlation(
+    inventory: &InventoryResult,
+    observations: &[BoundedObservation],
+    scan_complete: bool,
+    package_install_base: Option<&Path>,
+    official_package: &Ue4ssOfficialPackageEvidence,
+) -> Ue4ssCompositeLayoutCorrelation {
+    let roots = inventory
+        .items
+        .iter()
+        .filter(|item| item.technology_candidate == "ue4ss")
+        .map(|item| normalize(&item.relative_path))
+        .collect::<Vec<_>>();
+    let looks_composite = roots
+        .iter()
+        .any(|root| matches!(root.as_str(), LEGACY_UE4SS_ROOT | CURRENT_UE4SS_ROOT))
+        && (roots.len() > 1
+            || inventory.diagnostics.iter().any(|diagnostic| {
+                matches!(
+                    diagnostic.as_str(),
+                    "AMBIGUOUS" | "DUPLICATE_LOADER_CANDIDATE"
+                )
+            }));
+    if !looks_composite {
+        return composite_not_applicable();
+    }
+    if !scan_complete || !inventory.complete {
+        return composite_unresolved("Fresh bounded scan is incomplete.");
+    }
+    if !exact_legacy_current_composite_topology(inventory, observations, &roots, scan_complete) {
+        return composite_unresolved(
+            "The observed candidates do not satisfy the exact legacy/current bounded topology.",
+        );
+    }
+    if has_unknown_loader_evidence(inventory, observations) {
+        return composite_unresolved(
+            "An additional unknown loader-shaped evidence source was observed.",
+        );
+    }
+    let Some(package_install_base) = package_install_base else {
+        return composite_unresolved("The bounded package install base is unavailable.");
+    };
+    let Some(tag) = verified_official_package_tag(official_package) else {
+        return composite_unresolved("The official UE4SS package is not verified.");
+    };
+    let Some(core_member) = unique_official_core_member(official_package) else {
+        return composite_unresolved(
+            "The verified official package does not contain exactly one safe UE4SS.dll core member.",
+        );
+    };
+    if !exact_current_package_identity(package_install_base, observations, official_package) {
+        return composite_unresolved(
+            "The current candidate does not exactly match the verified official package identity.",
+        );
+    }
+    let expected_digest = core_member.sha256.as_str();
+    for relative in [
+        format!("{LEGACY_UE4SS_ROOT}\\UE4SS.dll"),
+        format!("{CURRENT_UE4SS_ROOT}\\UE4SS.dll"),
+    ] {
+        let path = package_install_base.join(path_from_member(
+            relative
+                .strip_prefix(&(LEGACY_UE4SS_ROOT.to_owned() + "\\"))
+                .unwrap_or_default(),
+        ));
+        let Ok((_size, digest)) = crate::transaction::read_only_file_digest(&path) else {
+            return composite_unresolved(format!("Could not hash candidate loader {relative}."));
+        };
+        if !digest.eq_ignore_ascii_case(expected_digest) {
+            return composite_unresolved(format!(
+                "Candidate loader {relative} does not match the official UE4SS.dll SHA-256."
+            ));
+        }
+    }
+    Ue4ssCompositeLayoutCorrelation {
+        status: "CORRELATED_SAME_BUILD".to_owned(),
+        release_tag: Some(tag.to_owned()),
         evidence: vec![
-            "Exact official runtime package match.".to_owned(),
-            format!("Official package: Okaetsu/RE-UE4SS release tag {tag}."),
-            format!("Matched identity file count: {}.", identity_members.len()),
-            "Protected mutable/user content and runtime evidence were excluded from identity."
-                .to_owned(),
-            "Installed build evidence does not grant ownership or mutation authority.".to_owned(),
+            "Legacy and current UE4SS.dll candidates both match the same verified official core SHA-256.".to_owned(),
+            "The current candidate matches the verified official package identity set exactly.".to_owned(),
+            "Active UE4SS root remains unproven; correlation does not select a winner or grant mutation authority.".to_owned(),
         ],
     }
+}
+
+fn unique_official_core_member(
+    package: &Ue4ssOfficialPackageEvidence,
+) -> Option<&Ue4ssPackageMember> {
+    let mut members = package.members.iter().filter(|member| {
+        member.entry_type == "FILE"
+            && valid_digest(&member.sha256)
+            && safe_member_path(&member.relative_path).is_some()
+            && matches!(
+                normalize(&member.relative_path).as_str(),
+                "ue4ss.dll" | "ue4ss\\ue4ss.dll"
+            )
+    });
+    let member = members.next()?;
+    members.next().is_none().then_some(member)
+}
+
+fn exact_legacy_current_composite_topology(
+    inventory: &InventoryResult,
+    observations: &[BoundedObservation],
+    roots: &[String],
+    scan_complete: bool,
+) -> bool {
+    if !scan_complete {
+        return false;
+    }
+    let Some(detector) = inventory
+        .detectors
+        .iter()
+        .find(|detector| detector.detector == "ue4ss")
+    else {
+        return false;
+    };
+    if detector.status != DetectorStatus::Complete {
+        return false;
+    }
+    let mut distinct_roots = roots.to_vec();
+    distinct_roots.sort();
+    distinct_roots.dedup();
+    let mut expected_roots = vec![CURRENT_UE4SS_ROOT.to_owned(), LEGACY_UE4SS_ROOT.to_owned()];
+    expected_roots.sort();
+    if distinct_roots != expected_roots || roots.len() != 2 {
+        return false;
+    }
+    if !observed_file_at(observations, &format!("{LEGACY_UE4SS_ROOT}\\UE4SS.dll"))
+        || !observed_directory_at(observations, CURRENT_UE4SS_ROOT)
+        || !observed_file_at(observations, &format!("{CURRENT_UE4SS_ROOT}\\UE4SS.dll"))
+        || !observed_file_at(observations, SUPPORTED_PROXY_PATH)
+    {
+        return false;
+    }
+    let supported_proxy_count = observations
+        .iter()
+        .filter(|observation| {
+            observation.status == "observed"
+                && observation.kind != "directory"
+                && normalize(&observation.relative_path) == SUPPORTED_PROXY_PATH
+        })
+        .count();
+    if supported_proxy_count != 1 {
+        return false;
+    }
+    if observations.iter().any(|observation| {
+        observation.status == "observed" && {
+            let path = normalize(&observation.relative_path);
+            path.starts_with(&(LEGACY_UE4SS_ROOT.to_owned() + "\\"))
+                && path.rsplit('\\').next() == Some("override.txt")
+        }
+    }) {
+        return false;
+    }
+    !has_alternate_or_workshop_loader_evidence(inventory, observations)
+}
+
+fn has_unknown_loader_evidence(
+    inventory: &InventoryResult,
+    _observations: &[BoundedObservation],
+) -> bool {
+    inventory.items.iter().any(|item| {
+        item.technology_candidate.eq_ignore_ascii_case("unknown")
+            && normalize(&item.relative_path).starts_with("pal\\binaries\\win64\\")
+    })
 }
 
 fn single_unambiguous_ue4ss_root(inventory: &InventoryResult) -> bool {
@@ -377,12 +591,31 @@ fn valid_identity(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
 }
 
+#[cfg(test)]
 pub(crate) fn assess(
     inventory: &InventoryResult,
     observations: &[BoundedObservation],
     installed: InstalledVersionEvidence,
     target_required_ue4ss: Option<String>,
     official_package: Ue4ssOfficialPackageEvidence,
+) -> Ue4ssManagementAssessment {
+    assess_with_correlation(
+        inventory,
+        observations,
+        installed,
+        target_required_ue4ss,
+        official_package,
+        composite_not_applicable(),
+    )
+}
+
+pub(crate) fn assess_with_correlation(
+    inventory: &InventoryResult,
+    observations: &[BoundedObservation],
+    installed: InstalledVersionEvidence,
+    target_required_ue4ss: Option<String>,
+    official_package: Ue4ssOfficialPackageEvidence,
+    composite_layout_correlation: Ue4ssCompositeLayoutCorrelation,
 ) -> Ue4ssManagementAssessment {
     let ue4ss_items = inventory
         .items
@@ -548,6 +781,7 @@ pub(crate) fn assess(
         management_source: management_source.to_owned(),
         files,
         ambiguous_candidates,
+        composite_layout_correlation,
         protected_content_count,
         unknown_content_count,
         assessment: assessment.to_owned(),
@@ -624,47 +858,7 @@ fn bounded_legacy_fallback_coexistence(
     if !scan_complete || !exact_verified_target_package(official_package, target_required_ue4ss) {
         return false;
     }
-
-    let mut distinct_roots = roots.to_vec();
-    distinct_roots.sort();
-    distinct_roots.dedup();
-    let mut expected_roots = vec![CURRENT_UE4SS_ROOT.to_owned(), LEGACY_UE4SS_ROOT.to_owned()];
-    expected_roots.sort();
-    if distinct_roots != expected_roots || roots.len() != 2 {
-        return false;
-    }
-
-    if !observed_file_at(observations, &format!("{LEGACY_UE4SS_ROOT}\\UE4SS.dll"))
-        || !observed_directory_at(observations, CURRENT_UE4SS_ROOT)
-        || !observed_file_at(observations, &format!("{CURRENT_UE4SS_ROOT}\\UE4SS.dll"))
-        || !observed_file_at(observations, SUPPORTED_PROXY_PATH)
-    {
-        return false;
-    }
-
-    let supported_proxy_count = observations
-        .iter()
-        .filter(|observation| {
-            observation.status == "observed"
-                && observation.kind != "directory"
-                && normalize(&observation.relative_path) == SUPPORTED_PROXY_PATH
-        })
-        .count();
-    if supported_proxy_count != 1 {
-        return false;
-    }
-
-    if observations.iter().any(|observation| {
-        observation.status == "observed" && {
-            let path = normalize(&observation.relative_path);
-            path.starts_with(&(LEGACY_UE4SS_ROOT.to_owned() + "\\"))
-                && path.rsplit('\\').next() == Some("override.txt")
-        }
-    }) {
-        return false;
-    }
-
-    !has_alternate_or_workshop_loader_evidence(inventory, observations)
+    exact_legacy_current_composite_topology(inventory, observations, roots, scan_complete)
 }
 
 /// Recognize the narrow update-before-install state. This remains separate
@@ -1721,6 +1915,7 @@ mod tests {
         let evidence = refine_fixture(&root, &inventory, &observations, &package);
         assert_eq!(evidence.state, "VERSION_KNOWN");
         assert_eq!(evidence.version.as_deref(), Some("2281fa31"));
+
         assert!(evidence
             .evidence
             .iter()
@@ -1762,6 +1957,237 @@ mod tests {
             assert_eq!(evidence.state, "DETECTED_VERSION_UNKNOWN", "case={case}");
             assert_eq!(evidence.version, None, "case={case}");
         }
+    }
+
+    fn composite_identity_fixture() -> (
+        std::path::PathBuf,
+        InventoryResult,
+        Vec<BoundedObservation>,
+        Ue4ssOfficialPackageEvidence,
+    ) {
+        let root = std::env::temp_dir().join(format!(
+            "palguard-pm26-composite-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock")
+                .as_nanos()
+        ));
+        let win64 = root.join("Pal/Binaries/Win64");
+        let current = win64.join("ue4ss");
+        fs::create_dir_all(&current).expect("synthetic composite roots");
+        write_test_file(&win64.join("UE4SS.dll"), b"core");
+        write_test_file(&win64.join("dwmapi.dll"), b"proxy");
+        write_test_file(&current.join("UE4SS.dll"), b"core");
+        write_test_file(&current.join("runtime.dll"), b"runtime");
+        let observations = vec![
+            BoundedObservation {
+                relative_path: "Pal\\Binaries\\Win64".to_owned(),
+                kind: "directory".to_owned(),
+                status: "observed".to_owned(),
+                area: "binaries-win64".to_owned(),
+                byte_size: 0,
+            },
+            BoundedObservation {
+                relative_path: "Pal\\Binaries\\Win64\\UE4SS.dll".to_owned(),
+                kind: "native-loader".to_owned(),
+                status: "observed".to_owned(),
+                area: "binaries-win64".to_owned(),
+                byte_size: 4,
+            },
+            BoundedObservation {
+                relative_path: "Pal\\Binaries\\Win64\\dwmapi.dll".to_owned(),
+                kind: "native-loader".to_owned(),
+                status: "observed".to_owned(),
+                area: "binaries-win64".to_owned(),
+                byte_size: 5,
+            },
+            BoundedObservation {
+                relative_path: "Pal\\Binaries\\Win64\\ue4ss".to_owned(),
+                kind: "directory".to_owned(),
+                status: "observed".to_owned(),
+                area: "binaries-win64".to_owned(),
+                byte_size: 0,
+            },
+            BoundedObservation {
+                relative_path: "Pal\\Binaries\\Win64\\ue4ss\\UE4SS.dll".to_owned(),
+                kind: "native-loader".to_owned(),
+                status: "observed".to_owned(),
+                area: "binaries-win64".to_owned(),
+                byte_size: 4,
+            },
+            BoundedObservation {
+                relative_path: "Pal\\Binaries\\Win64\\ue4ss\\runtime.dll".to_owned(),
+                kind: "native-loader".to_owned(),
+                status: "observed".to_owned(),
+                area: "binaries-win64".to_owned(),
+                byte_size: 7,
+            },
+        ];
+        let package = package_with_members(vec![
+            member("ue4ss\\UE4SS.dll", b"core"),
+            member("ue4ss\\runtime.dll", b"runtime"),
+        ]);
+        let inventory = crate::inventory::detect_all(&observations);
+        (root, inventory, observations, package)
+    }
+
+    #[test]
+    fn composite_same_build_requires_both_core_digests_and_current_identity() {
+        let (root, inventory, observations, package) = composite_identity_fixture();
+        let install_base = root.join("Pal/Binaries/Win64");
+        let correlation = composite_layout_correlation(
+            &inventory,
+            &observations,
+            true,
+            Some(&install_base),
+            &package,
+        );
+        assert_eq!(correlation.status, "CORRELATED_SAME_BUILD");
+        assert_eq!(correlation.release_tag.as_deref(), Some("2281fa31"));
+        let evidence = refine_installed_version_evidence(
+            &inventory,
+            &observations,
+            true,
+            Some(&install_base),
+            installed("DETECTED_VERSION_UNKNOWN", None),
+            &package,
+        );
+        assert_eq!(evidence.state, "VERSION_KNOWN");
+        assert_eq!(evidence.version.as_deref(), Some("2281fa31"));
+
+        let mut duplicate_core = package.clone();
+        duplicate_core.members.push(member("UE4SS.dll", b"core"));
+        assert_eq!(
+            composite_layout_correlation(
+                &inventory,
+                &observations,
+                true,
+                Some(&install_base),
+                &duplicate_core,
+            )
+            .status,
+            "UNRESOLVED"
+        );
+    }
+
+    #[test]
+    fn composite_digest_mismatch_and_read_failure_remain_unknown() {
+        for failure in ["legacy", "current", "read"] {
+            let (root, inventory, observations, package) = composite_identity_fixture();
+            let install_base = root.join("Pal/Binaries/Win64");
+            let actual_install_base = match failure {
+                "legacy" => {
+                    write_test_file(&install_base.join("UE4SS.dll"), b"different");
+                    install_base.clone()
+                }
+                "current" => {
+                    write_test_file(&install_base.join("ue4ss/UE4SS.dll"), b"different");
+                    install_base.clone()
+                }
+                "read" => root.join("missing-install-base"),
+                _ => unreachable!(),
+            };
+            let correlation = composite_layout_correlation(
+                &inventory,
+                &observations,
+                true,
+                Some(&actual_install_base),
+                &package,
+            );
+            assert_eq!(correlation.status, "UNRESOLVED", "failure={failure}");
+            let evidence = refine_installed_version_evidence(
+                &inventory,
+                &observations,
+                true,
+                Some(&actual_install_base),
+                installed("DETECTED_VERSION_UNKNOWN", None),
+                &package,
+            );
+            assert_eq!(
+                evidence.state, "DETECTED_VERSION_UNKNOWN",
+                "failure={failure}"
+            );
+        }
+    }
+
+    #[test]
+    fn composite_rejects_alternate_or_third_loader_evidence() {
+        let (root, mut inventory, mut observations, package) = composite_identity_fixture();
+        let install_base = root.join("Pal/Binaries/Win64");
+        observations.push(BoundedObservation {
+            relative_path: "Pal\\Binaries\\Win64\\mods\\nativemods\\ue4ss".to_owned(),
+            kind: "directory".to_owned(),
+            status: "observed".to_owned(),
+            area: "binaries-win64".to_owned(),
+            byte_size: 0,
+        });
+        let alternate_inventory = crate::inventory::detect_all(&observations);
+        assert_eq!(
+            composite_layout_correlation(
+                &alternate_inventory,
+                &observations,
+                true,
+                Some(&install_base),
+                &package,
+            )
+            .status,
+            "UNRESOLVED"
+        );
+
+        inventory.items.push(InventoryItem {
+            id: "ue4ss:third-candidate".to_owned(),
+            technology_candidate: "ue4ss".to_owned(),
+            relative_path: "Pal\\Binaries\\Win64\\alternate".to_owned(),
+            kind: "directory".to_owned(),
+            validation_state: "candidate".to_owned(),
+            evidence_summary: "unknown loader candidate".to_owned(),
+            diagnostics: Vec::new(),
+        });
+        let base_observations = composite_identity_fixture().2;
+        assert_eq!(
+            composite_layout_correlation(
+                &inventory,
+                &base_observations,
+                true,
+                Some(&install_base),
+                &package,
+            )
+            .status,
+            "UNRESOLVED"
+        );
+    }
+
+    #[test]
+    fn composite_assessment_keeps_ambiguity_and_authority_boundaries() {
+        let (root, inventory, observations, package) = composite_identity_fixture();
+        let install_base = root.join("Pal/Binaries/Win64");
+        let correlation = composite_layout_correlation(
+            &inventory,
+            &observations,
+            true,
+            Some(&install_base),
+            &package,
+        );
+        let assessment = assess_with_correlation(
+            &inventory,
+            &observations,
+            installed("VERSION_KNOWN", Some("2281fa31")),
+            None,
+            package,
+            correlation,
+        );
+        assert_eq!(
+            assessment.composite_layout_correlation.status,
+            "CORRELATED_SAME_BUILD"
+        );
+        assert_eq!(assessment.ambiguous_candidates.len(), 2);
+        assert!(assessment
+            .blockers
+            .contains(&"DUPLICATE_OR_AMBIGUOUS_UE4SS_LOADER_SOURCE".to_owned()));
+        assert_eq!(assessment.ownership, "NOT_GRANTED");
+        assert_eq!(assessment.apply_authority, "NOT_GRANTED");
+        assert_eq!(assessment.real_environment_writes, 0);
     }
 
     #[test]

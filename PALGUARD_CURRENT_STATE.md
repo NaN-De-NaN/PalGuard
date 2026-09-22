@@ -819,6 +819,73 @@ Safety:
 
 `legacy` and `current` are layout classifications only. PM-25 does not establish the active UE4SS root, a preferred candidate, or any removal, disable, rename, repair, or apply action. It proves ambiguity explainability, not ambiguity resolution.
 
+## 3K-F. PM-26 — UE4SS COMPOSITE LAYOUT CORRELATION
+
+```text
+Result: PASS / CLOSED
+Stage: PM-26 — UE4SS COMPOSITE LAYOUT CORRELATION
+Human UI Review: PASS
+
+Implementation:
+- legacy/current UE4SS candidates are correlated read-only only for the exact bounded pair
+- verified Okaetsu/RE-UE4SS package identity is the authority source
+- legacy and current UE4SS.dll SHA-256 digests must exactly match the unique official core member
+- PM-24 exact installed package identity evidence is required
+- missing, mismatch, read/hash failure, unknown, conflicting, or alternate loader evidence fails closed
+- only proven correlation may promote installed version evidence to VERSION_KNOWN / the official tag
+- active root, winner, ownership, management authority, and apply authority are not determined
+
+Machine Proof:
+CORRELATED_SAME_BUILD path: MACHINE TEST PROVEN
+Required:
+- exact bounded legacy/current topology
+- verified official package
+- unique official UE4SS.dll identity
+- legacy UE4SS.dll digest exact match
+- current UE4SS.dll digest exact match
+- PM-24 package identity exact match
+- no unsafe alternate/unknown loader evidence
+
+Human Review:
+Composite Correlation: UNRESOLVED / NOT PROVEN
+Reason: additional unknown loader-shaped evidence observed
+Installed Version: DETECTED_VERSION_UNKNOWN
+Active Root: NOT PROVEN
+Ambiguous Candidates: PRESERVED
+Ownership: NOT_GRANTED
+Apply Authority: NOT_GRANTED
+Winner Selection: NONE
+
+The real environment did not prove CORRELATED_SAME_BUILD or VERSION_KNOWN 2281fa31.
+
+Validation:
+- Rust PM-26 tests: 28/28 PASS
+- UE4SS transaction tests: 24/24 PASS
+- cargo check: PASS
+- npm run typecheck: PASS
+- npm run build:web: PASS
+- Renderer tests: 6/6 PASS
+- Containment: 17/17 PASS
+- git diff --check: PASS
+- Contract compile: PASS
+- Contract runner: host spawn EPERM
+- Full Rust: 275/290 PASS; remaining 14 failures are existing Windows host-runtime constraints
+- Contract runner EPERM and existing Windows host-runtime failures are not PM-26 regressions
+
+Safety:
+Real Palworld Writes: 0
+Save/User-data Writes: 0
+UE4SS Apply: 0
+delete/move/rename: 0
+MOD mutation: 0
+backup creation: 0
+transaction execution: 0
+Ownership: NOT_GRANTED
+Apply Authority: NOT_GRANTED
+```
+
+PM-26 separates machine same-build proof from real-environment human evidence. The machine path proves only that a narrowly bounded composite layout can be correlated when all exact evidence is present; the real environment remains fail-closed because additional unknown loader-shaped evidence prevented correlation. PM-26 does not select an active root or authorize any mutation.
+
 ## 3L. PM-17 — Prerequisite Update UX Integration
 
 ```text

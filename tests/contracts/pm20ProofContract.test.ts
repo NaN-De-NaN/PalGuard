@@ -65,6 +65,11 @@ function preparedResponse(): Ue4ssApplyResponse {
     managementSource: 'EXTERNAL_OR_UNKNOWN' as const,
     files: [],
     ambiguousCandidates: [],
+    compositeLayoutCorrelation: {
+      status: 'NOT_APPLICABLE' as const,
+      releaseTag: null,
+      evidence: []
+    },
     protectedContentCount: 0,
     unknownContentCount: 0,
     assessment: 'UE4SS_MANAGEMENT_ASSESSMENT_READY',

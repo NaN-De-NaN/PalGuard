@@ -77,8 +77,10 @@ import {
   prerequisiteUe4ssPrerequisiteLabel,
   prerequisiteVersionValueLabel,
   shouldShowUe4ssAmbiguousCandidates,
+  shouldShowUe4ssCompositeCorrelation,
   palschemaAdoptionStatusLabel,
   palschemaAdoptionAssessmentLabel,
+  ue4ssCompositeCorrelationLabel,
   ue4ssAssessmentStatusLabel,
   ue4ssUpdatePlanStatusLabel,
   type Ue4ssApplyResponse,
@@ -2887,6 +2889,37 @@ function App(): JSX.Element {
                           <small>
                             今すること: ファイルを変更せず候補と根拠を確認してください。PalGuardは候補を自動選択・削除・無効化しません。
                           </small>
+                        </div>
+                      )}
+                      {shouldShowUe4ssCompositeCorrelation(ue4ssAssessmentState.assessment) && (
+                        <div className="prerequisite-blockers">
+                          <strong>候補間の相関</strong>
+                          <p>
+                            {ue4ssCompositeCorrelationLabel(
+                              ue4ssAssessmentState.assessment.compositeLayoutCorrelation.status
+                            )}
+                          </p>
+                          {ue4ssAssessmentState.assessment.compositeLayoutCorrelation.status ===
+                          'CORRELATED_SAME_BUILD' ? (
+                            <>
+                              <p>
+                                両方のUE4SS.dllが同じ公式buildのSHA-256と一致しました。
+                              </p>
+                              <p>実際に使用されているrootは確定していません。</p>
+                            </>
+                          ) : (
+                            <p>候補間の相関は確認できません。</p>
+                          )}
+                          <details className="prerequisite-technical-details">
+                            <summary>相関の技術詳細</summary>
+                            <ul className="prerequisite-evidence">
+                              {ue4ssAssessmentState.assessment.compositeLayoutCorrelation.evidence.map(
+                                (evidence) => (
+                                  <li key={evidence}>{evidence}</li>
+                                )
+                              )}
+                            </ul>
+                          </details>
                         </div>
                       )}
                       <p className="prerequisite-note">

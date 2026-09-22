@@ -18,6 +18,8 @@ import {
   palschemaAdoptionAssessmentLabel,
   ue4ssAssessmentStatusLabel,
   shouldShowUe4ssAmbiguousCandidates,
+  shouldShowUe4ssCompositeCorrelation,
+  ue4ssCompositeCorrelationLabel,
   canManagePalSchema,
   palSchemaManagementBlockMessage
 } from '../../src/renderer/src/prerequisitePresenter.ts'
@@ -88,6 +90,38 @@ test('shows UE4SS candidate details only for an ambiguous assessment with candid
     shouldShowUe4ssAmbiguousCandidates({
       blockers: ['DUPLICATE_OR_AMBIGUOUS_UE4SS_LOADER_SOURCE'],
       ambiguousCandidates: []
+    }),
+    false
+  )
+})
+
+test('shows composite correlation only for the bounded ambiguous candidate pair', () => {
+  const candidate = {
+    rootRef: 'Pal\\Binaries\\Win64',
+    classification: 'legacy UE4SS layout candidate',
+    evidence: ['Pal\\Binaries\\Win64\\UE4SS.dll']
+  }
+  assert.equal(
+    shouldShowUe4ssCompositeCorrelation({
+      ambiguousCandidates: [candidate],
+      compositeLayoutCorrelation: {
+        status: 'CORRELATED_SAME_BUILD',
+        releaseTag: '2281fa31',
+        evidence: []
+      }
+    }),
+    true
+  )
+  assert.equal(ue4ssCompositeCorrelationLabel('CORRELATED_SAME_BUILD'), '同じ公式UE4SS buildとの一致を確認')
+  assert.equal(ue4ssCompositeCorrelationLabel('UNRESOLVED'), '確認できません')
+  assert.equal(
+    shouldShowUe4ssCompositeCorrelation({
+      ambiguousCandidates: [candidate],
+      compositeLayoutCorrelation: {
+        status: 'NOT_APPLICABLE',
+        releaseTag: null,
+        evidence: []
+      }
     }),
     false
   )

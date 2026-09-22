@@ -1633,9 +1633,9 @@ mod tests {
     use super::*;
     use crate::prerequisite::InstalledVersionEvidence;
     use crate::ue4ss_management::{
-        Ue4ssCurrentState, Ue4ssExpectedPostState, Ue4ssFileClassification,
-        Ue4ssOfficialPackageEvidence, Ue4ssPackageMember, Ue4ssSelectedPalSchemaRelease,
-        Ue4ssTargetPackage, Ue4ssUpdateOperation,
+        Ue4ssCompositeLayoutCorrelation, Ue4ssCurrentState, Ue4ssExpectedPostState,
+        Ue4ssFileClassification, Ue4ssOfficialPackageEvidence, Ue4ssPackageMember,
+        Ue4ssSelectedPalSchemaRelease, Ue4ssTargetPackage, Ue4ssUpdateOperation,
     };
     use std::io::Cursor;
 
@@ -1732,6 +1732,11 @@ mod tests {
                 },
             ],
             ambiguous_candidates: Vec::new(),
+            composite_layout_correlation: Ue4ssCompositeLayoutCorrelation {
+                status: "NOT_APPLICABLE".to_owned(),
+                release_tag: None,
+                evidence: Vec::new(),
+            },
             protected_content_count: 1,
             unknown_content_count: 0,
             assessment: "UE4SS_MANAGEMENT_ASSESSMENT_READY".to_owned(),

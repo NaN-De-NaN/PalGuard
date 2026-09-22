@@ -1782,20 +1782,29 @@ async fn assess_ue4ss_management_command(
         Err(error) => Err(format!("OFFICIAL_RUNTIME_PACKAGE_UNKNOWN:{error}")),
     };
     let package = package_result.unwrap_or_else(|error| ue4ss_management::unknown_package(error));
+    let bounded_scan_observations = bounded_observations(&scan.observations);
+    let composite_layout_correlation = ue4ss_management::composite_layout_correlation(
+        &scan.inventory,
+        &bounded_scan_observations,
+        scan.complete,
+        Some(&package_install_base),
+        &package,
+    );
     let installed_ue4ss = ue4ss_management::refine_installed_version_evidence(
         &scan.inventory,
-        &bounded_observations(&scan.observations),
+        &bounded_scan_observations,
         scan.complete,
         Some(&package_install_base),
         installed_ue4ss,
         &package,
     );
-    Ok(ue4ss_management::assess(
+    Ok(ue4ss_management::assess_with_correlation(
         &scan.inventory,
-        &bounded_observations(&scan.observations),
+        &bounded_scan_observations,
         installed_ue4ss,
         target,
         package,
+        composite_layout_correlation,
     ))
 }
 
@@ -1816,9 +1825,17 @@ async fn build_ue4ss_update_plan(
     let package_unknown = ue4ss_management::unknown_package(
         "OFFICIAL_UE4SS_TARGET_UNKNOWN: exact target package has not been inspected",
     );
+    let bounded_scan_observations = bounded_observations(&scan.observations);
+    let unknown_correlation = ue4ss_management::composite_layout_correlation(
+        &scan.inventory,
+        &bounded_scan_observations,
+        scan.complete,
+        Some(&package_install_base),
+        &package_unknown,
+    );
     let installed_ue4ss_unknown = ue4ss_management::refine_installed_version_evidence(
         &scan.inventory,
-        &bounded_observations(&scan.observations),
+        &bounded_scan_observations,
         scan.complete,
         Some(&package_install_base),
         installed_ue4ss_raw.clone(),
@@ -1827,12 +1844,13 @@ async fn build_ue4ss_update_plan(
     let releases = match prerequisite::list_palschema_releases().await {
         Ok(releases) => releases,
         Err(_) => {
-            let assessment = ue4ss_management::assess(
+            let assessment = ue4ss_management::assess_with_correlation(
                 &scan.inventory,
-                &bounded_observations(&scan.observations),
+                &bounded_scan_observations,
                 installed_ue4ss_unknown.clone(),
                 None,
                 package_unknown,
+                unknown_correlation,
             );
             return Ok(ue4ss_management::blocked_update_plan(
                 &request.candidate_root,
@@ -1848,12 +1866,13 @@ async fn build_ue4ss_update_plan(
     ) {
         Ok(selected) => selected,
         Err(blocker) => {
-            let assessment = ue4ss_management::assess(
+            let assessment = ue4ss_management::assess_with_correlation(
                 &scan.inventory,
-                &bounded_observations(&scan.observations),
+                &bounded_scan_observations,
                 installed_ue4ss_unknown.clone(),
                 None,
                 package_unknown,
+                unknown_correlation,
             );
             return Ok(ue4ss_management::blocked_update_plan(
                 &request.candidate_root,
@@ -1875,20 +1894,28 @@ async fn build_ue4ss_update_plan(
                 ue4ss_management::unknown_package(format!("OFFICIAL_UE4SS_TARGET_UNKNOWN:{error}"))
             }
         };
+    let composite_layout_correlation = ue4ss_management::composite_layout_correlation(
+        &scan.inventory,
+        &bounded_scan_observations,
+        scan.complete,
+        Some(&package_install_base),
+        &package,
+    );
     let installed_ue4ss = ue4ss_management::refine_installed_version_evidence(
         &scan.inventory,
-        &bounded_observations(&scan.observations),
+        &bounded_scan_observations,
         scan.complete,
         Some(&package_install_base),
         installed_ue4ss_raw,
         &package,
     );
-    let assessment = ue4ss_management::assess(
+    let assessment = ue4ss_management::assess_with_correlation(
         &scan.inventory,
-        &bounded_observations(&scan.observations),
+        &bounded_scan_observations,
         installed_ue4ss.clone(),
         Some(selected.required_ue4ss.clone()),
         package.clone(),
+        composite_layout_correlation,
     );
     let root = if request.candidate_root == MVP1_FIXTURE_LOCATOR {
         resolve_repository_fixture().map_err(|error| error.to_string())?
@@ -1906,7 +1933,7 @@ async fn build_ue4ss_update_plan(
         root_identity,
         scan.complete,
         &scan.inventory,
-        &bounded_observations(&scan.observations),
+        &bounded_scan_observations,
         installed_ue4ss,
         selected,
         package,
@@ -3665,6 +3692,11 @@ mod tests {
             management_source: "EXTERNAL_OR_UNKNOWN".to_owned(),
             files: Vec::new(),
             ambiguous_candidates: Vec::new(),
+            composite_layout_correlation: ue4ss_management::Ue4ssCompositeLayoutCorrelation {
+                status: "NOT_APPLICABLE".to_owned(),
+                release_tag: None,
+                evidence: Vec::new(),
+            },
             protected_content_count: 0,
             unknown_content_count: 0,
             assessment: "UE4SS_MANAGEMENT_ASSESSMENT_READY".to_owned(),

@@ -77,6 +77,11 @@ export interface Ue4ssManagementAssessment {
     readonly classification: string
     readonly evidence: readonly string[]
   }[]
+  readonly compositeLayoutCorrelation: {
+    readonly status: 'NOT_APPLICABLE' | 'UNRESOLVED' | 'CORRELATED_SAME_BUILD'
+    readonly releaseTag: string | null
+    readonly evidence: readonly string[]
+  }
   readonly protectedContentCount: number
   readonly unknownContentCount: number
   readonly assessment: string
@@ -93,6 +98,23 @@ export function shouldShowUe4ssAmbiguousCandidates(
     assessment.blockers.includes('DUPLICATE_OR_AMBIGUOUS_UE4SS_LOADER_SOURCE') &&
     assessment.ambiguousCandidates.length > 0
   )
+}
+
+export function shouldShowUe4ssCompositeCorrelation(
+  assessment: Pick<Ue4ssManagementAssessment, 'ambiguousCandidates' | 'compositeLayoutCorrelation'>
+): boolean {
+  return (
+    assessment.ambiguousCandidates.length > 0 &&
+    assessment.compositeLayoutCorrelation.status !== 'NOT_APPLICABLE'
+  )
+}
+
+export function ue4ssCompositeCorrelationLabel(
+  status: Ue4ssManagementAssessment['compositeLayoutCorrelation']['status']
+): string {
+  return status === 'CORRELATED_SAME_BUILD'
+    ? '同じ公式UE4SS buildとの一致を確認'
+    : '確認できません'
 }
 
 export type Ue4ssUpdatePlanStatus =
