@@ -10,7 +10,7 @@
 ## 1. Current Decision
 
 ```text
-Current Track: PM20_REAL_UE4SS_APPLY_PROOF_PASS / PM-20 CLOSED
+Current Track: PM22_SCAN_RESULT_ACTION_GUIDANCE_PASS / PM-22 CLOSED
 Desktop Shell Decision: TAURI_2
 MVP Support Strategy: CURRENT_MAINTAINER_PC_FIRST
 Static Containment: ACTIVE_WITH_PM11_PM12A_PM12B_PM13_PM14_PM15_BOUNDED_WRITE / PM19_SYNTHETIC_RECOVERY / PM20_REAL_UE4SS_APPLY_PROOF
@@ -682,6 +682,44 @@ Real Palworld Writes: 0
 Transaction behavior: UNCHANGED
 Remaining Windows linker linker_messages warning: PM-21 NON-SCOPE
 ```
+
+## 3K-B. PM-22 — Scan Result Guidance UX
+
+```text
+Result: PM22_SCAN_RESULT_ACTION_GUIDANCE_PASS / PM-22 CLOSED
+Scope: renderer presentation / guidance only
+Orientation: PASS
+Actionability: PASS
+Human UI Review: PASS
+Scan guidance: PASS
+Section guidance: PASS
+Result → Meaning → Action guidance: PASS
+Technical detail preservation: PASS
+Backend / IPC / handler / safety gate: UNCHANGED
+Real Palworld Writes: 0
+Save/User-data Writes: 0
+Commit / Push: NOT PERFORMED
+```
+
+Validation:
+
+- renderer tests: 53 passed / 0 failed
+- typecheck: PASS
+- web build: PASS
+- ESLint: 0 errors
+- git diff --check: PASS
+- containment: 16/17; remaining failure is pre-existing in unchanged Rust backend and is not attributed to PM-22 changes
+
+Human Review:
+
+- Scan後に見る場所が分かる: PASS
+- Scan結果を見た後に何をするか分かる: PASS
+- Diagnostics / MOD candidates / relationships / load-order に安全な次アクションを表示
+- Manual PAKは実変更操作であることを明示
+- unknown / unresolved / zero relationships を「安全」「競合なし」と誤表示しない
+
+PM-22は新しい診断・推薦・write authorityを追加していない。
+既存のScan結果を、結果 → 意味 → 今すること、の順で理解できるようにしたRenderer UX Stageである。
 
 ## 3L. PM-17 — Prerequisite Update UX Integration
 

@@ -98,6 +98,7 @@ export interface PresentedDiagnostic {
   readonly code: string
   readonly title: string
   readonly description: string
+  readonly action: string
   readonly tone: 'info' | 'attention' | 'problem'
 }
 
@@ -125,57 +126,68 @@ const diagnosticCopy: Readonly<Record<string, Omit<PresentedDiagnostic, 'code'>>
   AMBIGUOUS: {
     title: '判定保留の候補があります',
     description: '複数の候補が観測されています。PalGuardはどれが正しいかを自動判定していません。',
+    action: '候補を自動で選ばず、技術詳細で対象と根拠を確認してください。',
     tone: 'attention'
   },
   DUPLICATE_LOADER_CANDIDATE: {
     title: 'ローダー候補が複数見つかりました',
     description: '複数のローダーらしきファイルまたはレイアウトが観測されています。確認が必要です。',
+    action: '候補を削除・置換せず、技術詳細でどの候補が観測されたか確認してください。',
     tone: 'attention'
   },
   MALFORMED_LAYOUT: {
     title: '構成に問題がある可能性があります',
     description: '期待されるディレクトリ構成の一部を確認できませんでした。自動修復は行いません。',
+    action: '構成を変更せず、対象rootと技術詳細を確認してから必要なら再スキャンしてください。',
     tone: 'problem'
   },
   WORKSHOP_REAL_PATH_REQUIRES_NEW_READ_SCOPE: {
     title: 'Workshop MODの実体は未確認です',
     description: 'Palworldフォルダー外のWorkshop実体は、現在の読み取り範囲では確認していません。',
+    action: 'この画面では変更せず、必要ならWorkshop側の管理状態を確認してください。',
     tone: 'info'
   },
   WORKSHOP_EXTERNAL_SCOPE_UNAVAILABLE: {
     title: '外部Workshop実体は現在観測されませんでした',
     description: 'Palworld用Workshop実体フォルダーは現在観測されませんでした。既存の結果は保持しています。',
+    action: 'Workshopの有無をこの結果だけで判断せず、必要なら対象範囲を確認して再スキャンしてください。',
     tone: 'info'
   },
   UNKNOWN: {
     title: '未分類の候補があります',
     description: 'MODらしい観測ですが、現在の根拠だけでは対応技術を特定できません。',
+    action: 'この項目だけを理由に変更・削除せず、技術詳細のパスと根拠を確認してください。',
     tone: 'attention'
   },
   MISSING_PREREQUISITE_CANDIDATE: {
     title: '必要な候補を確認できませんでした',
     description: '関連する前提ファイルが観測範囲にありません。実行可否は判定していません。',
+    action: '前提ファイルを変更せず、対象rootと前提ツールの確認結果を確認してください。',
     tone: 'attention'
   },
   MANUAL_PAK_STATE_COLLISION_CANDIDATE: {
     title: '同じManual PAKの状態候補が重なっています',
     description:
       '同じManual PAK名について、有効状態候補と無効状態候補が同時に観測されています。PalGuardはどちらを使用すべきか自動では判断しません。',
+    action: 'どちらを使うか自動で決めず、MOD候補一覧で対象ファイルの状態を確認してください。',
     tone: 'attention'
   },
   ORDER_CONSTRAINT_CYCLE: {
     title: '順序制約が循環しています',
     description: '順序制約が循環しており、相互に先行を要求する関係があるため、確定できる順序候補はありません。',
+    action: 'ロード順を変更せず、依存・競合の根拠で循環している関係を確認してください。',
     tone: 'problem'
   },
   AUTO_RECOMMENDATION_BLOCKED: {
     title: '自動の順序候補を停止しました',
     description: '順序制約の循環を確認したため、自動で順序を決めていません。',
+    action: '自動候補に従って変更せず、循環している関係の根拠を確認してください。',
     tone: 'problem'
   },
   LIMIT_EXCEEDED: {
     title: '観測上限に達しました',
     description: '一部の結果のみを表示しています。スキャンは成功扱いに変換されません。',
+    action: '表示された結果だけで判断せず、対象範囲を確認してから再スキャンしてください。',
     tone: 'attention'
   }
 }
@@ -185,12 +197,14 @@ function fallbackDiagnostic(code: string): Omit<PresentedDiagnostic, 'code'> {
     return {
       title: '一部の確認に失敗しました',
       description: '取得できた結果を表示しています。対象領域の一部は確認できませんでした。',
+      action: '取得できた結果だけで変更を判断せず、対象範囲を確認してから再スキャンしてください。',
       tone: 'attention'
     }
   }
   return {
     title: '追加の確認が必要です',
     description: 'この診断の意味をPalGuardはまだ説明できません。技術コードを保持しています。',
+    action: 'この診断だけを根拠に変更・削除せず、技術詳細を確認してください。',
     tone: 'info'
   }
 }
@@ -215,6 +229,30 @@ export function presentUnknownItemExplanation(
     unverified: ['ファイルの役割', '所有関係', '正常動作', '互換性'],
     evidenceNote: '観測されたパスや既存の根拠は技術詳細に保持しています。'
   }
+}
+
+export function presentInventoryItemMeaning(item: InventoryItem): string {
+  const meanings: Readonly<Record<string, string>> = {
+    recognized: '対応する候補として確認しました。',
+    'structurally-observed': '構造上の根拠を確認した候補です。',
+    malformed: '期待される構成と一致しない可能性があります。',
+    ambiguous: '複数の解釈があり、判定を保留しています。',
+    candidate: '候補として観測しましたが、確定判定ではありません。',
+    unknown: '種類や役割を現在の根拠だけでは特定できません。',
+    unsupported: '現在の対応範囲では確定できません。',
+    observed: '読み取り範囲で存在を観測しました。'
+  }
+  return meanings[item.validationState] ?? '現在の根拠から状態を確定できません。'
+}
+
+export function presentInventoryItemAction(
+  item: InventoryItem,
+  hasPreview: boolean
+): string {
+  if (item.technologyCandidate === 'manual-pak' && hasPreview) {
+    return '変更する場合は、下のPreviewで対象と変更内容を確認してください。'
+  }
+  return 'この結果だけを理由にファイルを変更・削除せず、詳細の根拠を確認してください。'
 }
 
 export function presentStatus(value: string): string {

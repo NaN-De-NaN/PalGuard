@@ -7,6 +7,8 @@ import {
   humanizeScanError,
   inventoryEmptyMessage,
   presentDiagnostic,
+  presentInventoryItemAction,
+  presentInventoryItemMeaning,
   presentRelationshipDirection,
   presentRelationshipEndpoint,
   presentRelationshipStateLabel,
@@ -503,6 +505,8 @@ function InventoryRow({
 }): JSX.Element {
   const itemDiagnostics = item.diagnostics.map(presentDiagnostic)
   const unknownExplanation = presentUnknownItemExplanation(item)
+  const itemMeaning = presentInventoryItemMeaning(item)
+  const itemAction = presentInventoryItemAction(item, canPreview)
   return (
     <li className="inventory-row">
       <div className="inventory-row-main">
@@ -526,19 +530,30 @@ function InventoryRow({
           </span>
         )}
       </div>
-      {unknownExplanation !== undefined && (
-        <div className="unknown-item-explanation">
-          <p>{unknownExplanation.description}</p>
-          <p>{unknownExplanation.boundary}</p>
-          <p>
-            <strong>今すること:</strong> {unknownExplanation.action}
-          </p>
-          <p>
-            <strong>まだ分からないこと:</strong> {unknownExplanation.unverified.join(' / ')}
-          </p>
-          <p className="unknown-item-evidence-note">{unknownExplanation.evidenceNote}</p>
-        </div>
-      )}
+      <div className="inventory-guidance">
+        <p>
+          <strong>結果:</strong>{' '}
+          {unknownExplanation === undefined ? presentStatus(item.validationState) : '未分類の候補'}
+        </p>
+        <p>
+          <strong>意味:</strong>{' '}
+          {unknownExplanation?.description ?? itemMeaning}
+        </p>
+        {unknownExplanation !== undefined && (
+          <p className="inventory-guidance-boundary">{unknownExplanation.boundary}</p>
+        )}
+        <p>
+          <strong>今すること:</strong> {unknownExplanation?.action ?? itemAction}
+        </p>
+        {unknownExplanation !== undefined && (
+          <>
+            <p>
+              <strong>まだ分からないこと:</strong> {unknownExplanation.unverified.join(' / ')}
+            </p>
+            <p className="unknown-item-evidence-note">{unknownExplanation.evidenceNote}</p>
+          </>
+        )}
+      </div>
       <code className="inventory-path">{item.relativePath}</code>
       {canPreview && (
         <button
@@ -643,11 +658,14 @@ function ManualPakBatchControls({
     <section className="manual-pak-batch" aria-labelledby="manual-pak-batch-title">
       <div className="section-heading">
         <div>
-          <p className="section-kicker">Manual PAK Batch V1</p>
+          <p className="section-kicker">Manual PAK 操作</p>
           <h3 id="manual-pak-batch-title">1件・複数件を安全に操作</h3>
         </div>
         <span className="inventory-result-count">対象 {eligibleItems.length}件</span>
       </div>
+      <p className="section-description">
+        ここから先は実際のMOD状態を変更する操作です。Previewと確認を行ってから実行します。
+      </p>
       <div className="manual-pak-batch-actions">
         <button
           className={`button ${action === 'disable' ? 'button-primary' : 'button-secondary'}`}
@@ -801,9 +819,14 @@ function DiagnosticCard({ code }: { readonly code: string }): JSX.Element {
         <span className="diagnostic-mark" aria-hidden="true">
           {diagnostic.tone === 'problem' ? '!' : diagnostic.tone === 'attention' ? '△' : 'i'}
         </span>
-        <strong>{diagnostic.title}</strong>
+        <strong>結果: {diagnostic.title}</strong>
       </div>
-      <p>{diagnostic.description}</p>
+      <p className="diagnostic-meaning">
+        <strong>意味:</strong> {diagnostic.description}
+      </p>
+      <p className="diagnostic-action">
+        <strong>今すること:</strong> {diagnostic.action}
+      </p>
       <code>{diagnostic.code}</code>
     </li>
   )
@@ -833,13 +856,10 @@ function RelationshipRow({
         </span>
       </div>
       <p className="relationship-conclusion">
-        {presentRelationshipSummaryConclusion(summary)}
+        <strong>結果:</strong> {presentRelationshipSummaryConclusion(summary)}
       </p>
       <p className="relationship-reason">
-        <strong>説明:</strong> {presentRelationshipSummaryAssessment(summary)}
-      </p>
-      <p className="relationship-unverified">
-        <strong>まだ分からないこと:</strong> {presentRelationshipSummaryUnverified(summary)}
+        <strong>意味:</strong> {presentRelationshipSummaryAssessment(summary)}
       </p>
       <p className="relationship-action">
         <strong>今すること:</strong>{' '}
@@ -849,6 +869,9 @@ function RelationshipRow({
             {line}
           </span>
         ))}
+      </p>
+      <p className="relationship-unverified">
+        <strong>まだ分からないこと:</strong> {presentRelationshipSummaryUnverified(summary)}
       </p>
       <details className="relationship-technical-details">
         <summary>▶ 技術詳細を見る ({summary.relationships.length}件)</summary>
@@ -1673,6 +1696,11 @@ function App(): JSX.Element {
     return counts
   }, [result])
   const isPartial = result !== undefined && (!result.complete || !result.inventory.complete)
+  const ue4ssRecoveryNeedsAttention =
+    ue4ssRecoveryState.kind === 'failure' ||
+    (ue4ssRecoveryState.kind === 'success' &&
+      ue4ssRecoveryState.response.status !== 'none' &&
+      ue4ssRecoveryState.response.status !== 'recovery-completed')
   const manualPakPlans = useMemo((): ReadonlyMap<string, ManualPakPlan> => {
     if (result === undefined) return new Map()
     return new Map(
@@ -1835,11 +1863,68 @@ function App(): JSX.Element {
               </div>
             </div>
 
+            <section className="scan-guidance" aria-labelledby="scan-guidance-title">
+              <div className="scan-guidance-heading">
+                <div>
+                  <p className="section-kicker">案内</p>
+                  <h2 id="scan-guidance-title">スキャン結果と次にやること</h2>
+                </div>
+                <span className="scan-guidance-badge">読み取り結果</span>
+              </div>
+              <p className="scan-guidance-intro">
+                今回の読み取り結果をまとめました。必要な項目だけ、下の案内から確認できます。
+              </p>
+              <div className="scan-guidance-status" aria-live="polite">
+                {isPartial && (
+                  <p className="scan-guidance-status-attention">
+                    <strong>要確認:</strong> 一部の確認に失敗しました。取得できた結果を表示しています。{' '}
+                    <a href="#diagnostics-title">確認ポイントを見る</a>
+                  </p>
+                )}
+                {ue4ssRecoveryNeedsAttention && (
+                  <p className="scan-guidance-status-attention">
+                    <strong>{ue4ssRecoveryState.kind === 'failure' ? '要確認' : '要対応'}:</strong>{' '}
+                    {ue4ssRecoveryState.kind === 'failure'
+                      ? 'UE4SSの更新状態を安全に確認できません。'
+                      : '未完了のUE4SS更新があります。'}{' '}
+                    <a href="#ue4ss-recovery-title">UE4SSの安全確認を見る</a>
+                  </p>
+                )}
+                {!isPartial && !ue4ssRecoveryNeedsAttention && diagnostics.length === 0 && (
+                  <p className="scan-guidance-status-clear">
+                    現在の読み取り範囲で追加の確認ポイントはありません。
+                  </p>
+                )}
+                {!isPartial && !ue4ssRecoveryNeedsAttention && diagnostics.length > 0 && (
+                  <p className="scan-guidance-status-attention">
+                    <strong>要確認:</strong> 確認ポイントがあります。{' '}
+                    <a href="#diagnostics-title">確認ポイントを見る</a>
+                  </p>
+                )}
+              </div>
+              <div className="scan-guidance-next">
+                <h3>次にやること</h3>
+                <nav aria-label="スキャン結果の主な確認先">
+                  <a className="button button-secondary" href="#inventory-title">
+                    MOD候補を確認する
+                  </a>
+                  <a className="button button-secondary" href="#diagnostics-title">
+                    確認ポイントを見る
+                  </a>
+                  <a className="button button-secondary" href="#relationships-title">
+                    依存・競合の根拠を見る
+                  </a>
+                </nav>
+              </div>
+            </section>
+
             <section className="report-export" aria-labelledby="report-export-title">
               <div>
                 <p className="section-kicker">レポート</p>
                 <h2 id="report-export-title">診断結果を保存</h2>
-                <p>現在表示している読み取り結果をPalGuardのreportsフォルダーへ保存します。</p>
+                <p className="section-description">
+                  現在表示している読み取り結果を、あとで見返せるファイルとして保存します。
+                </p>
               </div>
               <div className="report-export-actions">
                 <button
@@ -1884,16 +1969,19 @@ function App(): JSX.Element {
               <div className="section-heading">
                 <div>
                   <p className="section-kicker">概要</p>
-                  <h2 id="summary-title">見つかった候補</h2>
+                  <h2 id="summary-title">スキャン結果の概要</h2>
                 </div>
                 <span className={`result-state ${isPartial ? 'result-state-partial' : ''}`}>
                   {isPartial ? '部分結果' : '確認完了'}
                 </span>
               </div>
+              <p className="section-description">
+                PalGuardが今回見つけたMODや関連ファイルの候補数です。ここでは全体像を確認できます。
+              </p>
               <div className="summary-grid">
                 <div className="summary-total">
                   <strong>{result.inventory.items.length}</strong>
-                  <span>Inventory total</span>
+                  <span>候補 合計</span>
                 </div>
                 {technologies.map((technology) => (
                   <div className="summary-stat" key={technology}>
@@ -1907,10 +1995,16 @@ function App(): JSX.Element {
             <section className="prerequisite-section ue4ss-recovery-section" aria-labelledby="ue4ss-recovery-title">
               <div className="section-heading">
                 <div>
-                  <p className="section-kicker">UE4SS transaction safety</p>
+                  <p className="section-kicker">UE4SSの安全確認</p>
                   <h2 id="ue4ss-recovery-title">未完了のUE4SS更新</h2>
                 </div>
               </div>
+              <p className="section-description">
+                UE4SSの更新が途中で止まっていないか確認する場所です。{ue4ssRecoveryState.kind === 'success' &&
+                  ue4ssRecoveryState.response.status === 'none'
+                  ? '未完了の更新がなければ、通常ここで操作する必要はありません。'
+                  : '表示された状態と技術詳細を確認してから判断してください。'}
+              </p>
               {ue4ssRecoveryState.kind === 'loading' && (
                 <p className="prerequisite-note">未完了のUE4SS更新を確認しています…</p>
               )}
@@ -2005,7 +2099,7 @@ function App(): JSX.Element {
             <section className="prerequisite-section" aria-labelledby="prerequisite-title">
               <div className="section-heading">
                 <div>
-                  <p className="section-kicker">PM-12C</p>
+                  <p className="section-kicker">前提ツール</p>
                   <h2 id="prerequisite-title">前提ツール</h2>
                 </div>
                 <button
@@ -2019,6 +2113,9 @@ function App(): JSX.Element {
                   {prerequisiteState.kind === 'loading' ? '確認中…' : '最新版を確認'}
                 </button>
               </div>
+              <p className="section-description">
+                MODの動作に関係するUE4SSやPalSchemaなどの状態を確認します。「不明」は故障を意味せず、PalGuardが確定できていない状態です。
+              </p>
               {prerequisiteState.kind === 'idle' || prerequisiteState.kind === 'loading' ? (
                 <p className="prerequisite-note">
                   {prerequisiteState.kind === 'loading'
@@ -2749,16 +2846,19 @@ function App(): JSX.Element {
               <div className="section-heading">
                 <div>
                   <p className="section-kicker">確認ポイント</p>
-                  <h2 id="diagnostics-title">Diagnostics</h2>
+                  <h2 id="diagnostics-title">確認ポイント</h2>
                 </div>
                 <span
                   className={`diagnostic-count ${diagnostics.length === 0 ? 'diagnostic-count-clear' : ''}`}
                 >
-                  {diagnostics.length === 0 ? '問題候補なし' : `${diagnostics.length}件`}
+                  {diagnostics.length === 0 ? '追加の確認ポイントなし' : `${diagnostics.length}件`}
                 </span>
               </div>
+              <p className="section-description">
+                今回のスキャンで、人が確認した方がよい情報をまとめています。自動修正は行いません。
+              </p>
               {diagnostics.length === 0 ? (
-                <p className="section-clear">現在の読み取り範囲で追加の診断はありません。</p>
+                <p className="section-clear">現在の読み取り範囲で追加の確認ポイントはありません。</p>
               ) : (
                 <ul className="diagnostic-list">
                   {diagnostics.map((diagnostic) => (
@@ -2771,13 +2871,16 @@ function App(): JSX.Element {
             <section className="relationships-section" aria-labelledby="relationships-title">
               <div className="section-heading">
                 <div>
-                  <p className="section-kicker">Evidence</p>
+                  <p className="section-kicker">根拠情報</p>
                   <h2 id="relationships-title">依存・競合の根拠</h2>
                 </div>
                 <span className="relationship-count">
                   {relationshipSummaries.length}件 / 根拠 {result.inventory.relationships.length}件
                 </span>
               </div>
+              <p className="section-description">
+                MOD同士に関係がある可能性を示す観測情報です。表示が0件でも「依存・競合なし」とは断定できません。
+              </p>
               {result.inventory.relationships.length === 0 ? (
                 <p className="section-clear">
                   関係が表示されていないことは、依存関係や競合が存在しないことを意味しません。
@@ -2802,20 +2905,23 @@ function App(): JSX.Element {
               <section className="load-order-section" aria-labelledby="load-order-title">
                 <div className="section-heading">
                   <div>
-                    <p className="section-kicker">Recommendation</p>
+                    <p className="section-kicker">ロード順</p>
                     <h2 id="load-order-title">ロード順診断</h2>
                   </div>
                   <span className="relationship-count">
                     {loadOrderAnalysis.hardConstraints.length}件の制約
                   </span>
                 </div>
+                <p className="section-description">
+                  確認できた根拠からロード順に関する候補を表示します。未検証の勝者や安全な順序を自動確定しません。
+                </p>
                 <p className="load-order-status">
-                  状態: <strong>未確認</strong>
+                  <strong>結果:</strong> 状態は未確認
                   <br />
                   現在の実ロード順: <strong>未観測</strong>
                 </p>
                 <p className="load-order-warning">
-                  現在の証拠だけではロード順の良否を判定できません。
+                  <strong>意味:</strong> 現在の証拠だけではロード順の良否を判定できません。
                 </p>
                 <p className="relationship-action load-order-action">
                   <strong>今すること:</strong> この診断だけを根拠にロード順を変更しないでください。
@@ -2860,7 +2966,12 @@ function App(): JSX.Element {
                                 確認済み
                               </span>
                             </div>
-                            <p className="relationship-reason">明示された順序方向の候補です。</p>
+                            <p className="relationship-reason">
+                              <strong>意味:</strong> 明示された順序方向の候補です。
+                            </p>
+                            <p className="relationship-action">
+                              <strong>今すること:</strong> この候補だけを根拠にロード順を変更せず、技術詳細を確認してください。
+                            </p>
                             {relationship !== undefined && (
                               <details className="relationship-technical-details">
                                 <summary>▶ 技術詳細を見る</summary>
@@ -2962,14 +3073,17 @@ function App(): JSX.Element {
             <section className="inventory-section" aria-labelledby="inventory-title">
               <div className="section-heading inventory-heading">
                 <div>
-                  <p className="section-kicker">Inventory</p>
+                  <p className="section-kicker">検出結果</p>
                   <h2 id="inventory-title">MOD候補一覧</h2>
                 </div>
                 <span className="inventory-result-count">
                   {filteredItems.length} / {result.inventory.items.length}
                 </span>
               </div>
-              <div className="inventory-controls" aria-label="Inventoryの絞り込み">
+              <p className="section-description">
+                PalGuardが今回検出したMOD・関連ファイル候補です。各項目の詳細から、検出根拠や現在の状態を確認できます。
+              </p>
+              <div className="inventory-controls" aria-label="検出結果の絞り込み">
                 <label className="search-field">
                   <span>検索</span>
                   <input
@@ -3003,8 +3117,11 @@ function App(): JSX.Element {
                 </label>
               </div>
               <section className="manual-pak-install" aria-labelledby="manual-pak-install-title">
-                <p className="section-kicker">Single Manual PAK Install</p>
+                <p className="section-kicker">Manual PAK 操作</p>
                 <h3 id="manual-pak-install-title">Manual PAKを選択してインストール</h3>
+                <p className="section-description">
+                  ここから先は実際のMOD状態を変更する操作です。Previewと確認を行ってから実行します。
+                </p>
                 <div className="manual-pak-install-actions">
                   <button
                     className="button button-secondary"
@@ -3118,8 +3235,11 @@ function App(): JSX.Element {
                 )}
               </section>
               <section className="manual-pak-install" aria-labelledby="manual-pak-batch-install-title">
-                <p className="section-kicker">PM-14 Batch Manual PAK Install</p>
+                <p className="section-kicker">Manual PAK 操作（複数）</p>
                 <h3 id="manual-pak-batch-install-title">複数のManual PAKを一括インストール</h3>
+                <p className="section-description">
+                  複数のファイルをまとめて変更する操作です。対象とPreviewを確認してから実行します。
+                </p>
                 <ManualPakTargetRoot root={candidateRoot} />
                 <div className="manual-pak-install-actions">
                   <button
@@ -3203,8 +3323,11 @@ function App(): JSX.Element {
                 )}
               </section>
               <section className="manual-pak-install" aria-labelledby="manual-pak-batch-uninstall-title">
-                <p className="section-kicker">PM-15 Batch Manual PAK Uninstall</p>
+                <p className="section-kicker">Manual PAK 操作（管理済み対象）</p>
                 <h3 id="manual-pak-batch-uninstall-title">PalGuard管理済みManual PAKを一括アンインストール</h3>
+                <p className="section-description">
+                  PalGuardが管理済みと確認できた対象だけを扱います。Previewと明示的な確認なしには変更しません。
+                </p>
                 <p className="manual-pak-plan-safety">
                   選択できるのは、この画面で確認できるPM-12A/PM-14 committed provenanceだけです。
                   inventory・ファイル名・.pak.disabledは削除権限になりません。
@@ -3407,6 +3530,9 @@ function App(): JSX.Element {
               {recentManualPakOperations.length > 0 && (
                 <section className="recent-operations" aria-labelledby="recent-operations-title">
                   <h3 id="recent-operations-title">最近の操作</h3>
+                  <p className="section-description">
+                    この画面で最近行ったManual PAK操作の記録です。完了や状態を振り返るために使います。
+                  </p>
                   <ul>
                     {recentManualPakOperations.map((operation, index) => (
                       <li key={`${operation.time}-${operation.direction}-${index}`}>

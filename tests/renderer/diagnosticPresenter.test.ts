@@ -4,6 +4,9 @@ import {
   collectDiagnostics,
   humanizeScanError,
   inventoryEmptyMessage,
+  presentDiagnostic,
+  presentInventoryItemAction,
+  presentInventoryItemMeaning,
   presentInventoryItemName,
   presentRelationshipConclusion,
   presentRelationshipDirection,
@@ -56,6 +59,54 @@ test('presents all important diagnostic states without dropping technical codes'
   assert.ok(diagnostics.some((diagnostic) => diagnostic.description.includes('Workshop')))
   assert.ok(
     diagnostics.some((diagnostic) => diagnostic.code === 'MANUAL_PAK_STATE_COLLISION_CANDIDATE')
+  )
+})
+
+test('gives every diagnostic a read-only next action for the result card', () => {
+  const codes = [
+    'AMBIGUOUS',
+    'DUPLICATE_LOADER_CANDIDATE',
+    'MALFORMED_LAYOUT',
+    'WORKSHOP_REAL_PATH_REQUIRES_NEW_READ_SCOPE',
+    'WORKSHOP_EXTERNAL_SCOPE_UNAVAILABLE',
+    'UNKNOWN',
+    'MISSING_PREREQUISITE_CANDIDATE',
+    'MANUAL_PAK_STATE_COLLISION_CANDIDATE',
+    'ORDER_CONSTRAINT_CYCLE',
+    'AUTO_RECOMMENDATION_BLOCKED',
+    'LIMIT_EXCEEDED',
+    'DETECTOR_AREA_INCOMPLETE:workshop'
+  ]
+
+  for (const code of codes) {
+    const diagnostic = presentDiagnostic(code)
+    assert.ok(diagnostic.title.length > 0)
+    assert.ok(diagnostic.description.length > 0)
+    assert.ok(diagnostic.action.length > 0)
+    assert.doesNotMatch(
+      diagnostic.action,
+      /削除してください|変更してください|無効化してください|有効化してください|再インストールしてください/
+    )
+  }
+})
+
+test('gives inventory results a meaning and a bounded next action', () => {
+  const item = {
+    id: 'pak:example',
+    technologyCandidate: 'manual-pak',
+    relativePath: 'Pal\\Content\\Paks\\Example.pak',
+    kind: 'file',
+    validationState: 'recognized',
+    evidenceSummary: 'observed',
+    diagnostics: []
+  } as const
+
+  assert.match(presentInventoryItemMeaning(item), /候補として確認/)
+  assert.match(presentInventoryItemAction(item, true), /Preview/)
+  assert.match(presentInventoryItemAction(item, false), /変更・削除せず/)
+  assert.doesNotMatch(
+    presentInventoryItemAction(item, false),
+    /削除してください|変更してください|無効化してください|有効化してください/
   )
 })
 
