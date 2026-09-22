@@ -1766,10 +1766,11 @@ async fn assess_ue4ss_management_command(
     request: PrerequisiteCheckRequest,
 ) -> Result<ue4ss_management::Ue4ssManagementAssessment, String> {
     let scan = scan_steam_client(ScanRequest {
-        candidate_root: request.candidate_root,
+        candidate_root: request.candidate_root.clone(),
     })?;
     let installed_palschema = prerequisite::installed_palschema_evidence(&scan.inventory);
     let installed_ue4ss = prerequisite::installed_ue4ss_evidence(&scan.inventory);
+    let package_install_base = resolve_ue4ss_package_install_base(&request.candidate_root)?;
     let releases = prerequisite::list_palschema_releases()
         .await
         .unwrap_or_default();
@@ -1781,6 +1782,14 @@ async fn assess_ue4ss_management_command(
         Err(error) => Err(format!("OFFICIAL_RUNTIME_PACKAGE_UNKNOWN:{error}")),
     };
     let package = package_result.unwrap_or_else(|error| ue4ss_management::unknown_package(error));
+    let installed_ue4ss = ue4ss_management::refine_installed_version_evidence(
+        &scan.inventory,
+        &bounded_observations(&scan.observations),
+        scan.complete,
+        Some(&package_install_base),
+        installed_ue4ss,
+        &package,
+    );
     Ok(ue4ss_management::assess(
         &scan.inventory,
         &bounded_observations(&scan.observations),
@@ -1802,9 +1811,18 @@ async fn build_ue4ss_update_plan(
     };
     validate_request(&scan_request)?;
     let scan = scan_steam_client(scan_request)?;
-    let installed_ue4ss = prerequisite::installed_ue4ss_evidence(&scan.inventory);
+    let installed_ue4ss_raw = prerequisite::installed_ue4ss_evidence(&scan.inventory);
+    let package_install_base = resolve_ue4ss_package_install_base(&request.candidate_root)?;
     let package_unknown = ue4ss_management::unknown_package(
         "OFFICIAL_UE4SS_TARGET_UNKNOWN: exact target package has not been inspected",
+    );
+    let installed_ue4ss_unknown = ue4ss_management::refine_installed_version_evidence(
+        &scan.inventory,
+        &bounded_observations(&scan.observations),
+        scan.complete,
+        Some(&package_install_base),
+        installed_ue4ss_raw.clone(),
+        &package_unknown,
     );
     let releases = match prerequisite::list_palschema_releases().await {
         Ok(releases) => releases,
@@ -1812,13 +1830,13 @@ async fn build_ue4ss_update_plan(
             let assessment = ue4ss_management::assess(
                 &scan.inventory,
                 &bounded_observations(&scan.observations),
-                installed_ue4ss.clone(),
+                installed_ue4ss_unknown.clone(),
                 None,
                 package_unknown,
             );
             return Ok(ue4ss_management::blocked_update_plan(
                 &request.candidate_root,
-                installed_ue4ss,
+                installed_ue4ss_unknown,
                 assessment,
                 "TARGET_PALSCHEMA_RELEASE_UNKNOWN",
             ));
@@ -1833,13 +1851,13 @@ async fn build_ue4ss_update_plan(
             let assessment = ue4ss_management::assess(
                 &scan.inventory,
                 &bounded_observations(&scan.observations),
-                installed_ue4ss.clone(),
+                installed_ue4ss_unknown.clone(),
                 None,
                 package_unknown,
             );
             return Ok(ue4ss_management::blocked_update_plan(
                 &request.candidate_root,
-                installed_ue4ss,
+                installed_ue4ss_unknown,
                 assessment,
                 blocker,
             ));
@@ -1857,6 +1875,14 @@ async fn build_ue4ss_update_plan(
                 ue4ss_management::unknown_package(format!("OFFICIAL_UE4SS_TARGET_UNKNOWN:{error}"))
             }
         };
+    let installed_ue4ss = ue4ss_management::refine_installed_version_evidence(
+        &scan.inventory,
+        &bounded_observations(&scan.observations),
+        scan.complete,
+        Some(&package_install_base),
+        installed_ue4ss_raw,
+        &package,
+    );
     let assessment = ue4ss_management::assess(
         &scan.inventory,
         &bounded_observations(&scan.observations),
@@ -1869,9 +1895,6 @@ async fn build_ue4ss_update_plan(
     } else {
         PathBuf::from(&request.candidate_root)
     };
-    let package_install_base =
-        validate_directory_chain(&root, Path::new(UE4SS_PACKAGE_INSTALL_BASE))
-            .map_err(|error| error.to_string())?;
     let root_identity = if request.candidate_root == MVP1_FIXTURE_LOCATOR {
         Some(format!("synthetic-root:{}", root.display()))
     } else {

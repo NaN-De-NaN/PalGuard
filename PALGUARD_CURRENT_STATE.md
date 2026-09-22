@@ -10,7 +10,7 @@
 ## 1. Current Decision
 
 ```text
-Current Track: PM22_SCAN_RESULT_ACTION_GUIDANCE_PASS / PM-22 CLOSED
+Current Track: PM24_UE4SS_INSTALLED_VERSION_EVIDENCE_PASS / PM-24 CLOSED
 Desktop Shell Decision: TAURI_2
 MVP Support Strategy: CURRENT_MAINTAINER_PC_FIRST
 Static Containment: ACTIVE_WITH_PM11_PM12A_PM12B_PM13_PM14_PM15_BOUNDED_WRITE / PM19_SYNTHETIC_RECOVERY / PM20_REAL_UE4SS_APPLY_PROOF
@@ -735,6 +735,50 @@ Human UI Review: PASS
 ```
 
 PM-23は新しい分類エンジンや診断・relationship semanticsを追加せず、既存のrelationship stateとitem diagnosticsだけでScan結果の初期表示密度を調整した。検索・技術filter・注意のみの利用時は、ユーザーが指定したfiltered resultを折りたたみ内へ隠さず直接表示する。
+
+## 3K-D. PM-24 — PALGUARD_UE4SS_INSTALLED_VERSION_EVIDENCE
+
+```text
+Result: PASS / CLOSED
+
+Implementation:
+- verified official package identity FILE set is compared against current files
+- current size and SHA-256 exact match are both required
+- complete match only -> VERSION_KNOWN / official release tag
+- missing, mismatch, hash/read failure, incomplete scan, or ambiguous root -> DETECTED_VERSION_UNKNOWN
+- protected mutable/user content and runtime evidence are excluded from version identity
+- ownership and apply authority remain unchanged
+
+Official Package:
+VERIFIED / UE4SS-Palworld-g2281fa31.zip
+
+Validation:
+- Focused Rust: 23/23 PASS
+- Containment: 17/17 PASS
+- cargo check: PASS
+- rustfmt: PASS
+- git diff --check: PASS
+- Full Rust: 283 PASS / 1 ignored / 1 unrelated host-runtime failure
+
+Human Review:
+PASS
+Real environment: UE4SS detected; official package verified; duplicate/ambiguous UE4SS root kept installed version at DETECTED_VERSION_UNKNOWN
+Management source: EXTERNAL_OR_UNKNOWN
+Ownership: NOT_GRANTED
+Apply authority: NOT_GRANTED
+Automatic apply: NONE
+Real exact VERSION_KNOWN match: NOT PROVEN
+
+Safety:
+Real Palworld Writes: 0
+Save/User-data Writes: 0
+MOD mutation: 0
+UE4SS Apply: 0
+Ownership: NOT_GRANTED
+Apply Authority: NOT_GRANTED
+```
+
+PM-24 proves the exact-package VERSION_KNOWN path through machine tests and proves the real environment's duplicate/ambiguous-root fail-closed path through Human Review. The real environment must not be recorded as having proven installed version `2281fa31`.
 
 ## 3L. PM-17 — Prerequisite Update UX Integration
 

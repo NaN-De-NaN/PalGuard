@@ -4,14 +4,14 @@
 //! does not create ownership, adoption, update, delete, replace, or rename
 //! authority for any UE4SS path.
 
-use crate::inventory::{BoundedObservation, InventoryResult};
+use crate::inventory::{BoundedObservation, DetectorStatus, InventoryResult};
 use crate::palschema_transaction::{self, PackageEntry};
 use crate::prerequisite::{
     InstalledVersionEvidence, PalSchemaReleaseEvidence, Ue4ssRuntimeAcquisition,
 };
 use serde::Serialize;
 use std::collections::{BTreeMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const SCHEMA: &str = "palguard.pm12g.ue4ss-management-assessment.v1";
 const UPDATE_PLAN_SCHEMA: &str = "palguard.pm12h.ue4ss-update-plan.v1";
@@ -113,6 +113,170 @@ pub(crate) fn unknown_package(error: impl Into<String>) -> Ue4ssOfficialPackageE
         members: Vec::new(),
         error: Some(error.into()),
     }
+}
+
+/// Refine detector-derived UE4SS identity only from a fresh exact comparison
+/// with the verified official runtime package.  This remains evidence-only:
+/// the returned identity never grants ownership or mutation authority.
+pub(crate) fn refine_installed_version_evidence(
+    inventory: &InventoryResult,
+    observations: &[BoundedObservation],
+    scan_complete: bool,
+    package_install_base: Option<&Path>,
+    installed: InstalledVersionEvidence,
+    official_package: &Ue4ssOfficialPackageEvidence,
+) -> InstalledVersionEvidence {
+    if installed.state == "NOT_DETECTED" {
+        return installed;
+    }
+
+    let unknown = || InstalledVersionEvidence {
+        state: "DETECTED_VERSION_UNKNOWN".to_owned(),
+        version: None,
+        evidence: {
+            let mut evidence = installed.evidence.clone();
+            evidence.push(
+                "Exact verified official runtime package identity was not proven; installed UE4SS version remains unknown."
+                    .to_owned(),
+            );
+            evidence
+        },
+    };
+
+    let Some(package_install_base) = package_install_base else {
+        return unknown();
+    };
+    if !scan_complete || !inventory.complete || !single_unambiguous_ue4ss_root(inventory) {
+        return unknown();
+    }
+    let Some(tag) = verified_official_package_tag(official_package) else {
+        return unknown();
+    };
+
+    let mut identity_members = Vec::new();
+    let mut seen_members = HashSet::new();
+    for member in &official_package.members {
+        let Some(relative) = safe_member_path(&member.relative_path) else {
+            return unknown();
+        };
+        if !seen_members.insert(relative.clone())
+            || !matches!(member.entry_type.as_str(), "FILE" | "DIRECTORY")
+        {
+            return unknown();
+        }
+        if member.entry_type == "FILE" {
+            if !valid_digest(&member.sha256) {
+                return unknown();
+            }
+            if !is_protected(&relative) && !is_current_runtime_relative("", &relative) {
+                identity_members.push((relative, member));
+            }
+        }
+    }
+    if identity_members.is_empty() {
+        return unknown();
+    }
+
+    let mut observed_counts = BTreeMap::<String, usize>::new();
+    for observation in observations
+        .iter()
+        .filter(|observation| observation.status == "observed" && observation.kind != "directory")
+    {
+        *observed_counts
+            .entry(normalize(&observation.relative_path))
+            .or_default() += 1;
+    }
+
+    for (relative, member) in &identity_members {
+        let expected_observation = normalize(&format!("{LEGACY_UE4SS_ROOT}\\{relative}"));
+        if observed_counts.get(&expected_observation) != Some(&1) {
+            return unknown();
+        }
+        let Some(observation) = observations.iter().find(|observation| {
+            observation.status == "observed"
+                && observation.kind != "directory"
+                && normalize(&observation.relative_path) == expected_observation
+        }) else {
+            return unknown();
+        };
+        if observation.byte_size != member.uncompressed_size {
+            return unknown();
+        }
+        let path = package_install_base.join(path_from_member(relative));
+        let Ok((size, digest)) = crate::transaction::read_only_file_digest(&path) else {
+            return unknown();
+        };
+        if size != observation.byte_size || size != member.uncompressed_size {
+            return unknown();
+        }
+        if !digest.eq_ignore_ascii_case(&member.sha256) {
+            return unknown();
+        }
+    }
+
+    InstalledVersionEvidence {
+        state: "VERSION_KNOWN".to_owned(),
+        version: Some(tag.to_owned()),
+        evidence: vec![
+            "Exact official runtime package match.".to_owned(),
+            format!("Official package: Okaetsu/RE-UE4SS release tag {tag}."),
+            format!("Matched identity file count: {}.", identity_members.len()),
+            "Protected mutable/user content and runtime evidence were excluded from identity."
+                .to_owned(),
+            "Installed build evidence does not grant ownership or mutation authority.".to_owned(),
+        ],
+    }
+}
+
+fn single_unambiguous_ue4ss_root(inventory: &InventoryResult) -> bool {
+    let roots = inventory
+        .items
+        .iter()
+        .filter(|item| item.technology_candidate == "ue4ss")
+        .map(|item| normalize(&item.relative_path))
+        .collect::<Vec<_>>();
+    let Some(detector) = inventory
+        .detectors
+        .iter()
+        .find(|detector| detector.detector == "ue4ss")
+    else {
+        return false;
+    };
+    roots.len() == 1
+        && matches!(roots[0].as_str(), CURRENT_UE4SS_ROOT | LEGACY_UE4SS_ROOT)
+        && safe_member_path(&roots[0]).is_some()
+        && detector.status == DetectorStatus::Complete
+        && detector.diagnostics.iter().all(|diagnostic| {
+            diagnostic != "AMBIGUOUS" && diagnostic != "DUPLICATE_LOADER_CANDIDATE"
+        })
+        && !inventory.diagnostics.iter().any(|diagnostic| {
+            diagnostic == "AMBIGUOUS" || diagnostic == "DUPLICATE_LOADER_CANDIDATE"
+        })
+}
+
+fn verified_official_package_tag(package: &Ue4ssOfficialPackageEvidence) -> Option<&str> {
+    (package.status == "VERIFIED"
+        && package.repository == "Okaetsu/RE-UE4SS"
+        && package.release_id.is_some_and(|value| value != 0)
+        && package.asset_id.is_some_and(|value| value != 0)
+        && package
+            .asset_name
+            .as_deref()
+            .is_some_and(|value| !value.is_empty())
+        && package.error.is_none()
+        && package.archive_sha256.as_deref().is_some_and(valid_digest))
+    .then_some(())
+    .and_then(|_| package.tag.as_deref())
+    .filter(|tag| valid_identity(tag))
+}
+
+fn path_from_member(relative: &str) -> PathBuf {
+    relative
+        .split('\\')
+        .fold(PathBuf::new(), |mut path, component| {
+            path.push(component);
+            path
+        })
 }
 
 /// Select a target only when the installed/identified PalSchema identity maps
@@ -1407,6 +1571,214 @@ mod tests {
         file.write_all(bytes).expect("synthetic test bytes");
     }
 
+    fn exact_identity_fixture() -> (
+        std::path::PathBuf,
+        InventoryResult,
+        Vec<BoundedObservation>,
+        Ue4ssOfficialPackageEvidence,
+    ) {
+        let root = std::env::temp_dir().join(format!(
+            "palguard-pm24-exact-identity-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock")
+                .as_nanos()
+        ));
+        let install_base = root.join("Pal/Binaries/Win64/ue4ss");
+        fs::create_dir_all(&install_base).expect("synthetic UE4SS install root");
+        write_test_file(&install_base.join("UE4SS.dll"), b"core");
+        write_test_file(&install_base.join("runtime.dll"), b"runtime");
+        write_test_file(&install_base.join("UE4SS-settings.ini"), b"user override");
+        write_test_file(&install_base.join("UE4SS.log"), b"runtime log");
+
+        let observations = vec![
+            BoundedObservation {
+                relative_path: "Pal\\Binaries\\Win64\\ue4ss".to_owned(),
+                kind: "directory".to_owned(),
+                status: "observed".to_owned(),
+                area: "binaries-win64".to_owned(),
+                byte_size: 0,
+            },
+            BoundedObservation {
+                relative_path: "Pal\\Binaries\\Win64\\ue4ss\\UE4SS.dll".to_owned(),
+                kind: "native-loader".to_owned(),
+                status: "observed".to_owned(),
+                area: "binaries-win64".to_owned(),
+                byte_size: 4,
+            },
+            BoundedObservation {
+                relative_path: "Pal\\Binaries\\Win64\\ue4ss\\runtime.dll".to_owned(),
+                kind: "native-loader".to_owned(),
+                status: "observed".to_owned(),
+                area: "binaries-win64".to_owned(),
+                byte_size: 7,
+            },
+            BoundedObservation {
+                relative_path: "Pal\\Binaries\\Win64\\ue4ss\\UE4SS-settings.ini".to_owned(),
+                kind: "file".to_owned(),
+                status: "observed".to_owned(),
+                area: "binaries-win64".to_owned(),
+                byte_size: 12,
+            },
+            BoundedObservation {
+                relative_path: "Pal\\Binaries\\Win64\\ue4ss\\UE4SS.log".to_owned(),
+                kind: "file".to_owned(),
+                status: "observed".to_owned(),
+                area: "binaries-win64".to_owned(),
+                byte_size: 11,
+            },
+        ];
+        let package = package_with_members(vec![
+            member("ue4ss\\UE4SS.dll", b"core"),
+            member("ue4ss\\runtime.dll", b"runtime"),
+            member("ue4ss\\UE4SS-settings.ini", b"official default"),
+            member("ue4ss\\UE4SS.log", b"official log"),
+        ]);
+        let inventory = inventory("Pal\\Binaries\\Win64\\ue4ss", Vec::new());
+        (root, inventory, observations, package)
+    }
+
+    fn refine_fixture(
+        root: &std::path::Path,
+        inventory: &InventoryResult,
+        observations: &[BoundedObservation],
+        package: &Ue4ssOfficialPackageEvidence,
+    ) -> InstalledVersionEvidence {
+        refine_installed_version_evidence(
+            inventory,
+            observations,
+            true,
+            Some(&root.join("Pal/Binaries/Win64")),
+            installed("DETECTED_VERSION_UNKNOWN", None),
+            package,
+        )
+    }
+
+    #[test]
+    fn exact_package_match_proves_version_and_excludes_mutable_runtime_content() {
+        let (root, inventory, observations, package) = exact_identity_fixture();
+        let evidence = refine_fixture(&root, &inventory, &observations, &package);
+        assert_eq!(evidence.state, "VERSION_KNOWN");
+        assert_eq!(evidence.version.as_deref(), Some("2281fa31"));
+        assert!(evidence
+            .evidence
+            .iter()
+            .any(|value| value.contains("Exact official runtime package match")));
+        assert!(evidence
+            .evidence
+            .iter()
+            .any(|value| value.contains("Protected mutable/user content")));
+    }
+
+    #[test]
+    fn exact_identity_mismatch_missing_or_read_failure_fails_closed() {
+        let cases = ["mismatch", "missing", "read-failure"];
+        for case in cases {
+            let (root, inventory, mut observations, mut package) = exact_identity_fixture();
+            let file = root.join("Pal/Binaries/Win64/ue4ss/UE4SS.dll");
+            match case {
+                "mismatch" => write_test_file(&file, b"changed"),
+                "missing" => {
+                    package
+                        .members
+                        .push(member("ue4ss\\missing.dll", b"missing"));
+                }
+                "read-failure" => {
+                    let broken = root.join("Pal/Binaries/Win64/ue4ss/broken.dll");
+                    fs::create_dir(&broken).expect("synthetic unreadable identity directory");
+                    package.members.push(member("ue4ss\\broken.dll", b""));
+                    observations.push(BoundedObservation {
+                        relative_path: "Pal\\Binaries\\Win64\\ue4ss\\broken.dll".to_owned(),
+                        kind: "file".to_owned(),
+                        status: "observed".to_owned(),
+                        area: "binaries-win64".to_owned(),
+                        byte_size: 0,
+                    });
+                }
+                _ => unreachable!(),
+            }
+            let evidence = refine_fixture(&root, &inventory, &observations, &package);
+            assert_eq!(evidence.state, "DETECTED_VERSION_UNKNOWN", "case={case}");
+            assert_eq!(evidence.version, None, "case={case}");
+        }
+    }
+
+    #[test]
+    fn incomplete_or_ambiguous_ue4ss_detection_fails_closed() {
+        let (root, mut inventory, observations, package) = exact_identity_fixture();
+        inventory.complete = false;
+        assert_eq!(
+            refine_fixture(&root, &inventory, &observations, &package).state,
+            "DETECTED_VERSION_UNKNOWN"
+        );
+
+        inventory.complete = true;
+        inventory.items.push(InventoryItem {
+            id: "ue4ss:ambiguous".to_owned(),
+            technology_candidate: "ue4ss".to_owned(),
+            relative_path: "Pal\\Binaries\\Win64".to_owned(),
+            kind: "directory".to_owned(),
+            validation_state: "candidate".to_owned(),
+            evidence_summary: "layout".to_owned(),
+            diagnostics: Vec::new(),
+        });
+        assert_eq!(
+            refine_fixture(&root, &inventory, &observations, &package).state,
+            "DETECTED_VERSION_UNKNOWN"
+        );
+
+        let unavailable = unknown_package("official package unavailable");
+        assert_eq!(
+            refine_fixture(&root, &inventory, &observations, &unavailable).state,
+            "DETECTED_VERSION_UNKNOWN"
+        );
+        let mut unsafe_package = package.clone();
+        unsafe_package.members[0].relative_path = "..\\UE4SS.dll".to_owned();
+        assert_eq!(
+            refine_fixture(&root, &inventory, &observations, &unsafe_package).state,
+            "DETECTED_VERSION_UNKNOWN"
+        );
+    }
+
+    #[test]
+    fn known_version_preserves_authority_ceiling_and_target_comparison_semantics() {
+        let (root, inventory, observations, package) = exact_identity_fixture();
+        let known = refine_fixture(&root, &inventory, &observations, &package);
+        let assessment = assess(
+            &inventory,
+            &observations,
+            known.clone(),
+            Some("2281fa31".to_owned()),
+            package,
+        );
+        assert_eq!(assessment.target_status, "MATCH");
+        assert_eq!(assessment.ownership, "NOT_GRANTED");
+        assert_eq!(assessment.apply_authority, "NOT_GRANTED");
+        assert_eq!(assessment.real_environment_writes, 0);
+        assert_eq!(
+            target_status(
+                &Some("2281fa31".to_owned()),
+                &installed("VERSION_KNOWN", Some("2281fa31"))
+            ),
+            "MATCH"
+        );
+        assert_eq!(
+            target_status(
+                &Some("2281fa31".to_owned()),
+                &installed("VERSION_KNOWN", Some("other"))
+            ),
+            "CHANGE_REQUIRED"
+        );
+        assert_eq!(
+            target_status(
+                &Some("2281fa31".to_owned()),
+                &installed("DETECTED_VERSION_UNKNOWN", None)
+            ),
+            "UNKNOWN"
+        );
+    }
+
     #[test]
     fn package_coordinates_are_root_independent_and_preserve_nested_members() {
         let root = std::env::temp_dir().join(format!(
@@ -1523,17 +1895,20 @@ mod tests {
             .iter()
             .any(|path| path.eq_ignore_ascii_case("dwmapi.dll")));
 
-        fs::remove_file(win64.join("dwmapi.dll")).expect("remove synthetic proxy");
         let absent_observations = observations
             .iter()
             .filter(|observation| !observation.relative_path.ends_with("dwmapi.dll"))
             .cloned()
             .collect::<Vec<_>>();
+        let absent_win64 = root.join("absent/Pal/Binaries/Win64");
+        fs::create_dir_all(absent_win64.join("ue4ss"))
+            .expect("synthetic absent-proxy install root");
+        write_test_file(&absent_win64.join("ue4ss/UE4SS.dll"), b"old core");
         let inventory = inventory("Pal\\Binaries\\Win64\\ue4ss", Vec::new());
         let assessment =
             bounded_coexistence_assessment(&inventory, &absent_observations, package.clone());
         let add_plan = build_update_plan(
-            &win64,
+            &absent_win64,
             "C:\\Palworld",
             None,
             true,
@@ -1550,7 +1925,6 @@ mod tests {
         assert!(!add_plan.operations.iter().any(|operation| operation
             .relative_path
             .eq_ignore_ascii_case("ue4ss\\dwmapi.dll")));
-        fs::remove_dir_all(root).expect("remove coordinate fixture");
     }
 
     #[test]
