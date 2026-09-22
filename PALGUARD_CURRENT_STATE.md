@@ -671,6 +671,18 @@ authority、ownership、validation proof、write authorizationではなく、復
 Palworld停止確認、Steam idle確認、ユーザーのScan操作、Rust backend validationを
 必要とし、auto-scanしない。許可された新しい永続writeはこのUI preferenceだけである。
 
+## 3K-A. PM-21 — Dev Launch Rust Warning Cleanup
+
+```text
+Result: PM21_PALGUARD_DEV_LAUNCH_RUST_WARNING_CLEANUP_PASS / PM-21 CLOSED
+Production cargo check dead_code warnings: 4 -> 0
+ue4ss_transaction tests: 24 passed / 0 failed
+Human dev launch smoke: PASS
+Real Palworld Writes: 0
+Transaction behavior: UNCHANGED
+Remaining Windows linker linker_messages warning: PM-21 NON-SCOPE
+```
+
 ## 3L. PM-17 — Prerequisite Update UX Integration
 
 ```text

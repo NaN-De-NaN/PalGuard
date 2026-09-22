@@ -14,7 +14,9 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+#[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(test)]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const PLAN_SCHEMA: &str = "palguard.pm12h.ue4ss-update-plan.v1";
@@ -23,6 +25,7 @@ const UE4SS_STATE_NAMESPACE: &str = "ue4ss-update-v1";
 const MAX_PATH_LENGTH: usize = 512;
 const MAX_TRANSACTION_RECORD_BYTES: u64 = 1024 * 1024;
 const MAX_RECOVERY_OPERATIONS: usize = 16;
+#[cfg(test)]
 static WORKSPACE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -359,9 +362,10 @@ fn validated_archive(
     Ok(actual)
 }
 
-/// Execute the complete PM-12I transaction sequence on a caller-owned root.
-/// The same function is used by synthetic proof and the operation-specific
-/// command boundary; it never accepts arbitrary operations.
+/// Execute the complete PM-12I transaction sequence for synthetic proof tests.
+/// Production commands use the durable entrypoint; this helper never accepts
+/// arbitrary operations.
+#[cfg(test)]
 pub(crate) fn run_bounded_transaction(
     plan: &Ue4ssUpdatePlan,
     root: &Path,
@@ -682,6 +686,7 @@ fn recovery_proof(
 }
 
 impl SyntheticTransaction {
+    #[cfg(test)]
     fn new(root: &Path, workspace: &Path, plan: &Ue4ssUpdatePlan) -> Result<Self, String> {
         let root_ref = root.to_string_lossy().into_owned();
         let root_identity = format!("synthetic-root:{root_ref}");
@@ -1406,6 +1411,7 @@ fn validate_recovery_root(root: &Path, record: &Ue4ssTransactionRecord) -> Resul
     Ok(())
 }
 
+#[cfg(test)]
 fn fresh_workspace(root: &Path) -> Result<PathBuf, String> {
     let parent = root
         .parent()
