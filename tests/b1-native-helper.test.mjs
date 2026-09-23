@@ -36,7 +36,9 @@ const errorCodes = new Set([
   'FIXTURE_CONTEXT_INVALID',
   'NATIVE_OBSERVATION_FAILED',
   'RESPONSE_LIMIT_EXCEEDED',
-  'INTERNAL_PROTOCOL_ERROR'
+  'INTERNAL_PROTOCOL_ERROR',
+  'NATIVE_VERSION_API_FAILED',
+  'NATIVE_ARCHITECTURE_API_FAILED'
 ])
 const requestIdPattern = /^[A-Za-z0-9._:-]{1,128}$/
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true })
@@ -158,22 +160,30 @@ test('B1 schemas are Draft 2020-12 and strict at both boundaries', () => {
     'observe-host-tuple',
     'observe-windows-root',
     'observe-palworld-root',
-    'observe-palworld-workshop'
+    'observe-palworld-workshop',
+    'observe-palworld-ue4ss-runtime'
   ])
   assert.deepEqual(requestSchema.allOf[0].then.required, ['candidateRoot'])
   assert.deepEqual(requestSchema.allOf[0].else.not.required, ['candidateRoot'])
-  assert.equal(responseSchema.oneOf.length, 9)
+  assert.equal(responseSchema.oneOf.length, 11)
   for (const variant of responseSchema.oneOf) assert.equal(variant.additionalProperties, false)
   const b5Success = responseSchema.oneOf.find((variant) => (variant.properties?.operation?.const === 'observe-windows-root' || variant.properties?.operation?.enum?.includes('observe-windows-root')) && variant.properties?.status?.const === 'ok')
   const b5Error = responseSchema.oneOf.find((variant) => variant.properties?.operation?.const === 'observe-windows-root' && variant.properties?.status?.const === 'error')
   const realRootError = responseSchema.oneOf.find((variant) => variant.properties?.operation?.const === 'observe-palworld-root' && variant.properties?.status?.const === 'error')
   const workshopSuccess = responseSchema.oneOf.find((variant) => variant.properties?.operation?.const === 'observe-palworld-workshop' && variant.properties?.status?.const === 'ok')
   const workshopError = responseSchema.oneOf.find((variant) => variant.properties?.operation?.const === 'observe-palworld-workshop' && variant.properties?.status?.const === 'error')
+  const runtimeSuccess = responseSchema.oneOf.find((variant) => variant.properties?.operation?.const === 'observe-palworld-ue4ss-runtime' && variant.properties?.status?.const === 'ok')
+  const runtimeError = responseSchema.oneOf.find((variant) => variant.properties?.operation?.const === 'observe-palworld-ue4ss-runtime' && variant.properties?.status?.const === 'error')
   assert.ok(b5Success)
   assert.ok(b5Error)
   assert.ok(realRootError)
   assert.ok(workshopSuccess)
   assert.ok(workshopError)
+  assert.ok(runtimeSuccess)
+  assert.ok(runtimeError)
+  assert.deepEqual(runtimeSuccess.required, ['protocolVersion', 'requestId', 'operation', 'status', 'complete', 'rootLocator', 'observedProcessCount', 'modulePaths'])
+  assert.equal(runtimeSuccess.properties.observedProcessCount.maximum, 8)
+  assert.equal(runtimeSuccess.properties.modulePaths.maxItems, 16)
   assert.deepEqual(b5Success.allOf[0].then.required, ['initialEntries', 'confirmationEntries'])
   assert.deepEqual(b5Success.properties.initialEntries.required, [
     'contentPaks',
@@ -211,6 +221,42 @@ test('B1 schemas are Draft 2020-12 and strict at both boundaries', () => {
   assert.doesNotMatch('Pal\\Saved\\SaveGames', areaFailurePattern)
   assert.deepEqual(b5Success.required, ['protocolVersion', 'requestId', 'operation', 'status', 'complete', 'host', 'rootLocator', 'environment', 'pathEvidence', 'root', 'ancestors', 'requiredChains', 'contradictionProbes', 'initialSnapshot', 'confirmationSnapshot', 'evidenceLevel'])
   assert.deepEqual(b5Error.required, ['protocolVersion', 'requestId', 'operation', 'status', 'complete', 'error'])
+})
+
+test('B1 runtime operation returns only bounded Palworld and UE4SS module evidence', { skip: !existsSync(helperPath) }, (testContext) => {
+  const selectedRoot = 'C:\\PalGuardRuntimeEvidenceTest'
+  const result = runHelper(JSON.stringify({
+    protocolVersion: 1,
+    requestId: 'pm31-runtime-001',
+    operation: 'observe-palworld-ue4ss-runtime',
+    candidateRoot: selectedRoot
+  }), 'synthetic-root')
+  if (skipWhenProcessLaunchIsBlocked(testContext, result)) return
+  assert.equal(result.status, 0)
+  const response = decodeTrustedResponse(result.stdout)
+  if (response.status === 'error') {
+    validateError(result.stdout, 'pm31-runtime-001', undefined, 'observe-palworld-ue4ss-runtime')
+    return
+  }
+  assert.deepEqual(Object.keys(response).sort(), [
+    'complete', 'modulePaths', 'observedProcessCount', 'operation', 'protocolVersion',
+    'requestId', 'rootLocator', 'status'
+  ].sort())
+  assert.equal(response.protocolVersion, 1)
+  assert.equal(response.requestId, 'pm31-runtime-001')
+  assert.equal(response.operation, 'observe-palworld-ue4ss-runtime')
+  assert.equal(response.status, 'ok')
+  assert.equal(response.complete, true)
+  assert.equal(response.rootLocator, selectedRoot)
+  assert.ok(Number.isInteger(response.observedProcessCount) && response.observedProcessCount >= 0 && response.observedProcessCount <= 8)
+  assert.ok(Array.isArray(response.modulePaths) && response.modulePaths.length <= 16)
+  for (const path of response.modulePaths) {
+    assert.equal(typeof path, 'string')
+    assert.ok(path.length > 0 && path.length <= 258)
+  }
+  assert.equal('processes' in response, false)
+  assert.equal('modules' in response, false)
+  assert.equal('pid' in response, false)
 })
 
 test('B1 response validator rejects untrusted malformed, correlated, and partial responses', () => {

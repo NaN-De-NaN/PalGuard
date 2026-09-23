@@ -80,14 +80,17 @@ import {
   shouldShowUe4ssCompositeCorrelation,
   palschemaAdoptionStatusLabel,
   palschemaAdoptionAssessmentLabel,
+  parseUe4ssRuntimeModuleEvidence,
   ue4ssCompositeCorrelationLabel,
   ue4ssAssessmentStatusLabel,
   ue4ssUpdatePlanStatusLabel,
+  ue4ssRuntimeEvidenceMessage,
   type Ue4ssApplyResponse,
   type PalSchemaAdoptionPlan,
   type PalSchemaReleaseEvidence,
   type PrerequisiteVersionReport,
   type Ue4ssManagementAssessment,
+  type Ue4ssRuntimeModuleEvidence,
   type Ue4ssUpdatePlan
 } from './prerequisitePresenter.ts'
 import {
@@ -122,6 +125,16 @@ type Ue4ssAssessmentViewState =
   | { readonly kind: 'loading' }
   | { readonly kind: 'success'; readonly assessment: Ue4ssManagementAssessment }
   | { readonly kind: 'failure'; readonly message: string }
+
+type Ue4ssRuntimeEvidenceViewState =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'loading'; readonly root: string }
+  | {
+      readonly kind: 'success'
+      readonly root: string
+      readonly evidence: Ue4ssRuntimeModuleEvidence
+      readonly observedAt: string
+    }
 
 type PalSchemaCatalogViewState =
   | { readonly kind: 'idle' }
@@ -956,6 +969,8 @@ function App(): JSX.Element {
   const [ue4ssAssessmentState, setUe4ssAssessmentState] = useState<Ue4ssAssessmentViewState>({
     kind: 'idle'
   })
+  const [ue4ssRuntimeEvidenceState, setUe4ssRuntimeEvidenceState] =
+    useState<Ue4ssRuntimeEvidenceViewState>({ kind: 'idle' })
   const [palSchemaCatalogState, setPalSchemaCatalogState] = useState<PalSchemaCatalogViewState>({
     kind: 'idle'
   })
@@ -1100,6 +1115,7 @@ function App(): JSX.Element {
         setReportExport({ kind: 'idle' })
         setPrerequisiteState({ kind: 'idle' })
         setUe4ssAssessmentState({ kind: 'idle' })
+        setUe4ssRuntimeEvidenceState({ kind: 'idle' })
         setPalSchemaAdoptionState({ kind: 'idle' })
         setUe4ssUpdatePlanState({ kind: 'idle' })
         setUe4ssApplyState({ kind: 'idle' })
@@ -1125,6 +1141,7 @@ function App(): JSX.Element {
 
   const scan = async (): Promise<void> => {
     if (candidateRoot === null || !palworldStopped || !steamIdle || state.kind === 'loading') return
+    setUe4ssRuntimeEvidenceState({ kind: 'idle' })
     setState({ kind: 'loading' })
     try {
       const result = await invoke<ScanResult>('scan_steam_client', { request: { candidateRoot } })
@@ -1197,6 +1214,32 @@ function App(): JSX.Element {
       setUe4ssAssessmentState({ kind: 'success', assessment })
     } catch (error: unknown) {
       setUe4ssAssessmentState({ kind: 'failure', message: errorMessage(error) })
+    }
+  }
+
+  const observeUe4ssRuntimeEvidence = async (root: string): Promise<void> => {
+    if (ue4ssRuntimeEvidenceState.kind === 'loading') return
+    setUe4ssRuntimeEvidenceState({ kind: 'loading', root })
+    try {
+      const raw = await invoke<unknown>('observe_ue4ss_runtime_evidence', {
+        request: { candidateRoot: root }
+      })
+      setUe4ssRuntimeEvidenceState({
+        kind: 'success',
+        root,
+        evidence: parseUe4ssRuntimeModuleEvidence(raw),
+        observedAt: new Date().toLocaleString('ja-JP')
+      })
+    } catch {
+      setUe4ssRuntimeEvidenceState({
+        kind: 'success',
+        root,
+        evidence: parseUe4ssRuntimeModuleEvidence({
+          status: 'UNVERIFIABLE',
+          observedProcessCount: null
+        }),
+        observedAt: new Date().toLocaleString('ja-JP')
+      })
     }
   }
 
@@ -2766,6 +2809,40 @@ function App(): JSX.Element {
                         )}
                       </article>
                     ))}
+                  </div>
+                  <div className="prerequisite-blockers" aria-live="polite">
+                    <strong>実行時のUE4SS候補</strong>
+                    <p>実行中のPalworld processから、UE4SS.dllのruntime evidenceを確認します。</p>
+                    <button
+                      className="button button-secondary"
+                      type="button"
+                      disabled={candidateRoot === null || ue4ssRuntimeEvidenceState.kind === 'loading'}
+                      onClick={() => {
+                        if (candidateRoot !== null) void observeUe4ssRuntimeEvidence(candidateRoot)
+                      }}
+                    >
+                      {ue4ssRuntimeEvidenceState.kind === 'loading' ? '確認中…' : '実行時情報を確認'}
+                    </button>
+                    {ue4ssRuntimeEvidenceState.kind === 'success' &&
+                      ue4ssRuntimeEvidenceState.root === candidateRoot && (
+                        <>
+                          <p>
+                            <code>{ue4ssRuntimeEvidenceState.evidence.status}</code>
+                            {ue4ssRuntimeEvidenceState.evidence.observedProcessCount !== null && (
+                              <> · Palworld process: {ue4ssRuntimeEvidenceState.evidence.observedProcessCount}件</>
+                            )}
+                          </p>
+                          <p>{ue4ssRuntimeEvidenceMessage(ue4ssRuntimeEvidenceState.evidence.status)}</p>
+                          <small>観測時刻: {ue4ssRuntimeEvidenceState.observedAt}</small>
+                        </>
+                      )}
+                    {ue4ssRuntimeEvidenceState.kind === 'loading' &&
+                      ue4ssRuntimeEvidenceState.root === candidateRoot && (
+                        <p>対象rootを確認し、限定したruntime module evidenceを取得しています。</p>
+                      )}
+                    <p>
+                      この情報は観測時点のruntime evidenceです。恒久的なActive Root、ownership、Apply Authorityは確定しません。
+                    </p>
                   </div>
                   {ue4ssAssessmentState.kind === 'failure' && (
                     <div className="prerequisite-error">

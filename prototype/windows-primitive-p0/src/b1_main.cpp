@@ -391,7 +391,8 @@ int main() {
 
   if (request.operation == kObserveWindowsRootOperation ||
       request.operation == kObservePalworldRootOperation ||
-      request.operation == kObservePalworldWorkshopOperation) {
+      request.operation == kObservePalworldWorkshopOperation ||
+      request.operation == kObservePalworldUe4ssRuntimeOperation) {
     HostTuple tuple;
     if (!ObserveHostTuple(tuple, error)) return Emit(MakeErrorResponse(request, error));
     if (tuple.majorVersion != 10U || tuple.minorVersion != 0U || tuple.buildNumber != 26200U ||
@@ -407,7 +408,9 @@ int main() {
                             ? palguard::b5::ObservePalworldRoot(trusted, request.candidateRoot, payload, b5Error)
                             : request.operation == kObservePalworldWorkshopOperation
                                 ? palguard::b5::ObservePalworldWorkshop(trusted, request.candidateRoot, payload, b5Error)
-                                : palguard::b5::ObserveWindowsRoot(trusted, payload, b5Error);
+                                : request.operation == kObservePalworldUe4ssRuntimeOperation
+                                    ? palguard::b5::ObservePalworldUe4ssRuntime(trusted, request.candidateRoot, payload, b5Error)
+                                    : palguard::b5::ObserveWindowsRoot(trusted, payload, b5Error);
     if (!observed) {
       return Emit(MakeErrorResponse(request, MapB5Error(b5Error)));
     }

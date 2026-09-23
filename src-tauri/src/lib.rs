@@ -225,6 +225,13 @@ pub struct ScanResult {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct Ue4ssRuntimeModuleEvidence {
+    pub status: &'static str,
+    pub observed_process_count: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Observation {
     pub id: String,
     pub relative_path: String,
@@ -406,6 +413,20 @@ struct NativeWorkshopResponse {
     #[serde(rename = "rootLocator")]
     root_locator: String,
     scope: NativeWorkshopScope,
+}
+
+#[cfg(windows)]
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct NativeUe4ssRuntimeResponse {
+    protocol_version: u32,
+    request_id: String,
+    operation: String,
+    status: String,
+    complete: bool,
+    root_locator: String,
+    observed_process_count: u32,
+    module_paths: Vec<String>,
 }
 
 #[cfg(windows)]
@@ -1755,6 +1776,155 @@ fn scan_steam_client_command(request: ScanRequest) -> Result<ScanResult, String>
     scan_steam_client(request)
 }
 
+fn unverifiable_ue4ss_runtime_evidence(process_count: Option<u32>) -> Ue4ssRuntimeModuleEvidence {
+    Ue4ssRuntimeModuleEvidence {
+        status: "UNVERIFIABLE",
+        observed_process_count: process_count,
+    }
+}
+
+fn windows_path_matches(left: &str, right: &str) -> bool {
+    left.replace('/', "\\")
+        .eq_ignore_ascii_case(&right.replace('/', "\\"))
+}
+
+fn ue4ss_runtime_evidence_from_paths(
+    candidate_root: &str,
+    process_count: u32,
+    module_paths: &[String],
+) -> Ue4ssRuntimeModuleEvidence {
+    if process_count > 8 || module_paths.len() > 16 {
+        return unverifiable_ue4ss_runtime_evidence(Some(process_count));
+    }
+    if process_count == 0 {
+        return if module_paths.is_empty() {
+            Ue4ssRuntimeModuleEvidence {
+                status: "PROCESS_NOT_RUNNING",
+                observed_process_count: Some(0),
+            }
+        } else {
+            unverifiable_ue4ss_runtime_evidence(Some(process_count))
+        };
+    }
+    if module_paths.is_empty() {
+        return Ue4ssRuntimeModuleEvidence {
+            status: "UE4SS_MODULE_NOT_OBSERVED",
+            observed_process_count: Some(process_count),
+        };
+    }
+
+    let root = candidate_root.trim_end_matches(|character| character == '\\' || character == '/');
+    if root.is_empty() {
+        return unverifiable_ue4ss_runtime_evidence(Some(process_count));
+    }
+    let legacy_path = format!("{root}\\Pal\\Binaries\\Win64\\UE4SS.dll");
+    let current_path = format!("{root}\\Pal\\Binaries\\Win64\\ue4ss\\UE4SS.dll");
+    let mut current_observed = false;
+    let mut legacy_observed = false;
+    let mut other_observed = false;
+    for path in module_paths {
+        let character_count = path.chars().count();
+        let drive_absolute = path.as_bytes().get(1) == Some(&b':')
+            && path
+                .as_bytes()
+                .get(2)
+                .is_some_and(|separator| *separator == b'\\' || *separator == b'/');
+        let network_absolute = path.starts_with("\\\\") || path.starts_with("//");
+        if path.is_empty()
+            || path.contains('\0')
+            || character_count > 258
+            || (!drive_absolute && !network_absolute)
+        {
+            return unverifiable_ue4ss_runtime_evidence(Some(process_count));
+        }
+        if windows_path_matches(path, &current_path) {
+            current_observed = true;
+        } else if windows_path_matches(path, &legacy_path) {
+            legacy_observed = true;
+        } else {
+            other_observed = true;
+        }
+    }
+    if other_observed && (current_observed || legacy_observed) {
+        return unverifiable_ue4ss_runtime_evidence(Some(process_count));
+    }
+    let status = match (current_observed, legacy_observed, other_observed) {
+        (true, true, false) => "BOTH_CANDIDATES_OBSERVED",
+        (true, false, false) => "CURRENT_CANDIDATE_OBSERVED",
+        (false, true, false) => "LEGACY_CANDIDATE_OBSERVED",
+        (false, false, true) => "OTHER_UE4SS_PATH_OBSERVED",
+        _ => return unverifiable_ue4ss_runtime_evidence(Some(process_count)),
+    };
+    Ue4ssRuntimeModuleEvidence {
+        status,
+        observed_process_count: Some(process_count),
+    }
+}
+
+#[cfg(windows)]
+fn observe_ue4ss_runtime_modules(candidate_root: &str) -> Ue4ssRuntimeModuleEvidence {
+    let helper = match resolve_native_helper() {
+        Ok(helper) => helper,
+        Err(_) => return unverifiable_ue4ss_runtime_evidence(None),
+    };
+    let request = NativeRequest {
+        protocol_version: 1,
+        request_id: "palguard-ue4ss-runtime",
+        operation: "observe-palworld-ue4ss-runtime",
+        candidate_root,
+    };
+    let response = run_native_helper(&helper, &request).and_then(|value| {
+        serde_json::from_value::<NativeUe4ssRuntimeResponse>(value).map_err(|_| ScanError {
+            code: "NATIVE_OBSERVATION_FAILED",
+            message: "native helper returned an unexpected runtime evidence DTO".into(),
+        })
+    });
+    let Ok(response) = response else {
+        return unverifiable_ue4ss_runtime_evidence(None);
+    };
+    if response.protocol_version != 1
+        || response.request_id != "palguard-ue4ss-runtime"
+        || response.operation != "observe-palworld-ue4ss-runtime"
+        || response.status != "ok"
+        || !response.complete
+        || response.root_locator != candidate_root
+        || response.observed_process_count > 8
+        || response.module_paths.len() > 16
+        || response
+            .module_paths
+            .iter()
+            .any(|path| path.is_empty() || path.chars().count() > 258 || path.contains('\0'))
+    {
+        let bounded_process_count =
+            (response.observed_process_count <= 8).then_some(response.observed_process_count);
+        return unverifiable_ue4ss_runtime_evidence(bounded_process_count);
+    }
+    ue4ss_runtime_evidence_from_paths(
+        candidate_root,
+        response.observed_process_count,
+        &response.module_paths,
+    )
+}
+
+#[tauri::command(rename = "observe_ue4ss_runtime_evidence")]
+fn observe_ue4ss_runtime_evidence_command(request: ScanRequest) -> Ue4ssRuntimeModuleEvidence {
+    let candidate_root = request.candidate_root.clone();
+    if candidate_root == MVP1_FIXTURE_LOCATOR || validate_request(&request).is_err() {
+        return unverifiable_ue4ss_runtime_evidence(None);
+    }
+    if scan_steam_client(request).is_err() {
+        return unverifiable_ue4ss_runtime_evidence(None);
+    }
+    #[cfg(windows)]
+    {
+        observe_ue4ss_runtime_modules(&candidate_root)
+    }
+    #[cfg(not(windows))]
+    {
+        unverifiable_ue4ss_runtime_evidence(None)
+    }
+}
+
 #[tauri::command(rename = "check_prerequisite_versions")]
 async fn check_prerequisite_versions_command(
     request: PrerequisiteCheckRequest,
@@ -3061,6 +3231,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             scan_steam_client_command,
+            observe_ue4ss_runtime_evidence_command,
             check_prerequisite_versions_command,
             assess_ue4ss_management_command,
             preview_ue4ss_update_plan_command,
@@ -3098,6 +3269,87 @@ mod tests {
     use super::*;
     use std::fs::{self, File};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn ue4ss_runtime_evidence_classifies_only_the_two_fixed_candidates() {
+        let root = r"C:\Games\Palworld";
+        let evidence = |process_count, paths: &[&str]| {
+            let paths = paths
+                .iter()
+                .map(|path| (*path).to_owned())
+                .collect::<Vec<_>>();
+            ue4ss_runtime_evidence_from_paths(root, process_count, &paths)
+        };
+
+        assert_eq!(evidence(0, &[]).status, "PROCESS_NOT_RUNNING");
+        assert_eq!(
+            evidence(
+                1,
+                &[r"c:/games/palworld/pal/binaries/win64/ue4ss/ue4ss.dll"]
+            )
+            .status,
+            "CURRENT_CANDIDATE_OBSERVED"
+        );
+        assert_eq!(
+            evidence(1, &[r"C:\Games\Palworld\Pal\Binaries\Win64\UE4SS.dll"]).status,
+            "LEGACY_CANDIDATE_OBSERVED"
+        );
+        assert_eq!(
+            evidence(
+                1,
+                &[
+                    r"C:\Games\Palworld\Pal\Binaries\Win64\UE4SS.dll",
+                    r"C:\Games\Palworld\Pal\Binaries\Win64\ue4ss\UE4SS.dll"
+                ]
+            )
+            .status,
+            "BOTH_CANDIDATES_OBSERVED"
+        );
+        assert_eq!(
+            evidence(1, &[r"C:\Other\UE4SS.dll"]).status,
+            "OTHER_UE4SS_PATH_OBSERVED"
+        );
+        assert_eq!(evidence(2, &[]).status, "UE4SS_MODULE_NOT_OBSERVED");
+    }
+
+    #[test]
+    fn ue4ss_runtime_evidence_fails_closed_on_mixed_or_inconsistent_observations() {
+        let root = r"C:\Games\Palworld";
+        let current = r"C:\Games\Palworld\Pal\Binaries\Win64\ue4ss\UE4SS.dll".to_owned();
+        let foreign = r"C:\Other\UE4SS.dll".to_owned();
+
+        assert_eq!(
+            ue4ss_runtime_evidence_from_paths(root, 1, &[current.clone(), foreign]).status,
+            "UNVERIFIABLE"
+        );
+        assert_eq!(
+            ue4ss_runtime_evidence_from_paths(root, 0, &[current]).status,
+            "UNVERIFIABLE"
+        );
+        assert_eq!(
+            ue4ss_runtime_evidence_from_paths(root, 9, &[]).status,
+            "UNVERIFIABLE"
+        );
+    }
+
+    #[test]
+    fn ue4ss_runtime_evidence_dto_contains_no_root_or_authority_fields() {
+        let evidence = Ue4ssRuntimeModuleEvidence {
+            status: "CURRENT_CANDIDATE_OBSERVED",
+            observed_process_count: Some(1),
+        };
+        let value = serde_json::to_value(evidence).expect("runtime evidence serializes");
+        let fields = value
+            .as_object()
+            .expect("runtime evidence is an object")
+            .keys()
+            .map(String::as_str)
+            .collect::<std::collections::BTreeSet<_>>();
+
+        assert_eq!(fields, ["observedProcessCount", "status"].into());
+        assert_eq!(value["status"], "CURRENT_CANDIDATE_OBSERVED");
+        assert_eq!(value["observedProcessCount"], 1);
+    }
 
     fn temporary_fixture() -> PathBuf {
         let suffix = SystemTime::now()

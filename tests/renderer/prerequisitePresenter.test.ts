@@ -21,8 +21,33 @@ import {
   shouldShowUe4ssCompositeCorrelation,
   ue4ssCompositeCorrelationLabel,
   canManagePalSchema,
-  palSchemaManagementBlockMessage
+  palSchemaManagementBlockMessage,
+  parseUe4ssRuntimeModuleEvidence,
+  ue4ssRuntimeEvidenceMessage
 } from '../../src/renderer/src/prerequisitePresenter.ts'
+
+test('parses bounded runtime UE4SS evidence and fails closed on malformed DTOs', () => {
+  const statuses = [
+    'PROCESS_NOT_RUNNING',
+    'CURRENT_CANDIDATE_OBSERVED',
+    'LEGACY_CANDIDATE_OBSERVED',
+    'BOTH_CANDIDATES_OBSERVED',
+    'OTHER_UE4SS_PATH_OBSERVED',
+    'UE4SS_MODULE_NOT_OBSERVED'
+  ] as const
+  assert.equal(parseUe4ssRuntimeModuleEvidence({ status: 'PROCESS_NOT_RUNNING', observedProcessCount: 0 }).status, 'PROCESS_NOT_RUNNING')
+  for (const status of statuses.slice(1)) {
+    assert.equal(parseUe4ssRuntimeModuleEvidence({ status, observedProcessCount: 1 }).status, status)
+  }
+  assert.equal(parseUe4ssRuntimeModuleEvidence({ status: 'UNVERIFIABLE', observedProcessCount: null }).status, 'UNVERIFIABLE')
+  assert.equal(parseUe4ssRuntimeModuleEvidence({ status: 'CURRENT_CANDIDATE_OBSERVED', observedProcessCount: 9 }).status, 'UNVERIFIABLE')
+  assert.equal(parseUe4ssRuntimeModuleEvidence({ status: 'PROCESS_NOT_RUNNING', observedProcessCount: 1 }).status, 'UNVERIFIABLE')
+  assert.equal(parseUe4ssRuntimeModuleEvidence({ status: 'UNKNOWN', observedProcessCount: 1 }).status, 'UNVERIFIABLE')
+  assert.equal(parseUe4ssRuntimeModuleEvidence({ status: 'LEGACY_CANDIDATE_OBSERVED', observedProcessCount: 1, path: 'C:\\other' }).status, 'UNVERIFIABLE')
+  assert.equal(parseUe4ssRuntimeModuleEvidence(null).status, 'UNVERIFIABLE')
+  assert.match(ue4ssRuntimeEvidenceMessage('CURRENT_CANDIDATE_OBSERVED'), /観測時点/)
+  assert.match(ue4ssRuntimeEvidenceMessage('PROCESS_NOT_RUNNING'), /実行中ではない/)
+})
 
 test('presents PM-12C comparison and compatibility states without mutation language', () => {
   assert.equal(prerequisiteInstalledLabel('NOT_DETECTED'), '未検出')

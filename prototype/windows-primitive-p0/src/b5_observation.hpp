@@ -53,4 +53,10 @@ struct TrustedHostTuple final {
                                             const std::string& selectedRootPath,
                                             std::string& payload, ErrorCode& error) noexcept;
 
+// Captures only UE4SS.dll paths from the fixed Palworld client process name.
+// The paths are bounded, untrusted runtime evidence for backend correlation.
+[[nodiscard]] bool ObservePalworldUe4ssRuntime(const TrustedHostTuple& host,
+                                               const std::string& selectedRootPath,
+                                               std::string& payload, ErrorCode& error) noexcept;
+
 }  // namespace palguard::b5

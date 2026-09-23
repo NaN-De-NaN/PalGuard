@@ -58,7 +58,8 @@ class FixedRequestParser final {
     return position_ == input_.size() && protocolSeen && requestIdSeen && operationSeen &&
            IsValidRequestId(request.requestId) &&
            (((request.operation == kObservePalworldRootOperation ||
-              request.operation == kObservePalworldWorkshopOperation) && candidateSeen && !request.candidateRoot.empty()) ||
+              request.operation == kObservePalworldWorkshopOperation ||
+              request.operation == kObservePalworldUe4ssRuntimeOperation) && candidateSeen && !request.candidateRoot.empty()) ||
             ((request.operation == kObserveDirectoryOperation ||
               request.operation == kObserveHostTupleOperation ||
               request.operation == kObserveWindowsRootOperation) && !candidateSeen));
@@ -168,7 +169,8 @@ bool ParseRequest(const std::string_view input, Request& request, ErrorCode& err
                request.operation != kObserveHostTupleOperation &&
                request.operation != kObserveWindowsRootOperation &&
                request.operation != kObservePalworldRootOperation &&
-               request.operation != kObservePalworldWorkshopOperation) {
+               request.operation != kObservePalworldWorkshopOperation &&
+               request.operation != kObservePalworldUe4ssRuntimeOperation) {
       error = ErrorCode::UnsupportedOperation;
     }
     return false;
@@ -207,8 +209,10 @@ std::string MakeErrorResponse(const Request& request, const ErrorCode code) noex
                                              ? kObserveWindowsRootOperation
                                              : request.operation == kObservePalworldRootOperation
                                                  ? kObservePalworldRootOperation
-                                                 : request.operation == kObservePalworldWorkshopOperation
+                                             : request.operation == kObservePalworldWorkshopOperation
                                                  ? kObservePalworldWorkshopOperation
+                                                 : request.operation == kObservePalworldUe4ssRuntimeOperation
+                                                     ? kObservePalworldUe4ssRuntimeOperation
                                                      : kObserveDirectoryOperation;
   std::string response = R"({"protocolVersion":1,"requestId":")";
   response += requestId;

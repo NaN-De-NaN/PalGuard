@@ -3,12 +3,16 @@
 #include <array>
 #include <algorithm>
 #include <cctype>
+#include <climits>
 #include <cstdint>
+#include <cwchar>
+#include <iterator>
 #include <limits>
 #include <string_view>
 #include <vector>
 
 #include <windows.h>
+#include <tlhelp32.h>
 #include <winternl.h>
 
 #include "p0_root_open.hpp"
@@ -725,6 +729,140 @@ void ObserveModChildren(const WinHandle& modsDirectory,
   return true;
 }
 
+constexpr std::size_t kMaximumRuntimeProcesses = 8U;
+constexpr std::size_t kMaximumRuntimeModulePaths = 16U;
+constexpr std::size_t kMaximumProcessEntries = 16384U;
+constexpr std::size_t kMaximumModuleEntries = 4096U;
+constexpr std::size_t kMaximumUe4ssModulesPerProcess = 2U;
+
+class ToolhelpSnapshot final {
+ public:
+  explicit ToolhelpSnapshot(const HANDLE handle) noexcept : handle_(handle) {}
+  ~ToolhelpSnapshot() { if (handle_ != INVALID_HANDLE_VALUE) static_cast<void>(CloseHandle(handle_)); }
+  ToolhelpSnapshot(const ToolhelpSnapshot&) = delete;
+  ToolhelpSnapshot& operator=(const ToolhelpSnapshot&) = delete;
+
+  [[nodiscard]] HANDLE get() const noexcept { return handle_; }
+  [[nodiscard]] bool Close() noexcept {
+    if (handle_ == INVALID_HANDLE_VALUE) return true;
+    const HANDLE handle = handle_;
+    handle_ = INVALID_HANDLE_VALUE;
+    return CloseHandle(handle) != FALSE;
+  }
+
+ private:
+  HANDLE handle_ = INVALID_HANDLE_VALUE;
+};
+
+[[nodiscard]] bool WidePathToUtf8(const std::wstring_view value, std::string& result) {
+  result.clear();
+  if (value.empty() || value.size() >= MAX_PATH || value.size() > static_cast<std::size_t>(INT_MAX)) return false;
+  const int wideLength = static_cast<int>(value.size());
+  const int byteLength = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value.data(), wideLength,
+                                              nullptr, 0, nullptr, nullptr);
+  if (byteLength <= 0 || byteLength > static_cast<int>(MAX_PATH * 4U)) return false;
+  result.resize(static_cast<std::size_t>(byteLength));
+  return WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value.data(), wideLength,
+                             result.data(), byteLength, nullptr, nullptr) == byteLength;
+}
+
+[[nodiscard]] bool IsUe4ssModule(const MODULEENTRY32W& module, bool& isUe4ss) noexcept {
+  isUe4ss = false;
+  const std::size_t nameLength = wcsnlen_s(module.szModule, std::size(module.szModule));
+  if (nameLength >= std::size(module.szModule)) return false;
+  const int result = CompareStringOrdinal(module.szModule, static_cast<int>(nameLength),
+                                          L"UE4SS.dll", 9, TRUE);
+  if (result == 0) return false;
+  isUe4ss = result == CSTR_EQUAL;
+  return true;
+}
+
+[[nodiscard]] bool ObserveUe4ssModules(const DWORD processId,
+                                       std::vector<std::string>& allPaths) {
+  HANDLE rawSnapshot = INVALID_HANDLE_VALUE;
+  for (std::size_t attempt = 0U; attempt < 3U; ++attempt) {
+    rawSnapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, processId);
+    if (rawSnapshot != INVALID_HANDLE_VALUE) break;
+    if (GetLastError() != ERROR_BAD_LENGTH || attempt == 2U) return false;
+  }
+  if (rawSnapshot == INVALID_HANDLE_VALUE) return false;
+  ToolhelpSnapshot snapshot(rawSnapshot);
+  MODULEENTRY32W module{};
+  module.dwSize = sizeof(module);
+  if (Module32FirstW(snapshot.get(), &module) == FALSE) {
+    return false;
+  }
+
+  std::vector<std::wstring> observedPaths;
+  bool complete = false;
+  for (std::size_t entryIndex = 0U; entryIndex < kMaximumModuleEntries; ++entryIndex) {
+    bool isUe4ss = false;
+    if (!IsUe4ssModule(module, isUe4ss)) return false;
+    if (isUe4ss) {
+      const std::size_t pathLength = wcsnlen_s(module.szExePath, std::size(module.szExePath));
+      // Tool Help uses MAX_PATH buffers. A near-full path may be truncated and
+      // cannot safely be classified as a different candidate.
+      if (pathLength == 0U || pathLength >= std::size(module.szExePath) - 1U ||
+          observedPaths.size() >= kMaximumUe4ssModulesPerProcess) return false;
+      const std::wstring_view path(module.szExePath, pathLength);
+      for (const std::wstring& prior : observedPaths) {
+        const int comparison = CompareStringOrdinal(prior.data(), static_cast<int>(prior.size()),
+                                                    path.data(), static_cast<int>(path.size()), TRUE);
+        if (comparison == 0 || comparison == CSTR_EQUAL) return false;
+      }
+      std::string utf8Path;
+      if (!WidePathToUtf8(path, utf8Path) || allPaths.size() >= kMaximumRuntimeModulePaths) return false;
+      observedPaths.emplace_back(path);
+      allPaths.push_back(std::move(utf8Path));
+    }
+
+    MODULEENTRY32W next{};
+    next.dwSize = sizeof(next);
+    if (Module32NextW(snapshot.get(), &next) == FALSE) {
+      if (GetLastError() != ERROR_NO_MORE_FILES) return false;
+      complete = true;
+      break;
+    }
+    module = next;
+  }
+  return complete && snapshot.Close();
+}
+
+[[nodiscard]] bool CapturePalworldRuntimeModules(std::uint32_t& processCount,
+                                                std::vector<std::string>& modulePaths) {
+  processCount = 0U;
+  modulePaths.clear();
+  ToolhelpSnapshot snapshot(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0U));
+  if (snapshot.get() == INVALID_HANDLE_VALUE) return false;
+
+  PROCESSENTRY32W process{};
+  process.dwSize = sizeof(process);
+  if (Process32FirstW(snapshot.get(), &process) == FALSE) return false;
+  bool complete = false;
+  for (std::size_t entryIndex = 0U; entryIndex < kMaximumProcessEntries; ++entryIndex) {
+    const std::size_t nameLength = wcsnlen_s(process.szExeFile, std::size(process.szExeFile));
+    if (nameLength >= std::size(process.szExeFile)) return false;
+    const int nameComparison = CompareStringOrdinal(process.szExeFile, static_cast<int>(nameLength),
+                                                    L"Palworld-Win64-Shipping.exe", 27, TRUE);
+    if (nameComparison == 0) return false;
+    if (nameComparison == CSTR_EQUAL) {
+      if (processCount >= kMaximumRuntimeProcesses ||
+          !ObserveUe4ssModules(process.th32ProcessID, modulePaths)) return false;
+      ++processCount;
+    }
+
+    PROCESSENTRY32W next{};
+    next.dwSize = sizeof(next);
+    if (Process32NextW(snapshot.get(), &next) == FALSE) {
+      if (GetLastError() != ERROR_NO_MORE_FILES) return false;
+      complete = true;
+      break;
+    }
+    process = next;
+  }
+  return complete && snapshot.Close();
+}
+
 }  // namespace
 
 const char* ErrorCodeName(const ErrorCode code) noexcept {
@@ -914,6 +1052,72 @@ bool ObservePalworldRoot(const TrustedHostTuple& host, const std::string& rootPa
   Fixture fixture;
   if (!DeriveRoot(rootPath, fixture)) { payload.clear(); error = ErrorCode::FixtureContextInvalid; return false; }
   return ObserveWindowsRootAt(host, fixture, "observe-palworld-root", false, payload, error);
+}
+
+bool ObservePalworldUe4ssRuntime(const TrustedHostTuple& host, const std::string& selectedRootPath,
+                                std::string& payload, ErrorCode& error) noexcept {
+  payload.clear();
+  error = ErrorCode::NativeApiFailure;
+  try {
+    if (host.majorVersion != 10U || host.minorVersion != 0U || host.buildNumber != 26200U ||
+        host.productType == nullptr || host.nativeMachine == nullptr ||
+        std::string_view(host.productType) != "workstation" ||
+        std::string_view(host.nativeMachine) != "amd64") {
+      error = ErrorCode::HostTupleUnsupported;
+      return false;
+    }
+#if !defined(_WIN64)
+    error = ErrorCode::HostTupleUnsupported;
+    return false;
+#endif
+    Fixture selected;
+    if (!DeriveRoot(selectedRootPath, selected)) {
+      error = ErrorCode::FixtureContextInvalid;
+      return false;
+    }
+
+    std::uint32_t processCount = 0U;
+    std::vector<std::string> modulePaths;
+    if (!CapturePalworldRuntimeModules(processCount, modulePaths)) {
+      error = ErrorCode::NativeApiFailure;
+      return false;
+    }
+    const std::string rootLocator = Escape(Narrow(selected.rootPath));
+    if (rootLocator.empty()) {
+      error = ErrorCode::FixtureContextInvalid;
+      return false;
+    }
+
+    payload = R"({"protocolVersion":1,"operation":"observe-palworld-ue4ss-runtime","status":"ok","complete":true,"rootLocator":")";
+    payload += rootLocator;
+    payload += R"(","observedProcessCount":)";
+    payload += std::to_string(processCount);
+    payload += R"(,"modulePaths":[)";
+    for (std::size_t index = 0U; index < modulePaths.size(); ++index) {
+      const std::string escapedPath = Escape(modulePaths[index]);
+      if (escapedPath.empty()) {
+        payload.clear();
+        error = ErrorCode::NativeApiFailure;
+        return false;
+      }
+      if (index != 0U) payload.push_back(',');
+      payload.push_back('"');
+      payload += escapedPath;
+      payload.push_back('"');
+    }
+    payload += "]}";
+    if (payload.size() > 1024U * 1024U) {
+      payload.clear();
+      error = ErrorCode::NativeApiFailure;
+      return false;
+    }
+    error = ErrorCode::NativeApiFailure;
+    return true;
+  } catch (...) {
+    payload.clear();
+    error = ErrorCode::NativeApiFailure;
+    return false;
+  }
 }
 
 }  // namespace palguard::b5

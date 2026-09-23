@@ -21,6 +21,91 @@ export type PrerequisiteManagementSource =
   | 'MANAGED_STATE_INVALID'
   | 'NOT_DETECTED'
 
+export type Ue4ssRuntimeEvidenceStatus =
+  | 'PROCESS_NOT_RUNNING'
+  | 'CURRENT_CANDIDATE_OBSERVED'
+  | 'LEGACY_CANDIDATE_OBSERVED'
+  | 'BOTH_CANDIDATES_OBSERVED'
+  | 'OTHER_UE4SS_PATH_OBSERVED'
+  | 'UE4SS_MODULE_NOT_OBSERVED'
+  | 'UNVERIFIABLE'
+
+export interface Ue4ssRuntimeModuleEvidence {
+  readonly status: Ue4ssRuntimeEvidenceStatus
+  readonly observedProcessCount: number | null
+}
+
+const unverifiableUe4ssRuntimeEvidence: Ue4ssRuntimeModuleEvidence = {
+  status: 'UNVERIFIABLE',
+  observedProcessCount: null
+}
+
+function isUe4ssRuntimeEvidenceStatus(value: unknown): value is Ue4ssRuntimeEvidenceStatus {
+  return (
+    value === 'PROCESS_NOT_RUNNING' ||
+    value === 'CURRENT_CANDIDATE_OBSERVED' ||
+    value === 'LEGACY_CANDIDATE_OBSERVED' ||
+    value === 'BOTH_CANDIDATES_OBSERVED' ||
+    value === 'OTHER_UE4SS_PATH_OBSERVED' ||
+    value === 'UE4SS_MODULE_NOT_OBSERVED' ||
+    value === 'UNVERIFIABLE'
+  )
+}
+
+export function parseUe4ssRuntimeModuleEvidence(value: unknown): Ue4ssRuntimeModuleEvidence {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return unverifiableUe4ssRuntimeEvidence
+  }
+  if (
+    Object.keys(value).length !== 2 ||
+    !('status' in value) ||
+    !('observedProcessCount' in value) ||
+    !Object.prototype.hasOwnProperty.call(value, 'status') ||
+    !Object.prototype.hasOwnProperty.call(value, 'observedProcessCount') ||
+    !isUe4ssRuntimeEvidenceStatus(value.status)
+  ) {
+    return unverifiableUe4ssRuntimeEvidence
+  }
+  const status = value.status
+  const processCount = value.observedProcessCount
+  if (
+    processCount !== null &&
+    (typeof processCount !== 'number' || !Number.isInteger(processCount) || processCount < 0 || processCount > 8)
+  ) {
+    return unverifiableUe4ssRuntimeEvidence
+  }
+  if (status === 'UNVERIFIABLE') {
+    return { status, observedProcessCount: typeof processCount === 'number' ? processCount : null }
+  }
+  if (status === 'PROCESS_NOT_RUNNING' && processCount === 0) return { status, observedProcessCount: 0 }
+  if (
+    status !== 'PROCESS_NOT_RUNNING' &&
+    typeof processCount === 'number' &&
+    processCount > 0
+  ) {
+    return { status, observedProcessCount: processCount }
+  }
+  return unverifiableUe4ssRuntimeEvidence
+}
+
+export function ue4ssRuntimeEvidenceMessage(status: Ue4ssRuntimeEvidenceStatus): string {
+  const messages: Readonly<Record<Ue4ssRuntimeEvidenceStatus, string>> = {
+    PROCESS_NOT_RUNNING: 'Palworldが実行中ではないためruntime module evidenceはありません。',
+    CURRENT_CANDIDATE_OBSERVED:
+      '観測時点で、実行中のPalworld processからcurrent candidate pathのUE4SS.dllがmoduleとして観測されました。',
+    LEGACY_CANDIDATE_OBSERVED:
+      '観測時点で、実行中のPalworld processからlegacy candidate pathのUE4SS.dllがmoduleとして観測されました。',
+    BOTH_CANDIDATES_OBSERVED:
+      '観測時点で、2つのcandidate pathのUE4SS.dllがmoduleとして観測されました。',
+    OTHER_UE4SS_PATH_OBSERVED:
+      'UE4SS.dllは観測されましたが、選択中rootの2つのcandidate pathとは一致しませんでした。',
+    UE4SS_MODULE_NOT_OBSERVED:
+      'Palworld processは観測されましたが、UE4SS.dll moduleは観測されませんでした。',
+    UNVERIFIABLE: 'runtime module evidenceを安全に確認できませんでした。'
+  }
+  return messages[status]
+}
+
 export interface PrerequisiteManagementPresentation {
   readonly label: string
   readonly explanation: string
