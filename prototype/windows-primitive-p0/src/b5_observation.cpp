@@ -458,6 +458,53 @@ void RecordAreaFailure(Pass& pass, const std::string_view detector,
   }
   return true;
 }
+[[nodiscard]] bool ObserveKnownSdkBackendFile(const WinHandle& parent,
+                                              const std::string_view relativePath,
+                                              const FileIdentity& volume, Pass& pass) noexcept {
+  // This is deliberately a single known member observation. Do not enumerate
+  // the backend directory or discover other files beneath it.
+  Object directoryObject{};
+  WinHandle directory;
+  ErrorCode error = ErrorCode::NativeApiFailure;
+  if (!OpenObject(parent, L"UE4SS_SDK_Backends", "directory", volume,
+                  directoryObject, directory, error, true)) {
+    if (error == ErrorCode::RequiredObjectMissing) return true;
+    RecordAreaFailure(pass, "ue4ss", std::string(relativePath), error);
+    return false;
+  }
+
+  Object fileObject{};
+  WinHandle file;
+  if (!OpenObject(directory, L"UE4SS.json", "file", volume,
+                  fileObject, file, error, true)) {
+    if (error == ErrorCode::RequiredObjectMissing) return true;
+    RecordAreaFailure(pass, "ue4ss", std::string(relativePath), error);
+    return false;
+  }
+  FILE_STANDARD_INFO standard{};
+  FILE_BASIC_INFO basic{};
+  if (!GetFileInformationByHandleEx(file.get(), FileStandardInfo, &standard, sizeof(standard)) ||
+      !GetFileInformationByHandleEx(file.get(), FileBasicInfo, &basic, sizeof(basic))) {
+    RecordAreaFailure(pass, "ue4ss", std::string(relativePath), ErrorCode::NativeApiFailure);
+    return false;
+  }
+  Entry entry;
+  entry.relativePath = std::string(relativePath);
+  entry.objectKind = "file";
+  entry.identity = fileObject.identity;
+  entry.byteSize = standard.EndOfFile.QuadPart < 0 ? 0U : static_cast<std::uint64_t>(standard.EndOfFile.QuadPart);
+  entry.lastWriteTimeUtcFileTime = basic.LastWriteTime.QuadPart < 0 ? 0U : static_cast<std::uint64_t>(basic.LastWriteTime.QuadPart);
+  std::vector<Entry> one{std::move(entry)};
+  if (!AppendBoundedEntries(pass.modEntries, one)) {
+    RecordAreaFailure(pass, "ue4ss", std::string(relativePath), ErrorCode::EnumerationLimitExceeded);
+    return false;
+  }
+  if (!file.Close()) {
+    RecordAreaFailure(pass, "ue4ss", std::string(relativePath), ErrorCode::NativeApiFailure);
+    return false;
+  }
+  return true;
+}
 void ObserveModChildren(const WinHandle& modsDirectory,
                         const std::vector<Entry>& modEntries, const FileIdentity& volume,
                         Pass& pass) noexcept {
@@ -560,6 +607,8 @@ void ObserveModChildren(const WinHandle& modsDirectory,
       }
     };
     observeModsRoot(win64Directory, pass.win64Entries, "Pal\\Binaries\\Win64");
+    (void)ObserveKnownSdkBackendFile(win64Directory,
+        "Pal\\Binaries\\Win64\\UE4SS_SDK_Backends\\UE4SS.json", volumeIdentity, pass);
 
     const std::string ue4ssPath = "Pal\\Binaries\\Win64\\ue4ss";
     if (HasDirectoryEntry(pass.win64Entries, ue4ssPath)) {
@@ -568,6 +617,8 @@ void ObserveModChildren(const WinHandle& modsDirectory,
       if (ObserveNestedDirectory(win64Directory, L"ue4ss", ue4ssPath, "ue4ss",
                                  volumeIdentity, pass, ue4ssDirectory, ue4ssEntries)) {
         observeModsRoot(ue4ssDirectory, ue4ssEntries, ue4ssPath);
+        (void)ObserveKnownSdkBackendFile(ue4ssDirectory,
+            "Pal\\Binaries\\Win64\\ue4ss\\UE4SS_SDK_Backends\\UE4SS.json", volumeIdentity, pass);
       }
     }
     std::sort(pass.modEntries.begin(), pass.modEntries.end(),

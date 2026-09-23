@@ -2858,6 +2858,43 @@ function App(): JSX.Element {
                           </ul>
                         </div>
                       )}
+                      {ue4ssAssessmentState.assessment.packageIdentity.placementQualification && (
+                        <div className="prerequisite-blockers">
+                          <strong>UE4SS.jsonの配置と役割</strong>
+                          <dl>
+                            <div>
+                              <dt>公式配置</dt>
+                              <dd>
+                                <code>{ue4ssAssessmentState.assessment.packageIdentity.placementQualification.relativePath}</code>
+                                {' · '}
+                                <code>{ue4ssAssessmentState.assessment.packageIdentity.placementQualification.currentPlacement}</code>
+                              </dd>
+                            </div>
+                            <div>
+                              <dt>既知の旧配置</dt>
+                              <dd>
+                                <code>{ue4ssAssessmentState.assessment.packageIdentity.placementQualification.legacyPlacement}</code>
+                              </dd>
+                            </div>
+                            <div>
+                              <dt>役割</dt>
+                              <dd>SDK Generatorのbackend定義</dd>
+                            </div>
+                          </dl>
+                          <p>
+                            UE4SSにはbuilt-in backendが組み込まれており、SDK Generatorはこの設定ファイルがなくても動作できます。
+                            この欠落だけではUE4SS loader/runtimeの故障や非互換性は確認されていません。
+                          </p>
+                          <p>
+                            {ue4ssAssessmentState.assessment.packageIdentity.status === 'MATCH'
+                              ? '検証済み公式パッケージのidentity memberは一致しています。'
+                              : ue4ssAssessmentState.assessment.packageIdentity.status === 'MISMATCH'
+                                ? '検証済み公式パッケージのidentity memberは一致していません。'
+                                : '検証済み公式パッケージとのidentity比較を確定できません。'}{' '}
+                            旧配置の結果だけではPackage Identity判定は変更されません。
+                          </p>
+                        </div>
+                      )}
                       {ue4ssAssessmentState.assessment.packageIdentity.manifestIssues.length > 0 && (
                         <div className="prerequisite-blockers">
                           <strong>公式パッケージmanifestの確認結果</strong>

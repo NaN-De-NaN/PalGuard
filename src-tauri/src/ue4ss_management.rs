@@ -99,6 +99,18 @@ pub(crate) struct Ue4ssPackageIdentityAssessment {
     pub members: Vec<Ue4ssPackageIdentityMemberAssessment>,
     pub manifest_issues: Vec<Ue4ssPackageIdentityManifestIssue>,
     pub evidence_issues: Vec<String>,
+    pub placement_qualification: Option<Ue4ssMemberPlacementQualification>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Ue4ssMemberPlacementQualification {
+    pub relative_path: String,
+    pub current_placement: String,
+    pub legacy_placement: String,
+    pub functional_role: String,
+    pub sdk_generator_meaning: String,
+    pub loader_runtime_impact: String,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -408,6 +420,75 @@ fn package_identity_assessment(
         members: member_assessments,
         manifest_issues,
         evidence_issues: Vec::new(),
+        placement_qualification: None,
+    }
+}
+
+fn sdk_backend_placement_qualification(
+    package_install_base: &Path,
+    observations: &[BoundedObservation],
+    scan_complete: bool,
+    official_package: &Ue4ssOfficialPackageEvidence,
+    current_member_status: Option<&str>,
+) -> Ue4ssMemberPlacementQualification {
+    const MEMBER: &str = "ue4ss\\UE4SS_SDK_Backends\\UE4SS.json";
+    const LEGACY_PATH: &str = "Pal\\Binaries\\Win64\\UE4SS_SDK_Backends\\UE4SS.json";
+    let official_member = official_package.members.iter().find(|member| {
+        normalize(&member.relative_path) == normalize(MEMBER) && member.entry_type == "FILE"
+    });
+    let current_path_status = current_member_status.unwrap_or("UNVERIFIABLE");
+    let legacy_status = if !scan_complete || official_package.status != "VERIFIED" {
+        "UNVERIFIABLE"
+    } else if current_path_status != "MISSING" {
+        "UNVERIFIABLE"
+    } else if let Some(member) = official_member {
+        let expected_path = normalize(LEGACY_PATH);
+        let mut matches = observations
+            .iter()
+            .filter(|observation| normalize(&observation.relative_path) == expected_path);
+        match (matches.next(), matches.next()) {
+            (None, _) => "LEGACY_MISSING",
+            (Some(_), Some(_)) => "UNVERIFIABLE",
+            (Some(observation), None)
+                if observation.status != "observed" || observation.kind != "file" =>
+            {
+                "LEGACY_READ_FAILED"
+            }
+            (Some(observation), None) if observation.byte_size != member.uncompressed_size => {
+                "LEGACY_SIZE_MISMATCH"
+            }
+            (Some(_), None) if !valid_digest(&member.sha256) => "UNVERIFIABLE",
+            (Some(_), None) => {
+                let path = package_install_base
+                    .join("UE4SS_SDK_Backends")
+                    .join("UE4SS.json");
+                match crate::transaction::read_only_file_digest(&path) {
+                    Err(_) => "LEGACY_READ_FAILED",
+                    Ok((size, _)) if size != member.uncompressed_size => "LEGACY_SIZE_MISMATCH",
+                    Ok((_, digest)) if !digest.eq_ignore_ascii_case(&member.sha256) => {
+                        "LEGACY_DIGEST_MISMATCH"
+                    }
+                    Ok(_) => "LEGACY_MATCH",
+                }
+            }
+        }
+    } else {
+        "UNVERIFIABLE"
+    };
+    let current_placement = if !scan_complete || official_package.status != "VERIFIED" {
+        "UNVERIFIABLE"
+    } else if current_path_status == "MISSING" {
+        "CURRENT_MISSING"
+    } else {
+        current_path_status
+    };
+    Ue4ssMemberPlacementQualification {
+        relative_path: MEMBER.to_owned(),
+        current_placement: current_placement.to_owned(),
+        legacy_placement: legacy_status.to_owned(),
+        functional_role: "SDK_GENERATOR_BACKEND_DESCRIPTION".to_owned(),
+        sdk_generator_meaning: "BUILTIN_BACKEND_AVAILABLE_WITHOUT_FILE".to_owned(),
+        loader_runtime_impact: "NOT_PROVEN".to_owned(),
     }
 }
 
@@ -691,6 +772,7 @@ pub(crate) fn assess_with_correlation(
             members: Vec::new(),
             manifest_issues: Vec::new(),
             evidence_issues: vec!["PACKAGE_INSTALL_BASE_UNAVAILABLE".to_owned()],
+            placement_qualification: None,
         },
         |base| {
             let mut details = package_identity_assessment(base, observations, &official_package);
@@ -708,6 +790,27 @@ pub(crate) fn assess_with_correlation(
         package_identity
             .evidence_issues
             .push("SCAN_INCOMPLETE".to_owned());
+    }
+    let current_member_status = package_identity
+        .members
+        .iter()
+        .find(|member| {
+            normalize(&member.relative_path) == normalize("ue4ss\\UE4SS_SDK_Backends\\UE4SS.json")
+        })
+        .map(|member| member.status.as_str());
+    if let Some(base) = package_install_base {
+        if official_package.members.iter().any(|member| {
+            normalize(&member.relative_path) == normalize("ue4ss\\UE4SS_SDK_Backends\\UE4SS.json")
+                && member.entry_type == "FILE"
+        }) {
+            package_identity.placement_qualification = Some(sdk_backend_placement_qualification(
+                base,
+                observations,
+                scan_complete && inventory.complete,
+                &official_package,
+                current_member_status,
+            ));
+        }
     }
     let ue4ss_items = inventory
         .items
@@ -788,7 +891,18 @@ pub(crate) fn assess_with_correlation(
         ) {
             continue;
         }
-        if is_current_runtime_evidence(&package_relative, observation) {
+        if official_package.status == "VERIFIED"
+            && observation.kind == "directory"
+            && package_relative == "ue4ss\\ue4ss_sdk_backends"
+            && package_paths.contains("ue4ss\\ue4ss_sdk_backends\\ue4ss.json")
+        {
+            files.push(Ue4ssFileClassification {
+                relative_path: observation.relative_path.replace('/', "\\"),
+                classification: "official-package evidence".to_owned(),
+                package_member: Some("ue4ss\\UE4SS_SDK_Backends\\UE4SS.json".to_owned()),
+                evidence: "This bounded directory is the structural parent of the verified UE4SS.json package member; it does not change that member's placement, size, digest, package identity, or authority result.".to_owned(),
+            });
+        } else if is_current_runtime_evidence(&package_relative, observation) {
             files.push(Ue4ssFileClassification {
                 relative_path: observation.relative_path.replace('/', "\\"),
                 classification: "current-root/runtime evidence".to_owned(),
@@ -2237,6 +2351,173 @@ mod tests {
             .package_identity
             .evidence_issues
             .contains(&"OFFICIAL_PACKAGE_NOT_VERIFIED".to_owned()));
+    }
+
+    #[test]
+    fn sdk_backend_legacy_placement_is_qualified_without_identity_or_authority_promotion() {
+        let root = std::env::temp_dir().join(format!(
+            "palguard-pm29-sdk-backend-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock")
+                .as_nanos()
+        ));
+        let install_base = root.join("Pal/Binaries/Win64");
+        let legacy_file = install_base.join("UE4SS_SDK_Backends/UE4SS.json");
+        fs::create_dir_all(legacy_file.parent().expect("legacy parent"))
+            .expect("synthetic legacy backend directory");
+        let official_bytes = b"official backend description";
+        let package = package_with_members(vec![member(
+            "ue4ss\\UE4SS_SDK_Backends\\UE4SS.json",
+            official_bytes,
+        )]);
+        let inventory = inventory("Pal\\Binaries\\Win64\\ue4ss", Vec::new());
+
+        for (case, bytes, observed_size, expected) in [
+            (
+                "match",
+                Some(&official_bytes[..]),
+                official_bytes.len() as u64,
+                "LEGACY_MATCH",
+            ),
+            ("size", Some(&b"short"[..]), 5, "LEGACY_SIZE_MISMATCH"),
+            (
+                "digest",
+                Some(&b"Official backend description"[..]),
+                official_bytes.len() as u64,
+                "LEGACY_DIGEST_MISMATCH",
+            ),
+            (
+                "read",
+                None,
+                official_bytes.len() as u64,
+                "LEGACY_READ_FAILED",
+            ),
+        ] {
+            let observations = vec![BoundedObservation {
+                relative_path: "Pal\\Binaries\\Win64\\UE4SS_SDK_Backends\\UE4SS.json".to_owned(),
+                kind: "file".to_owned(),
+                status: "observed".to_owned(),
+                area: "binaries-win64".to_owned(),
+                byte_size: observed_size,
+            }];
+            if let Some(bytes) = bytes {
+                write_test_file(&legacy_file, bytes);
+            } else {
+                let _ = fs::remove_file(&legacy_file);
+            }
+            let qualification = sdk_backend_placement_qualification(
+                &install_base,
+                &observations,
+                true,
+                &package,
+                Some("MISSING"),
+            );
+            assert_eq!(
+                qualification.current_placement, "CURRENT_MISSING",
+                "case={case}"
+            );
+            assert_eq!(qualification.legacy_placement, expected, "case={case}");
+            assert_eq!(
+                qualification.functional_role,
+                "SDK_GENERATOR_BACKEND_DESCRIPTION"
+            );
+            assert_eq!(
+                qualification.sdk_generator_meaning,
+                "BUILTIN_BACKEND_AVAILABLE_WITHOUT_FILE"
+            );
+            assert_eq!(qualification.loader_runtime_impact, "NOT_PROVEN");
+        }
+
+        write_test_file(&legacy_file, official_bytes);
+        let legacy_observation = BoundedObservation {
+            relative_path: "Pal\\Binaries\\Win64\\UE4SS_SDK_Backends\\UE4SS.json".to_owned(),
+            kind: "file".to_owned(),
+            status: "observed".to_owned(),
+            area: "binaries-win64".to_owned(),
+            byte_size: official_bytes.len() as u64,
+        };
+        let current_parent = BoundedObservation {
+            relative_path: "Pal\\Binaries\\Win64\\ue4ss\\UE4SS_SDK_Backends".to_owned(),
+            kind: "directory".to_owned(),
+            status: "observed".to_owned(),
+            area: "binaries-win64".to_owned(),
+            byte_size: 0,
+        };
+        let observations = [legacy_observation, current_parent];
+        let refined = refine_installed_version_evidence(
+            &inventory,
+            &observations,
+            true,
+            Some(&install_base),
+            installed("DETECTED_VERSION_UNKNOWN", None),
+            &package,
+        );
+        assert_eq!(refined.state, "DETECTED_VERSION_UNKNOWN");
+        assert_eq!(refined.version, None);
+        let assessed = assess_with_correlation(
+            &inventory,
+            &observations,
+            Some(&install_base),
+            true,
+            installed("DETECTED_VERSION_UNKNOWN", None),
+            None,
+            package.clone(),
+            composite_not_applicable(),
+        );
+        assert_eq!(assessed.package_identity.status, "MISMATCH");
+        assert_eq!(assessed.package_identity.members[0].status, "MISSING");
+        assert_eq!(assessed.installed.state, "DETECTED_VERSION_UNKNOWN");
+        assert_eq!(assessed.ownership, "NOT_GRANTED");
+        assert_eq!(assessed.apply_authority, "NOT_GRANTED");
+        assert_eq!(assessed.unknown_content_count, 0);
+        assert_eq!(assessed.real_environment_writes, 0);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn sdk_backend_legacy_missing_requires_complete_scan_and_unique_member_evidence() {
+        let root = std::env::temp_dir().join(format!(
+            "palguard-pm29-sdk-backend-missing-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock")
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).expect("synthetic package base");
+        let package = package_with_members(vec![member(
+            "ue4ss\\UE4SS_SDK_Backends\\UE4SS.json",
+            b"official backend description",
+        )]);
+        let complete =
+            sdk_backend_placement_qualification(&root, &[], true, &package, Some("MISSING"));
+        assert_eq!(complete.legacy_placement, "LEGACY_MISSING");
+        let incomplete =
+            sdk_backend_placement_qualification(&root, &[], false, &package, Some("MISSING"));
+        assert_eq!(incomplete.current_placement, "UNVERIFIABLE");
+        assert_eq!(incomplete.legacy_placement, "UNVERIFIABLE");
+        let duplicate = vec![
+            BoundedObservation {
+                relative_path: "Pal\\Binaries\\Win64\\UE4SS_SDK_Backends\\UE4SS.json".to_owned(),
+                kind: "file".to_owned(),
+                status: "observed".to_owned(),
+                area: "binaries-win64".to_owned(),
+                byte_size: 28,
+            },
+            BoundedObservation {
+                relative_path: "Pal\\Binaries\\Win64\\UE4SS_SDK_Backends\\UE4SS.json".to_owned(),
+                kind: "file".to_owned(),
+                status: "observed".to_owned(),
+                area: "binaries-win64".to_owned(),
+                byte_size: 28,
+            },
+        ];
+        let ambiguous =
+            sdk_backend_placement_qualification(&root, &duplicate, true, &package, Some("MISSING"));
+        assert_eq!(ambiguous.legacy_placement, "UNVERIFIABLE");
+        let _ = fs::remove_dir_all(root);
     }
 
     fn composite_identity_fixture() -> (
