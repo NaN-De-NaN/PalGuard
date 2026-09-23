@@ -366,11 +366,6 @@ pub(crate) fn composite_layout_correlation(
             "The observed candidates do not satisfy the exact legacy/current bounded topology.",
         );
     }
-    if has_unknown_loader_evidence(inventory, observations) {
-        return composite_unresolved(
-            "An additional unknown loader-shaped evidence source was observed.",
-        );
-    }
     let Some(package_install_base) = package_install_base else {
         return composite_unresolved("The bounded package install base is unavailable.");
     };
@@ -488,16 +483,6 @@ fn exact_legacy_current_composite_topology(
         return false;
     }
     !has_alternate_or_workshop_loader_evidence(inventory, observations)
-}
-
-fn has_unknown_loader_evidence(
-    inventory: &InventoryResult,
-    _observations: &[BoundedObservation],
-) -> bool {
-    inventory.items.iter().any(|item| {
-        item.technology_candidate.eq_ignore_ascii_case("unknown")
-            && normalize(&item.relative_path).starts_with("pal\\binaries\\win64\\")
-    })
 }
 
 fn single_unambiguous_ue4ss_root(inventory: &InventoryResult) -> bool {
@@ -2072,6 +2057,65 @@ mod tests {
     }
 
     #[test]
+    fn unknown_ue4ss_mod_files_do_not_block_composite_correlation() {
+        for (relative_path, kind) in [
+            (
+                "Pal\\Binaries\\Win64\\ue4ss\\Mods\\Mystery\\mystery.dll",
+                "file",
+            ),
+            ("Pal\\Binaries\\Win64\\Mods\\Mystery\\mystery.dll", "file"),
+            ("Pal\\Binaries\\Win64\\Mods\\Mystery\\mystery.lua", "file"),
+            (
+                "Pal\\Binaries\\Win64\\ue4ss\\Mods\\Mystery\\mystery.lua",
+                "file",
+            ),
+        ] {
+            let (root, _inventory, mut observations, package) = composite_identity_fixture();
+            observations.push(BoundedObservation {
+                relative_path: relative_path.to_owned(),
+                kind: kind.to_owned(),
+                status: "observed".to_owned(),
+                area: "binaries-win64".to_owned(),
+                byte_size: 1,
+            });
+            let inventory = crate::inventory::detect_all(&observations);
+            let unknown = inventory
+                .items
+                .iter()
+                .find(|item| item.relative_path == relative_path)
+                .expect("unknown UE4SS MOD remains in inventory");
+            assert_eq!(unknown.technology_candidate, "unknown");
+            assert_eq!(unknown.validation_state, "unknown");
+            assert!(unknown.diagnostics.iter().any(|value| value == "UNKNOWN"));
+
+            let install_base = root.join("Pal/Binaries/Win64");
+            let correlation = composite_layout_correlation(
+                &inventory,
+                &observations,
+                true,
+                Some(&install_base),
+                &package,
+            );
+            assert_eq!(correlation.status, "CORRELATED_SAME_BUILD");
+            assert!(correlation
+                .evidence
+                .iter()
+                .all(|evidence| { !evidence.contains("unknown loader-shaped") }));
+
+            let installed = refine_installed_version_evidence(
+                &inventory,
+                &observations,
+                true,
+                Some(&install_base),
+                installed("DETECTED_VERSION_UNKNOWN", None),
+                &package,
+            );
+            assert_eq!(installed.state, "VERSION_KNOWN");
+            assert_eq!(installed.version.as_deref(), Some("2281fa31"));
+        }
+    }
+
+    #[test]
     fn composite_digest_mismatch_and_read_failure_remain_unknown() {
         for failure in ["legacy", "current", "read"] {
             let (root, inventory, observations, package) = composite_identity_fixture();
@@ -2112,6 +2156,20 @@ mod tests {
     }
 
     #[test]
+    fn composite_incomplete_scan_remains_unresolved() {
+        let (root, inventory, observations, package) = composite_identity_fixture();
+        let correlation = composite_layout_correlation(
+            &inventory,
+            &observations,
+            false,
+            Some(&root.join("Pal/Binaries/Win64")),
+            &package,
+        );
+        assert_eq!(correlation.status, "UNRESOLVED");
+        assert!(correlation.evidence[0].contains("scan is incomplete"));
+    }
+
+    #[test]
     fn composite_rejects_alternate_or_third_loader_evidence() {
         let (root, mut inventory, mut observations, package) = composite_identity_fixture();
         let install_base = root.join("Pal/Binaries/Win64");
@@ -2148,6 +2206,28 @@ mod tests {
         assert_eq!(
             composite_layout_correlation(
                 &inventory,
+                &base_observations,
+                true,
+                Some(&install_base),
+                &package,
+            )
+            .status,
+            "UNRESOLVED"
+        );
+
+        let mut workshop_inventory = crate::inventory::detect_all(&base_observations);
+        workshop_inventory.items.push(InventoryItem {
+            id: "workshop:ue4ss".to_owned(),
+            technology_candidate: "workshop".to_owned(),
+            relative_path: "SteamWorkshop\\1623730\\UE4SS-loader".to_owned(),
+            kind: "directory".to_owned(),
+            validation_state: "candidate".to_owned(),
+            evidence_summary: "Workshop UE4SS package-shaped candidate".to_owned(),
+            diagnostics: Vec::new(),
+        });
+        assert_eq!(
+            composite_layout_correlation(
+                &workshop_inventory,
                 &base_observations,
                 true,
                 Some(&install_base),

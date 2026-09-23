@@ -886,6 +886,62 @@ Apply Authority: NOT_GRANTED
 
 PM-26 separates machine same-build proof from real-environment human evidence. The machine path proves only that a narrowly bounded composite layout can be correlated when all exact evidence is present; the real environment remains fail-closed because additional unknown loader-shaped evidence prevented correlation. PM-26 does not select an active root or authorize any mutation.
 
+## 3K-G. PM-27 — UE4SS UNKNOWN LOADER EVIDENCE QUALIFICATION
+
+```text
+Result: PASS / CLOSED
+Stage: PM-27 — UE4SS UNKNOWN LOADER EVIDENCE QUALIFICATION
+Human UI Review: PASS
+
+Implementation:
+- broad "unknown item under Win64 == unknown loader" predicate removed
+- UNKNOWN MOD evidence and loader/root identity evidence are separate
+- UNKNOWN inventory items remain present and UNKNOWN
+- UNKNOWN MOD evidence alone does not block PM-26 composite correlation as loader ambiguity
+- NativeMods / Workshop UE4SS / third UE4SS root / incomplete scan / digest or package identity mismatch remain fail-closed
+
+Machine Proof:
+- UNKNOWN DLL/Lua items under UE4SS Mods paths are preserved while exact composite correlation continues
+- synthetic exact package identity reaches CORRELATED_SAME_BUILD
+- VERSION_KNOWN / 2281fa31 promotion path is machine-test proven
+- authority ceiling unchanged
+
+Real Environment Human Review:
+UNKNOWN MOD candidate: PRESERVED
+UNKNOWN MOD treated as loader: NO
+Previous reason "An additional unknown loader-shaped evidence source was observed.": ABSENT
+Composite Correlation: UNRESOLVED / NOT PROVEN
+Current reason: The current candidate does not exactly match the verified official package identity.
+Installed Version: DETECTED_VERSION_UNKNOWN
+Active Root: NOT PROVEN
+Ownership: NOT_GRANTED
+Apply Authority: NOT_GRANTED
+
+Validation:
+- Focused UE4SS management tests: 30/30 PASS
+- UE4SS transaction tests: 24/24 PASS
+- UNKNOWN inventory preservation: 1/1 PASS
+- cargo check: PASS
+- changed-file rustfmt: PASS
+- git diff --check: PASS
+- Full cargo test: 277 passed / 14 failed / 1 ignored
+- 14 failures: existing Windows host-runtime constraints
+- Repository-wide cargo fmt --check: unrelated existing Rust formatting differences; PM-27 changed-file formatting PASS
+
+Safety:
+Real Palworld Writes: 0
+Save/User-data Writes: 0
+UE4SS Apply: 0
+MOD mutation: 0
+delete/move/rename: 0
+transaction execution: 0
+Active Root: NOT PROVEN
+Ownership: NOT_GRANTED
+Apply Authority: NOT_GRANTED
+```
+
+PM-27 closes the unknown MOD / loader evidence qualification defect. Human Review proves that the real environment retains the UNKNOWN MOD candidate, does not classify it as loader evidence, and proceeds to the exact current package identity check, which remains unresolved on mismatch. The real environment did not prove CORRELATED_SAME_BUILD or VERSION_KNOWN 2281fa31. No active root, ownership, winner, repair, cleanup, or apply authority is granted.
+
 ## 3L. PM-17 — Prerequisite Update UX Integration
 
 ```text
