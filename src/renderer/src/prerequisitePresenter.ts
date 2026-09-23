@@ -100,6 +100,16 @@ export interface Ue4ssManagementAssessment {
   readonly compositeLayoutCorrelation: {
     readonly status: 'NOT_APPLICABLE' | 'UNRESOLVED' | 'CORRELATED_SAME_BUILD'
     readonly releaseTag: string | null
+    readonly legacyCoreQualification: {
+      readonly relativePath: string
+      readonly status:
+        | 'MATCH_OFFICIAL_CORE'
+        | 'SIZE_MISMATCH_OFFICIAL_CORE'
+        | 'DIGEST_MISMATCH_OFFICIAL_CORE'
+        | 'READ_FAILED'
+        | 'UNVERIFIABLE'
+      readonly comparisonTargetTag: string | null
+    }
     readonly evidence: readonly string[]
   }
   readonly protectedContentCount: number

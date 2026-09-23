@@ -67,7 +67,16 @@ pub(crate) struct Ue4ssAmbiguousCandidate {
 pub(crate) struct Ue4ssCompositeLayoutCorrelation {
     pub status: String,
     pub release_tag: Option<String>,
+    pub legacy_core_qualification: Ue4ssCoreCandidateQualification,
     pub evidence: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Ue4ssCoreCandidateQualification {
+    pub relative_path: String,
+    pub status: String,
+    pub comparison_target_tag: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -131,6 +140,7 @@ fn composite_not_applicable() -> Ue4ssCompositeLayoutCorrelation {
     Ue4ssCompositeLayoutCorrelation {
         status: "NOT_APPLICABLE".to_owned(),
         release_tag: None,
+        legacy_core_qualification: unverifiable_legacy_core(),
         evidence: Vec::new(),
     }
 }
@@ -139,8 +149,56 @@ fn composite_unresolved(reason: impl Into<String>) -> Ue4ssCompositeLayoutCorrel
     Ue4ssCompositeLayoutCorrelation {
         status: "UNRESOLVED".to_owned(),
         release_tag: None,
+        legacy_core_qualification: unverifiable_legacy_core(),
         evidence: vec![reason.into()],
     }
+}
+
+fn unverifiable_legacy_core() -> Ue4ssCoreCandidateQualification {
+    Ue4ssCoreCandidateQualification {
+        relative_path: "Pal\\Binaries\\Win64\\UE4SS.dll".to_owned(),
+        status: "UNVERIFIABLE".to_owned(),
+        comparison_target_tag: None,
+    }
+}
+
+fn qualify_legacy_core_candidate(
+    package_install_base: &Path,
+    observations: &[BoundedObservation],
+    official_package: &Ue4ssOfficialPackageEvidence,
+    core_member: &Ue4ssPackageMember,
+    tag: &str,
+) -> Ue4ssCoreCandidateQualification {
+    let mut qualification = unverifiable_legacy_core();
+    let legacy_path = normalize(&format!("{LEGACY_UE4SS_ROOT}\\UE4SS.dll"));
+    let mut candidates = observations
+        .iter()
+        .filter(|observation| normalize(&observation.relative_path) == legacy_path);
+    let Some(observation) = candidates.next() else {
+        return qualification;
+    };
+    if candidates.next().is_some()
+        || observation.status != "observed"
+        || !matches!(observation.kind.as_str(), "file" | "native-loader")
+        || official_package.status != "VERIFIED"
+        || verified_official_package_tag(official_package) != Some(tag)
+    {
+        return qualification;
+    }
+
+    qualification.comparison_target_tag = Some(tag.to_owned());
+    let path = package_install_base.join("UE4SS.dll");
+    match crate::transaction::read_only_file_digest(&path) {
+        Err(_) => qualification.status = "READ_FAILED".to_owned(),
+        Ok((size, _)) if size != core_member.uncompressed_size => {
+            qualification.status = "SIZE_MISMATCH_OFFICIAL_CORE".to_owned();
+        }
+        Ok((_, digest)) if !digest.eq_ignore_ascii_case(&core_member.sha256) => {
+            qualification.status = "DIGEST_MISMATCH_OFFICIAL_CORE".to_owned();
+        }
+        Ok(_) => qualification.status = "MATCH_OFFICIAL_CORE".to_owned(),
+    }
+    qualification
 }
 
 fn ambiguous_candidate_classification(root: &str) -> String {
@@ -537,33 +595,53 @@ pub(crate) fn composite_layout_correlation(
             "The verified official package does not contain exactly one safe UE4SS.dll core member.",
         );
     };
+    let legacy_core_qualification = qualify_legacy_core_candidate(
+        package_install_base,
+        observations,
+        official_package,
+        core_member,
+        tag,
+    );
+    if legacy_core_qualification.status != "MATCH_OFFICIAL_CORE" {
+        return Ue4ssCompositeLayoutCorrelation {
+            status: "UNRESOLVED".to_owned(),
+            release_tag: None,
+            evidence: vec![format!(
+                "Legacy UE4SS core candidate comparison: {}.",
+                legacy_core_qualification.status
+            )],
+            legacy_core_qualification,
+        };
+    }
     if !exact_current_package_identity(package_install_base, observations, official_package) {
-        return composite_unresolved(
+        let mut unresolved = composite_unresolved(
             "The current candidate does not exactly match the verified official package identity.",
         );
+        unresolved.legacy_core_qualification = legacy_core_qualification;
+        return unresolved;
     }
-    let expected_digest = core_member.sha256.as_str();
-    for relative in [
-        format!("{LEGACY_UE4SS_ROOT}\\UE4SS.dll"),
-        format!("{CURRENT_UE4SS_ROOT}\\UE4SS.dll"),
-    ] {
-        let path = package_install_base.join(path_from_member(
-            relative
-                .strip_prefix(&(LEGACY_UE4SS_ROOT.to_owned() + "\\"))
-                .unwrap_or_default(),
-        ));
+    let current_relative = format!("{CURRENT_UE4SS_ROOT}\\UE4SS.dll");
+    {
+        let path = package_install_base.join("ue4ss").join("UE4SS.dll");
         let Ok((_size, digest)) = crate::transaction::read_only_file_digest(&path) else {
-            return composite_unresolved(format!("Could not hash candidate loader {relative}."));
-        };
-        if !digest.eq_ignore_ascii_case(expected_digest) {
-            return composite_unresolved(format!(
-                "Candidate loader {relative} does not match the official UE4SS.dll SHA-256."
+            let mut unresolved = composite_unresolved(format!(
+                "Could not hash candidate loader {current_relative}."
             ));
+            unresolved.legacy_core_qualification = legacy_core_qualification;
+            return unresolved;
+        };
+        if !digest.eq_ignore_ascii_case(&core_member.sha256) {
+            let mut unresolved = composite_unresolved(format!(
+                "Candidate loader {current_relative} does not match the official UE4SS.dll SHA-256."
+            ));
+            unresolved.legacy_core_qualification = legacy_core_qualification;
+            return unresolved;
         }
     }
     Ue4ssCompositeLayoutCorrelation {
         status: "CORRELATED_SAME_BUILD".to_owned(),
         release_tag: Some(tag.to_owned()),
+        legacy_core_qualification,
         evidence: vec![
             "Legacy and current UE4SS.dll candidates both match the same verified official core SHA-256.".to_owned(),
             "The current candidate matches the verified official package identity set exactly.".to_owned(),
@@ -2716,6 +2794,15 @@ mod tests {
                 &package,
             );
             assert_eq!(correlation.status, "UNRESOLVED", "failure={failure}");
+            let expected_legacy_status = match failure {
+                "legacy" => "SIZE_MISMATCH_OFFICIAL_CORE",
+                "read" => "READ_FAILED",
+                _ => "MATCH_OFFICIAL_CORE",
+            };
+            assert_eq!(
+                correlation.legacy_core_qualification.status, expected_legacy_status,
+                "failure={failure}"
+            );
             let evidence = refine_installed_version_evidence(
                 &inventory,
                 &observations,
@@ -2729,6 +2816,75 @@ mod tests {
                 "failure={failure}"
             );
         }
+    }
+
+    #[test]
+    fn composite_legacy_core_qualification_is_bounded_and_does_not_promote_authority() {
+        for (bytes, expected) in [
+            (b"core".as_slice(), "MATCH_OFFICIAL_CORE"),
+            (b"evil".as_slice(), "DIGEST_MISMATCH_OFFICIAL_CORE"),
+            (b"larger".as_slice(), "SIZE_MISMATCH_OFFICIAL_CORE"),
+        ] {
+            let (root, inventory, observations, package) = composite_identity_fixture();
+            let install_base = root.join("Pal/Binaries/Win64");
+            write_test_file(&install_base.join("UE4SS.dll"), bytes);
+            let correlation = composite_layout_correlation(
+                &inventory,
+                &observations,
+                true,
+                Some(&install_base),
+                &package,
+            );
+            assert_eq!(correlation.legacy_core_qualification.status, expected);
+            assert_eq!(
+                correlation.status,
+                if expected == "MATCH_OFFICIAL_CORE" {
+                    "CORRELATED_SAME_BUILD"
+                } else {
+                    "UNRESOLVED"
+                }
+            );
+            assert_eq!(
+                correlation.legacy_core_qualification.relative_path,
+                "Pal\\Binaries\\Win64\\UE4SS.dll"
+            );
+            assert_eq!(
+                correlation
+                    .legacy_core_qualification
+                    .comparison_target_tag
+                    .as_deref(),
+                Some("2281fa31")
+            );
+            if expected != "MATCH_OFFICIAL_CORE" {
+                assert_eq!(correlation.status, "UNRESOLVED");
+                let assessment = assess_with_correlation(
+                    &inventory,
+                    &observations,
+                    Some(&install_base),
+                    true,
+                    installed("DETECTED_VERSION_UNKNOWN", None),
+                    None,
+                    package.clone(),
+                    correlation,
+                );
+                assert_eq!(assessment.package_identity.status, "MATCH");
+                assert_eq!(assessment.installed.state, "DETECTED_VERSION_UNKNOWN");
+                assert_eq!(assessment.ownership, "NOT_GRANTED");
+                assert_eq!(assessment.apply_authority, "NOT_GRANTED");
+                assert_eq!(assessment.real_environment_writes, 0);
+            }
+        }
+
+        let (root, _inventory, observations, mut package) = composite_identity_fixture();
+        package.status = "UNKNOWN".to_owned();
+        let qualification = qualify_legacy_core_candidate(
+            &root.join("Pal/Binaries/Win64"),
+            &observations,
+            &package,
+            &member("ue4ss\\UE4SS.dll", b"core"),
+            "2281fa31",
+        );
+        assert_eq!(qualification.status, "UNVERIFIABLE");
     }
 
     #[test]

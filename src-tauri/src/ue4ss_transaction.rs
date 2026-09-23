@@ -1742,6 +1742,12 @@ mod tests {
             composite_layout_correlation: Ue4ssCompositeLayoutCorrelation {
                 status: "NOT_APPLICABLE".to_owned(),
                 release_tag: None,
+                legacy_core_qualification:
+                    crate::ue4ss_management::Ue4ssCoreCandidateQualification {
+                        relative_path: "Pal\\Binaries\\Win64\\UE4SS.dll".to_owned(),
+                        status: "UNVERIFIABLE".to_owned(),
+                        comparison_target_tag: None,
+                    },
                 evidence: Vec::new(),
             },
             protected_content_count: 1,

@@ -2979,7 +2979,41 @@ function App(): JSX.Element {
                               <p>実際に使用されているrootは確定していません。</p>
                             </>
                           ) : (
-                            <p>候補間の相関は確認できません。</p>
+                            <>
+                              <p>候補間の相関は確認できません（UNRESOLVED）。</p>
+                              <section>
+                                <strong>旧配置のUE4SS core candidate</strong>
+                                <p>
+                                  場所:{' '}
+                                  <code>
+                                    {ue4ssAssessmentState.assessment.compositeLayoutCorrelation.legacyCoreQualification.relativePath}
+                                  </code>
+                                </p>
+                                <p>
+                                  比較: <code>{ue4ssAssessmentState.assessment.compositeLayoutCorrelation.legacyCoreQualification.status}</code>
+                                  {ue4ssAssessmentState.assessment.compositeLayoutCorrelation.legacyCoreQualification.comparisonTargetTag &&
+                                    ` · verified official release ${ue4ssAssessmentState.assessment.compositeLayoutCorrelation.legacyCoreQualification.comparisonTargetTag}`}
+                                </p>
+                                <p>
+                                  意味:{' '}
+                                  {ue4ssAssessmentState.assessment.compositeLayoutCorrelation.legacyCoreQualification.status ===
+                                  'SIZE_MISMATCH_OFFICIAL_CORE' ||
+                                  ue4ssAssessmentState.assessment.compositeLayoutCorrelation.legacyCoreQualification.status ===
+                                  'DIGEST_MISMATCH_OFFICIAL_CORE'
+                                    ? '検証済み公式releaseのUE4SS.dllと同一バイナリではありません。'
+                                    : ue4ssAssessmentState.assessment.compositeLayoutCorrelation.legacyCoreQualification.status ===
+                                        'MATCH_OFFICIAL_CORE'
+                                      ? '検証済み公式UE4SS coreと同一バイナリです。'
+                                      : ue4ssAssessmentState.assessment.compositeLayoutCorrelation.legacyCoreQualification.status ===
+                                          'READ_FAILED'
+                                        ? 'ファイルを読み取れず、比較できませんでした。'
+                                        : '比較対象を安全に確定できず、比較できませんでした。'}
+                                </p>
+                                <p>
+                                  この比較だけではversion、由来、正常性、使用中かどうか、削除可能かどうかは判断していません。
+                                </p>
+                              </section>
+                            </>
                           )}
                           <details className="prerequisite-technical-details">
                             <summary>相関の技術詳細</summary>
