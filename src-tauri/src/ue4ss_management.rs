@@ -78,6 +78,7 @@ pub(crate) struct Ue4ssManagementAssessment {
     pub target_required_ue4ss: Option<String>,
     pub target_status: String,
     pub official_package: Ue4ssOfficialPackageEvidence,
+    pub package_identity: Ue4ssPackageIdentityAssessment,
     pub management_source: String,
     pub files: Vec<Ue4ssFileClassification>,
     pub ambiguous_candidates: Vec<Ue4ssAmbiguousCandidate>,
@@ -89,6 +90,29 @@ pub(crate) struct Ue4ssManagementAssessment {
     pub apply_authority: String,
     pub ownership: String,
     pub real_environment_writes: u32,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Ue4ssPackageIdentityAssessment {
+    pub status: String,
+    pub members: Vec<Ue4ssPackageIdentityMemberAssessment>,
+    pub manifest_issues: Vec<Ue4ssPackageIdentityManifestIssue>,
+    pub evidence_issues: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Ue4ssPackageIdentityMemberAssessment {
+    pub relative_path: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Ue4ssPackageIdentityManifestIssue {
+    pub relative_path: String,
+    pub status: String,
 }
 
 fn composite_not_applicable() -> Ue4ssCompositeLayoutCorrelation {
@@ -269,28 +293,51 @@ fn exact_current_package_identity(
     observations: &[BoundedObservation],
     official_package: &Ue4ssOfficialPackageEvidence,
 ) -> bool {
+    package_identity_assessment(package_install_base, observations, official_package).status
+        == "MATCH"
+}
+
+fn package_identity_assessment(
+    package_install_base: &Path,
+    observations: &[BoundedObservation],
+    official_package: &Ue4ssOfficialPackageEvidence,
+) -> Ue4ssPackageIdentityAssessment {
     let mut identity_members = Vec::new();
     let mut seen_members = HashSet::new();
+    let mut manifest_issues = Vec::new();
     for member in &official_package.members {
         let Some(relative) = safe_member_path(&member.relative_path) else {
-            return false;
+            manifest_issues.push(Ue4ssPackageIdentityManifestIssue {
+                relative_path: member.relative_path.clone(),
+                status: "UNSAFE_PACKAGE_MEMBER".to_owned(),
+            });
+            continue;
         };
-        if !seen_members.insert(relative.clone())
-            || !matches!(member.entry_type.as_str(), "FILE" | "DIRECTORY")
-        {
-            return false;
+        let unique = seen_members.insert(relative.clone());
+        if !unique {
+            manifest_issues.push(Ue4ssPackageIdentityManifestIssue {
+                relative_path: member.relative_path.clone(),
+                status: "DUPLICATE_PACKAGE_MEMBER".to_owned(),
+            });
+        }
+        if !matches!(member.entry_type.as_str(), "FILE" | "DIRECTORY") {
+            manifest_issues.push(Ue4ssPackageIdentityManifestIssue {
+                relative_path: member.relative_path.clone(),
+                status: "INVALID_PACKAGE_MEMBER_TYPE".to_owned(),
+            });
+            continue;
         }
         if member.entry_type == "FILE" {
             if !valid_digest(&member.sha256) {
-                return false;
+                manifest_issues.push(Ue4ssPackageIdentityManifestIssue {
+                    relative_path: member.relative_path.clone(),
+                    status: "INVALID_OFFICIAL_DIGEST".to_owned(),
+                });
             }
             if !is_protected(&relative) && !is_current_runtime_relative("", &relative) {
-                identity_members.push((relative, member));
+                identity_members.push((relative, member, unique));
             }
         }
-    }
-    if identity_members.is_empty() {
-        return false;
     }
 
     let mut observed_counts = BTreeMap::<String, usize>::new();
@@ -303,33 +350,65 @@ fn exact_current_package_identity(
             .or_default() += 1;
     }
 
-    for (relative, member) in &identity_members {
+    let mut member_assessments = Vec::with_capacity(identity_members.len());
+    for (relative, member, unique) in &identity_members {
         let expected_observation = normalize(&format!("{LEGACY_UE4SS_ROOT}\\{relative}"));
-        if observed_counts.get(&expected_observation) != Some(&1) {
-            return false;
-        }
-        let Some(observation) = observations.iter().find(|observation| {
-            observation.status == "observed"
-                && observation.kind != "directory"
-                && normalize(&observation.relative_path) == expected_observation
-        }) else {
-            return false;
+        let count = observed_counts
+            .get(&expected_observation)
+            .copied()
+            .unwrap_or_default();
+        let status = if !unique {
+            "DUPLICATE_PACKAGE_MEMBER"
+        } else if count == 0 {
+            "MISSING"
+        } else if count > 1 {
+            "DUPLICATE_OBSERVATION"
+        } else if !valid_digest(&member.sha256) {
+            "INVALID_OFFICIAL_DIGEST"
+        } else {
+            match observations.iter().find(|observation| {
+                observation.status == "observed"
+                    && observation.kind != "directory"
+                    && normalize(&observation.relative_path) == expected_observation
+            }) {
+                None => "MISSING",
+                Some(observation) if observation.byte_size != member.uncompressed_size => {
+                    "SIZE_MISMATCH"
+                }
+                Some(observation) => {
+                    let path = package_install_base.join(path_from_member(relative));
+                    match crate::transaction::read_only_file_digest(&path) {
+                        Err(_) => "READ_FAILED",
+                        Ok((size, _))
+                            if size != observation.byte_size
+                                || size != member.uncompressed_size =>
+                        {
+                            "SIZE_MISMATCH"
+                        }
+                        Ok((_, digest)) if !digest.eq_ignore_ascii_case(&member.sha256) => {
+                            "DIGEST_MISMATCH"
+                        }
+                        Ok(_) => "MATCH",
+                    }
+                }
+            }
         };
-        if observation.byte_size != member.uncompressed_size {
-            return false;
-        }
-        let path = package_install_base.join(path_from_member(relative));
-        let Ok((size, digest)) = crate::transaction::read_only_file_digest(&path) else {
-            return false;
-        };
-        if size != observation.byte_size || size != member.uncompressed_size {
-            return false;
-        }
-        if !digest.eq_ignore_ascii_case(&member.sha256) {
-            return false;
-        }
+        member_assessments.push(Ue4ssPackageIdentityMemberAssessment {
+            relative_path: member.relative_path.replace('/', "\\"),
+            status: status.to_owned(),
+        });
     }
-    true
+    let exact_match = !identity_members.is_empty()
+        && manifest_issues.is_empty()
+        && member_assessments
+            .iter()
+            .all(|member| member.status == "MATCH");
+    Ue4ssPackageIdentityAssessment {
+        status: if exact_match { "MATCH" } else { "MISMATCH" }.to_owned(),
+        members: member_assessments,
+        manifest_issues,
+        evidence_issues: Vec::new(),
+    }
 }
 
 pub(crate) fn composite_layout_correlation(
@@ -587,6 +666,8 @@ pub(crate) fn assess(
     assess_with_correlation(
         inventory,
         observations,
+        None,
+        inventory.complete,
         installed,
         target_required_ue4ss,
         official_package,
@@ -597,11 +678,37 @@ pub(crate) fn assess(
 pub(crate) fn assess_with_correlation(
     inventory: &InventoryResult,
     observations: &[BoundedObservation],
+    package_install_base: Option<&Path>,
+    scan_complete: bool,
     installed: InstalledVersionEvidence,
     target_required_ue4ss: Option<String>,
     official_package: Ue4ssOfficialPackageEvidence,
     composite_layout_correlation: Ue4ssCompositeLayoutCorrelation,
 ) -> Ue4ssManagementAssessment {
+    let mut package_identity = package_install_base.map_or_else(
+        || Ue4ssPackageIdentityAssessment {
+            status: "UNVERIFIABLE".to_owned(),
+            members: Vec::new(),
+            manifest_issues: Vec::new(),
+            evidence_issues: vec!["PACKAGE_INSTALL_BASE_UNAVAILABLE".to_owned()],
+        },
+        |base| {
+            let mut details = package_identity_assessment(base, observations, &official_package);
+            details.evidence_issues = Vec::new();
+            details
+        },
+    );
+    if official_package.status != "VERIFIED" {
+        package_identity.status = "UNVERIFIABLE".to_owned();
+        package_identity
+            .evidence_issues
+            .push("OFFICIAL_PACKAGE_NOT_VERIFIED".to_owned());
+    } else if !scan_complete || !inventory.complete {
+        package_identity.status = "MISMATCH".to_owned();
+        package_identity
+            .evidence_issues
+            .push("SCAN_INCOMPLETE".to_owned());
+    }
     let ue4ss_items = inventory
         .items
         .iter()
@@ -763,6 +870,7 @@ pub(crate) fn assess_with_correlation(
         target_required_ue4ss,
         target_status,
         official_package,
+        package_identity,
         management_source: management_source.to_owned(),
         files,
         ambiguous_candidates,
@@ -1909,6 +2017,23 @@ mod tests {
             .evidence
             .iter()
             .any(|value| value.contains("Protected mutable/user content")));
+
+        let details =
+            package_identity_assessment(&root.join("Pal/Binaries/Win64"), &observations, &package);
+        assert_eq!(details.status, "MATCH");
+        assert_eq!(
+            details
+                .members
+                .iter()
+                .map(|member| member.relative_path.as_str())
+                .collect::<Vec<_>>(),
+            ["ue4ss\\UE4SS.dll", "ue4ss\\runtime.dll"]
+        );
+        assert!(details
+            .members
+            .iter()
+            .all(|member| member.status == "MATCH"));
+        assert!(details.manifest_issues.is_empty());
     }
 
     #[test]
@@ -1942,6 +2067,176 @@ mod tests {
             assert_eq!(evidence.state, "DETECTED_VERSION_UNKNOWN", "case={case}");
             assert_eq!(evidence.version, None, "case={case}");
         }
+    }
+
+    #[test]
+    fn package_identity_explains_bounded_member_failures_without_promoting_authority() {
+        for failure in [
+            "missing",
+            "duplicate-observation",
+            "size-mismatch",
+            "digest-mismatch",
+            "read-failure",
+        ] {
+            let (root, inventory, mut observations, package) = exact_identity_fixture();
+            let file = root.join("Pal/Binaries/Win64/ue4ss/UE4SS.dll");
+            match failure {
+                "missing" => {
+                    observations.retain(|observation| {
+                        normalize(&observation.relative_path)
+                            != format!("{CURRENT_UE4SS_ROOT}\\ue4ss.dll")
+                    });
+                }
+                "duplicate-observation" => observations.push(
+                    observations
+                        .iter()
+                        .find(|observation| {
+                            normalize(&observation.relative_path)
+                                == format!("{CURRENT_UE4SS_ROOT}\\ue4ss.dll")
+                        })
+                        .expect("UE4SS core observation")
+                        .clone(),
+                ),
+                "size-mismatch" => {
+                    observations
+                        .iter_mut()
+                        .find(|observation| {
+                            normalize(&observation.relative_path)
+                                == format!("{CURRENT_UE4SS_ROOT}\\ue4ss.dll")
+                        })
+                        .expect("UE4SS core observation")
+                        .byte_size += 1;
+                }
+                "digest-mismatch" => write_test_file(&file, b"evil"),
+                "read-failure" => {
+                    fs::remove_file(&file).expect("remove synthetic core");
+                    fs::create_dir(&file).expect("replace core with directory");
+                }
+                _ => unreachable!(),
+            }
+            let details = package_identity_assessment(
+                &root.join("Pal/Binaries/Win64"),
+                &observations,
+                &package,
+            );
+            let core = details
+                .members
+                .iter()
+                .find(|member| {
+                    member
+                        .relative_path
+                        .eq_ignore_ascii_case("ue4ss\\ue4ss.dll")
+                })
+                .expect("core identity member");
+            let expected = match failure {
+                "missing" => "MISSING",
+                "duplicate-observation" => "DUPLICATE_OBSERVATION",
+                "size-mismatch" => "SIZE_MISMATCH",
+                "digest-mismatch" => "DIGEST_MISMATCH",
+                "read-failure" => "READ_FAILED",
+                _ => unreachable!(),
+            };
+            assert_eq!(core.status, expected, "failure={failure}");
+            assert_eq!(details.status, "MISMATCH", "failure={failure}");
+            assert!(!exact_current_package_identity(
+                &root.join("Pal/Binaries/Win64"),
+                &observations,
+                &package,
+            ));
+            let installed = refine_fixture(&root, &inventory, &observations, &package);
+            assert_eq!(
+                installed.state, "DETECTED_VERSION_UNKNOWN",
+                "failure={failure}"
+            );
+            assert_eq!(installed.version, None, "failure={failure}");
+            let assessment = assess_with_correlation(
+                &inventory,
+                &observations,
+                Some(&root.join("Pal/Binaries/Win64")),
+                true,
+                installed,
+                None,
+                package.clone(),
+                composite_not_applicable(),
+            );
+            assert_eq!(assessment.package_identity.status, "MISMATCH");
+            assert_eq!(assessment.installed.state, "DETECTED_VERSION_UNKNOWN");
+            assert_eq!(assessment.management_source, "EXTERNAL_OR_UNKNOWN");
+            assert_eq!(assessment.ownership, "NOT_GRANTED");
+            assert_eq!(assessment.apply_authority, "NOT_GRANTED");
+        }
+
+        let (root, _, observations, mut package) = exact_identity_fixture();
+        package.members.push(member("../unsafe.dll", b"unsafe"));
+        let unsafe_details =
+            package_identity_assessment(&root.join("Pal/Binaries/Win64"), &observations, &package);
+        assert!(unsafe_details
+            .manifest_issues
+            .iter()
+            .any(|issue| issue.status == "UNSAFE_PACKAGE_MEMBER"));
+        assert_eq!(unsafe_details.status, "MISMATCH");
+
+        package
+            .members
+            .push(member("UE4SS\\RUNTIME.DLL", b"runtime"));
+        let duplicate_details =
+            package_identity_assessment(&root.join("Pal/Binaries/Win64"), &observations, &package);
+        assert!(duplicate_details
+            .manifest_issues
+            .iter()
+            .any(|issue| issue.status == "DUPLICATE_PACKAGE_MEMBER"));
+        assert_eq!(duplicate_details.status, "MISMATCH");
+        assert!(!exact_current_package_identity(
+            &root.join("Pal/Binaries/Win64"),
+            &observations,
+            &package,
+        ));
+    }
+
+    #[test]
+    fn package_identity_does_not_report_match_without_complete_verified_evidence() {
+        let (root, inventory, observations, package) = exact_identity_fixture();
+        let incomplete = assess_with_correlation(
+            &inventory,
+            &observations,
+            Some(&root.join("Pal/Binaries/Win64")),
+            false,
+            installed("DETECTED_VERSION_UNKNOWN", None),
+            None,
+            package.clone(),
+            composite_not_applicable(),
+        );
+        assert_eq!(incomplete.package_identity.status, "MISMATCH");
+        assert!(incomplete
+            .package_identity
+            .evidence_issues
+            .contains(&"SCAN_INCOMPLETE".to_owned()));
+        assert!(incomplete
+            .package_identity
+            .members
+            .iter()
+            .all(|member| member.status == "MATCH"));
+        assert_eq!(incomplete.installed.state, "DETECTED_VERSION_UNKNOWN");
+        assert_eq!(incomplete.ownership, "NOT_GRANTED");
+        assert_eq!(incomplete.apply_authority, "NOT_GRANTED");
+
+        let mut unverified_package = package;
+        unverified_package.status = "UNKNOWN".to_owned();
+        let unverified = assess_with_correlation(
+            &inventory,
+            &observations,
+            Some(&root.join("Pal/Binaries/Win64")),
+            true,
+            installed("DETECTED_VERSION_UNKNOWN", None),
+            None,
+            unverified_package,
+            composite_not_applicable(),
+        );
+        assert_eq!(unverified.package_identity.status, "UNVERIFIABLE");
+        assert!(unverified
+            .package_identity
+            .evidence_issues
+            .contains(&"OFFICIAL_PACKAGE_NOT_VERIFIED".to_owned()));
     }
 
     fn composite_identity_fixture() -> (
@@ -2252,6 +2547,8 @@ mod tests {
         let assessment = assess_with_correlation(
             &inventory,
             &observations,
+            Some(&root.join("Pal/Binaries/Win64")),
+            true,
             installed("VERSION_KNOWN", Some("2281fa31")),
             None,
             package,

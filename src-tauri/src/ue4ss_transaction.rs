@@ -1710,6 +1710,12 @@ mod tests {
             target_required_ue4ss: Some("2281fa31".to_owned()),
             target_status: "CHANGE_REQUIRED".to_owned(),
             official_package: package.clone(),
+            package_identity: crate::ue4ss_management::Ue4ssPackageIdentityAssessment {
+                status: "MATCH".to_owned(),
+                members: Vec::new(),
+                manifest_issues: Vec::new(),
+                evidence_issues: Vec::new(),
+            },
             management_source: "EXTERNAL_OR_UNKNOWN".to_owned(),
             files: vec![
                 Ue4ssFileClassification {

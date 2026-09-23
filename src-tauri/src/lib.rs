@@ -1801,6 +1801,8 @@ async fn assess_ue4ss_management_command(
     Ok(ue4ss_management::assess_with_correlation(
         &scan.inventory,
         &bounded_scan_observations,
+        Some(&package_install_base),
+        scan.complete,
         installed_ue4ss,
         target,
         package,
@@ -1847,6 +1849,8 @@ async fn build_ue4ss_update_plan(
             let assessment = ue4ss_management::assess_with_correlation(
                 &scan.inventory,
                 &bounded_scan_observations,
+                Some(&package_install_base),
+                scan.complete,
                 installed_ue4ss_unknown.clone(),
                 None,
                 package_unknown,
@@ -1869,6 +1873,8 @@ async fn build_ue4ss_update_plan(
             let assessment = ue4ss_management::assess_with_correlation(
                 &scan.inventory,
                 &bounded_scan_observations,
+                Some(&package_install_base),
+                scan.complete,
                 installed_ue4ss_unknown.clone(),
                 None,
                 package_unknown,
@@ -1912,6 +1918,8 @@ async fn build_ue4ss_update_plan(
     let assessment = ue4ss_management::assess_with_correlation(
         &scan.inventory,
         &bounded_scan_observations,
+        Some(&package_install_base),
+        scan.complete,
         installed_ue4ss.clone(),
         Some(selected.required_ue4ss.clone()),
         package.clone(),
@@ -3689,6 +3697,12 @@ mod tests {
             target_required_ue4ss: Some(PM20_REAL_UE4SS_REQUIRED.to_owned()),
             target_status: "CURRENT".to_owned(),
             official_package,
+            package_identity: ue4ss_management::Ue4ssPackageIdentityAssessment {
+                status: "MISMATCH".to_owned(),
+                members: Vec::new(),
+                manifest_issues: Vec::new(),
+                evidence_issues: Vec::new(),
+            },
             management_source: "EXTERNAL_OR_UNKNOWN".to_owned(),
             files: Vec::new(),
             ambiguous_candidates: Vec::new(),

@@ -2818,6 +2818,10 @@ function App(): JSX.Element {
                           </dd>
                         </div>
                         <div>
+                          <dt>パッケージID</dt>
+                          <dd>{ue4ssAssessmentState.assessment.packageIdentity.status}</dd>
+                        </div>
+                        <div>
                           <dt>管理状態</dt>
                           <dd>
                             {prerequisiteManagementSourceLabel(
@@ -2842,6 +2846,36 @@ function App(): JSX.Element {
                           </dd>
                         </div>
                       </dl>
+                      {ue4ssAssessmentState.assessment.packageIdentity.members.length > 0 && (
+                        <div className="prerequisite-blockers">
+                          <strong>公式パッケージmemberの比較</strong>
+                          <ul className="prerequisite-evidence">
+                            {ue4ssAssessmentState.assessment.packageIdentity.members.map((member) => (
+                              <li key={member.relativePath}>
+                                <code>{member.relativePath}</code> · <code>{member.status}</code>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      {ue4ssAssessmentState.assessment.packageIdentity.manifestIssues.length > 0 && (
+                        <div className="prerequisite-blockers">
+                          <strong>公式パッケージmanifestの確認結果</strong>
+                          <ul className="prerequisite-evidence">
+                            {ue4ssAssessmentState.assessment.packageIdentity.manifestIssues.map((issue, index) => (
+                              <li key={`${issue.relativePath}:${issue.status}:${index}`}>
+                                <code>{issue.relativePath}</code> · <code>{issue.status}</code>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      {ue4ssAssessmentState.assessment.packageIdentity.evidenceIssues.length > 0 && (
+                        <p className="prerequisite-note">
+                          確認できない理由:{' '}
+                          {ue4ssAssessmentState.assessment.packageIdentity.evidenceIssues.join(', ')}
+                        </p>
+                      )}
                       {ue4ssAssessmentState.assessment.blockers.length > 0 && (
                         <div className="prerequisite-blockers">
                           <strong>更新できない理由</strong>

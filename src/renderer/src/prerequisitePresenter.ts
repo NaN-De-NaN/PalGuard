@@ -62,6 +62,18 @@ export interface Ue4ssManagementAssessment {
     }[]
     readonly error: string | null
   }
+  readonly packageIdentity: {
+    readonly status: 'MATCH' | 'MISMATCH' | 'UNVERIFIABLE'
+    readonly members: readonly {
+      readonly relativePath: string
+      readonly status: string
+    }[]
+    readonly manifestIssues: readonly {
+      readonly relativePath: string
+      readonly status: string
+    }[]
+    readonly evidenceIssues: readonly string[]
+  }
   readonly managementSource: PrerequisiteManagementSource
   readonly files: readonly {
     readonly relativePath: string
