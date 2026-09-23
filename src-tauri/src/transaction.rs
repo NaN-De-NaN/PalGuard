@@ -16,6 +16,7 @@ const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 const PLAN_VERSION: &str = "PALGUARD_PM10_PLAN_V1";
 const COMMIT_SEAL_VERSION: &str = "PALGUARD_PM10_COMMIT_V1";
 const INSTALL_STATE_DIRECTORY: &str = "manual-pak-install-v1";
+const LOGIC_MOD_INSTALL_STATE_DIRECTORY: &str = "logic-mod-install-v1";
 
 // These directories share the PM-11 state root but are owned by their own
 // operation-specific discovery code. They are not rename transaction IDs and
@@ -26,6 +27,7 @@ const NON_RENAME_STATE_DIRECTORIES: &[&str] = &[
     "manual-pak-batch-install-v1",
     "manual-pak-batch-uninstall-v1",
     "manual-pak-uninstall-v1",
+    "logic-mod-install-v1",
     "ue4ss-update-v1",
 ];
 
@@ -3199,6 +3201,21 @@ pub(crate) struct RecoveryCandidate {
 
 /// Discover, but never mutate, one bounded incomplete real transaction.
 pub(crate) fn discover_real_recovery(state: &Path) -> Result<Option<RecoveryCandidate>, String> {
+    discover_real_recovery_inner(state, false)
+}
+
+/// Discover unrelated rename recovery while allowing the LogicMod operation
+/// to inspect and recover its own operation-specific journal.
+pub(crate) fn discover_real_recovery_for_logic_mod(
+    state: &Path,
+) -> Result<Option<RecoveryCandidate>, String> {
+    discover_real_recovery_inner(state, true)
+}
+
+fn discover_real_recovery_inner(
+    state: &Path,
+    ignore_logic_mod_recovery: bool,
+) -> Result<Option<RecoveryCandidate>, String> {
     let metadata = fs::symlink_metadata(state).map_err(|_| "RECOVERY_BLOCKED".to_string())?;
     if metadata_reparse(&metadata) || !metadata.is_dir() {
         return Err("RECOVERY_BLOCKED".into());
@@ -3216,6 +3233,20 @@ pub(crate) fn discover_real_recovery(state: &Path) -> Result<Option<RecoveryCand
         if id == INSTALL_STATE_DIRECTORY {
             if crate::manual_pak_install::has_unfinished_install(state)
                 .map_err(|_| "RECOVERY_BLOCKED".to_string())?
+            {
+                return Err("RECOVERY_BLOCKED".into());
+            }
+            continue;
+        }
+        if id == LOGIC_MOD_INSTALL_STATE_DIRECTORY {
+            let namespace_metadata =
+                fs::symlink_metadata(entry.path()).map_err(|_| "RECOVERY_BLOCKED".to_string())?;
+            if metadata_reparse(&namespace_metadata) || !namespace_metadata.is_dir() {
+                return Err("RECOVERY_BLOCKED".into());
+            }
+            if !ignore_logic_mod_recovery
+                && crate::logic_mod_install::has_unfinished_logic_mod_install(state)
+                    .map_err(|_| "RECOVERY_BLOCKED".to_string())?
             {
                 return Err("RECOVERY_BLOCKED".into());
             }

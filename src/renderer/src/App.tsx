@@ -41,6 +41,10 @@ import {
   type ManualPakInstallResponse
 } from './manualPakInstallContract.ts'
 import {
+  parseLogicModInstallResponse,
+  type LogicModInstallResponse
+} from './logicModInstallContract.ts'
+import {
   parseManualPakBatchInstallResponse,
   type ManualPakBatchInstallResponse
 } from './manualPakBatchInstallContract.ts'
@@ -184,6 +188,13 @@ type ManualPakInstallUiState =
   | { readonly kind: 'preparing' }
   | { readonly kind: 'executing'; readonly response: ManualPakInstallResponse }
   | { readonly kind: 'result'; readonly response: ManualPakInstallResponse }
+  | { readonly kind: 'failure'; readonly message: string }
+
+type LogicModInstallUiState =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'preparing' }
+  | { readonly kind: 'executing'; readonly response: LogicModInstallResponse }
+  | { readonly kind: 'result'; readonly response: LogicModInstallResponse }
   | { readonly kind: 'failure'; readonly message: string }
 
 type ManualPakBatchInstallUiState =
@@ -1008,6 +1019,10 @@ function App(): JSX.Element {
   const [manualPakInstallState, setManualPakInstallState] = useState<ManualPakInstallUiState>({
     kind: 'idle'
   })
+  const [logicModInstallSource, setLogicModInstallSource] = useState<string | null>(null)
+  const [logicModInstallState, setLogicModInstallState] = useState<LogicModInstallUiState>({
+    kind: 'idle'
+  })
   const [manualPakBatchInstallSources, setManualPakBatchInstallSources] = useState<readonly string[]>([])
   const [manualPakBatchInstallState, setManualPakBatchInstallState] =
     useState<ManualPakBatchInstallUiState>({ kind: 'idle' })
@@ -1128,6 +1143,8 @@ function App(): JSX.Element {
         setManualPakBatchState({ kind: 'idle' })
         setManualPakInstallSource(null)
         setManualPakInstallState({ kind: 'idle' })
+        setLogicModInstallSource(null)
+        setLogicModInstallState({ kind: 'idle' })
         setManualPakBatchInstallSources([])
         setManualPakBatchInstallState({ kind: 'idle' })
         setManualPakUninstallState({ kind: 'idle' })
@@ -1170,6 +1187,8 @@ function App(): JSX.Element {
       setManualPakBatchState({ kind: 'idle' })
       setManualPakInstallSource(null)
       setManualPakInstallState({ kind: 'idle' })
+      setLogicModInstallSource(null)
+      setLogicModInstallState({ kind: 'idle' })
       setManualPakBatchInstallSources([])
       setManualPakBatchInstallState({ kind: 'idle' })
       setManualPakUninstallState({ kind: 'idle' })
@@ -1495,6 +1514,50 @@ function App(): JSX.Element {
       setManualPakInstallState({ kind: 'result', response: parseManualPakInstallResponse(raw) })
     } catch (error: unknown) {
       setManualPakInstallState({ kind: 'failure', message: errorMessage(error) })
+    }
+  }
+
+  const chooseLogicModInstallSource = async (): Promise<void> => {
+    try {
+      const selected = await open({
+        directory: false,
+        multiple: false,
+        title: 'インストールするLogicModを選択',
+        filters: [{ name: 'PAK', extensions: ['pak'] }]
+      })
+      if (typeof selected === 'string') {
+        setLogicModInstallSource(selected)
+        setLogicModInstallState({ kind: 'idle' })
+      }
+    } catch (error: unknown) {
+      setLogicModInstallState({ kind: 'failure', message: errorMessage(error) })
+    }
+  }
+
+  const prepareLogicModInstall = async (): Promise<void> => {
+    if (candidateRoot === null || logicModInstallSource === null) return
+    setLogicModInstallState({ kind: 'preparing' })
+    try {
+      const raw = await invoke<unknown>('prepare_logic_mod_install', {
+        request: { candidateRoot, sourcePath: logicModInstallSource }
+      })
+      setLogicModInstallState({ kind: 'result', response: parseLogicModInstallResponse(raw) })
+    } catch (error: unknown) {
+      setLogicModInstallState({ kind: 'failure', message: errorMessage(error) })
+    }
+  }
+
+  const executeLogicModInstall = async (operationId: string): Promise<void> => {
+    if (logicModInstallState.kind !== 'result') return
+    const preview = logicModInstallState.response
+    setLogicModInstallState({ kind: 'executing', response: preview })
+    try {
+      const raw = await invoke<unknown>('execute_logic_mod_install', {
+        request: { operationId, approved: true }
+      })
+      setLogicModInstallState({ kind: 'result', response: parseLogicModInstallResponse(raw) })
+    } catch (error: unknown) {
+      setLogicModInstallState({ kind: 'failure', message: errorMessage(error) })
     }
   }
 
@@ -3437,6 +3500,76 @@ function App(): JSX.Element {
                   注意のみ
                 </label>
               </div>
+              <section className="manual-pak-install" aria-labelledby="logic-mod-install-title">
+                <p className="section-kicker">LogicMod 操作</p>
+                <h3 id="logic-mod-install-title">LogicModをインストール</h3>
+                <p className="section-description">
+                  外部の単一 .pak をLogicModsへ追加します。Previewの内容を確認し、明示承認してから実行してください。
+                </p>
+                <div className="manual-pak-install-actions">
+                  <button
+                    className="button button-secondary"
+                    type="button"
+                    onClick={() => void chooseLogicModInstallSource()}
+                  >
+                    LogicModを選択
+                  </button>
+                  {logicModInstallSource !== null && <code>{logicModInstallSource}</code>}
+                  <button
+                    className="button button-secondary"
+                    type="button"
+                    disabled={logicModInstallSource === null || logicModInstallState.kind === 'preparing'}
+                    onClick={() => void prepareLogicModInstall()}
+                  >
+                    Preview
+                  </button>
+                </div>
+                {logicModInstallState.kind === 'preparing' && <p>検証中…</p>}
+                {logicModInstallState.kind === 'failure' && <p>{logicModInstallState.message}</p>}
+                {(logicModInstallState.kind === 'result' ||
+                  logicModInstallState.kind === 'executing') && (
+                  <div className="manual-pak-install-preview">
+                    <p>Source: <code>{logicModInstallState.response.sourceRef ?? '—'}</code></p>
+                    <p>Destination: <code>{logicModInstallState.response.destinationRef ?? '—'}</code></p>
+                    <p>Size: {logicModInstallState.response.sourceSize ?? '—'} bytes</p>
+                    <p>SHA-256: <code>{logicModInstallState.response.sourceSha256 ?? '—'}</code></p>
+                    <p>Ownership: {logicModInstallState.response.ownership}</p>
+                    <p>Runtime effect: {logicModInstallState.response.runtimeEffect}</p>
+                    <p>Compatibility: {logicModInstallState.response.compatibility}</p>
+                    {logicModInstallState.response.blockers.length > 0 && (
+                      <p>Blockers: {logicModInstallState.response.blockers.join(', ')}</p>
+                    )}
+                    {logicModInstallState.response.approvalRequired &&
+                      logicModInstallState.response.operationId !== null && (
+                        <>
+                          <p className="manual-pak-real-write-warning">
+                            ⚠ この操作はLogicModsへの書き込みまたは未完了transactionの回復を行います。
+                          </p>
+                          <button
+                            className="button button-primary manual-pak-real-write-button"
+                            type="button"
+                            disabled={logicModInstallState.kind === 'executing'}
+                            onClick={() =>
+                              void executeLogicModInstall(
+                                logicModInstallState.response.operationId ?? ''
+                              )
+                            }
+                          >
+                            {logicModInstallState.response.status === 'recovery-required'
+                              ? 'リカバリーを承認して実行する'
+                              : 'このLogicModをインストールする'}
+                          </button>
+                        </>
+                      )}
+                    {logicModInstallState.response.status === 'committed' && (
+                      <p>
+                        Transaction committed（ownership / runtime effect / compatibility: UNVERIFIED）
+                      </p>
+                    )}
+                    <p>Status: {logicModInstallState.response.status}</p>
+                  </div>
+                )}
+              </section>
               <section className="manual-pak-install" aria-labelledby="manual-pak-install-title">
                 <p className="section-kicker">Manual PAK 操作</p>
                 <h3 id="manual-pak-install-title">Manual PAKを選択してインストール</h3>

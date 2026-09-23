@@ -1,4 +1,5 @@
 mod inventory;
+mod logic_mod_install;
 mod manual_pak_batch;
 mod manual_pak_batch_install;
 mod manual_pak_batch_uninstall;
@@ -3251,6 +3252,8 @@ pub fn run() {
             manual_pak_batch::execute_manual_pak_batch_command,
             manual_pak_install::prepare_manual_pak_install_command,
             manual_pak_install::execute_manual_pak_install_command,
+            logic_mod_install::prepare_logic_mod_install_command,
+            logic_mod_install::execute_logic_mod_install_command,
             manual_pak_batch_install::prepare_manual_pak_batch_install_command,
             manual_pak_batch_install::execute_manual_pak_batch_install_command,
             manual_pak_batch_uninstall::list_committed_manual_pak_installs_command,

@@ -74,6 +74,7 @@ pub(crate) struct ManualPakWriteState {
         Mutex<Option<crate::manual_pak_batch_uninstall::PendingManualPakBatchUninstall>>,
     pub(crate) uninstall_pending:
         Mutex<Option<crate::manual_pak_uninstall::PendingManualPakUninstall>>,
+    pub(crate) logic_mod_pending: Mutex<Option<crate::logic_mod_install::PendingLogicModInstall>>,
     pub(crate) operation_gate: Mutex<()>,
 }
 
@@ -395,6 +396,11 @@ pub(crate) fn has_pending_operation(state: &ManualPakWriteState) -> Result<bool,
             .batch_uninstall_pending
             .lock()
             .map_err(|_| "STATE_LOCK_FAILED".to_owned())?
+            .is_some()
+        || state
+            .logic_mod_pending
+            .lock()
+            .map_err(|_| "STATE_LOCK_FAILED".to_owned())?
             .is_some())
 }
 
@@ -416,6 +422,7 @@ pub(crate) fn has_unfinished_manual_pak_recovery(state: &Path) -> Result<bool, S
         || crate::manual_pak_uninstall::has_unfinished_uninstall(state)?
         || crate::manual_pak_batch_install::has_unfinished_batch_install(state)?
         || crate::manual_pak_batch_uninstall::has_unfinished_batch_uninstall(state)?
+        || crate::logic_mod_install::has_unfinished_logic_mod_install(state)?
     {
         return Ok(true);
     }
