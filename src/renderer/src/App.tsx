@@ -45,6 +45,10 @@ import {
   type LogicModInstallResponse
 } from './logicModInstallContract.ts'
 import {
+  parseLogicModToggleResponse,
+  type LogicModToggleResponse
+} from './logicModToggleContract.ts'
+import {
   parseManualPakBatchInstallResponse,
   type ManualPakBatchInstallResponse
 } from './manualPakBatchInstallContract.ts'
@@ -197,6 +201,13 @@ type LogicModInstallUiState =
   | { readonly kind: 'result'; readonly response: LogicModInstallResponse }
   | { readonly kind: 'failure'; readonly message: string }
 
+type LogicModToggleUiState =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'preparing' }
+  | { readonly kind: 'executing'; readonly response: LogicModToggleResponse }
+  | { readonly kind: 'result'; readonly response: LogicModToggleResponse }
+  | { readonly kind: 'failure'; readonly message: string }
+
 type ManualPakBatchInstallUiState =
   | { readonly kind: 'idle' }
   | { readonly kind: 'preparing' }
@@ -246,6 +257,23 @@ function isBatchEligible(item: InventoryItem, action: 'disable' | 'enable'): boo
         !name.toLocaleLowerCase().endsWith('.pak.disabled')
     : name.toLocaleLowerCase().endsWith('.pak.disabled') &&
         !name.toLocaleLowerCase().endsWith('.pak.disabled.disabled')
+}
+
+function logicModToggleAction(item: InventoryItem): 'enable' | 'disable' | null {
+  if (item.technologyCandidate !== 'logic-mod' || item.kind.toLocaleLowerCase() === 'directory') {
+    return null
+  }
+  const path = item.relativePath.replaceAll('/', '\\')
+  const prefix = 'Pal\\Content\\Paks\\LogicMods\\'
+  if (!path.toLocaleLowerCase().startsWith(prefix.toLocaleLowerCase())) return null
+  const leaf = path.slice(prefix.length)
+  if (leaf.length === 0 || leaf.includes('\\') || leaf.includes('/')) return null
+  const lower = leaf.toLocaleLowerCase()
+  if (lower.endsWith('.pak.disabled') && !lower.slice(0, -'.disabled'.length).endsWith('.disabled')) {
+    return 'enable'
+  }
+  if (lower.endsWith('.pak')) return 'disable'
+  return null
 }
 
 function errorMessage(error: unknown): string {
@@ -1023,6 +1051,9 @@ function App(): JSX.Element {
   const [logicModInstallState, setLogicModInstallState] = useState<LogicModInstallUiState>({
     kind: 'idle'
   })
+  const [logicModToggleStates, setLogicModToggleStates] = useState<
+    ReadonlyMap<string, LogicModToggleUiState>
+  >(new Map())
   const [manualPakBatchInstallSources, setManualPakBatchInstallSources] = useState<readonly string[]>([])
   const [manualPakBatchInstallState, setManualPakBatchInstallState] =
     useState<ManualPakBatchInstallUiState>({ kind: 'idle' })
@@ -1145,6 +1176,7 @@ function App(): JSX.Element {
         setManualPakInstallState({ kind: 'idle' })
         setLogicModInstallSource(null)
         setLogicModInstallState({ kind: 'idle' })
+        setLogicModToggleStates(new Map())
         setManualPakBatchInstallSources([])
         setManualPakBatchInstallState({ kind: 'idle' })
         setManualPakUninstallState({ kind: 'idle' })
@@ -1189,6 +1221,7 @@ function App(): JSX.Element {
       setManualPakInstallState({ kind: 'idle' })
       setLogicModInstallSource(null)
       setLogicModInstallState({ kind: 'idle' })
+      setLogicModToggleStates(new Map())
       setManualPakBatchInstallSources([])
       setManualPakBatchInstallState({ kind: 'idle' })
       setManualPakUninstallState({ kind: 'idle' })
@@ -1558,6 +1591,47 @@ function App(): JSX.Element {
       setLogicModInstallState({ kind: 'result', response: parseLogicModInstallResponse(raw) })
     } catch (error: unknown) {
       setLogicModInstallState({ kind: 'failure', message: errorMessage(error) })
+    }
+  }
+
+  const prepareLogicModToggle = async (
+    item: InventoryItem,
+    action: 'enable' | 'disable'
+  ): Promise<void> => {
+    if (candidateRoot === null) return
+    setLogicModToggleStates((current) => new Map(current).set(item.id, { kind: 'preparing' }))
+    try {
+      const raw = await invoke<unknown>('prepare_logic_mod_toggle', {
+        request: { candidateRoot, selectedItemId: item.id, requestedAction: action }
+      })
+      setLogicModToggleStates((current) =>
+        new Map(current).set(item.id, { kind: 'result', response: parseLogicModToggleResponse(raw) })
+      )
+    } catch (error: unknown) {
+      setLogicModToggleStates((current) =>
+        new Map(current).set(item.id, { kind: 'failure', message: errorMessage(error) })
+      )
+    }
+  }
+
+  const executeLogicModToggle = async (itemId: string, operationId: string): Promise<void> => {
+    const currentState = logicModToggleStates.get(itemId)
+    if (currentState?.kind !== 'result') return
+    const preview = currentState.response
+    setLogicModToggleStates((current) =>
+      new Map(current).set(itemId, { kind: 'executing', response: preview })
+    )
+    try {
+      const raw = await invoke<unknown>('execute_logic_mod_toggle', {
+        request: { operationId, approved: true }
+      })
+      setLogicModToggleStates((current) =>
+        new Map(current).set(itemId, { kind: 'result', response: parseLogicModToggleResponse(raw) })
+      )
+    } catch (error: unknown) {
+      setLogicModToggleStates((current) =>
+        new Map(current).set(itemId, { kind: 'failure', message: errorMessage(error) })
+      )
     }
   }
 
@@ -3500,11 +3574,85 @@ function App(): JSX.Element {
                   注意のみ
                 </label>
               </div>
-              <section className="manual-pak-install" aria-labelledby="logic-mod-install-title">
-                <p className="section-kicker">LogicMod 操作</p>
-                <h3 id="logic-mod-install-title">LogicModをインストール</h3>
+              <section className="manual-pak-install" aria-labelledby="logic-mod-toggle-title">
+                <p className="section-kicker">LogicMod PAK component 操作</p>
+                <h3 id="logic-mod-toggle-title">単一LogicMod PAK componentの有効化・無効化</h3>
                 <p className="section-description">
-                  外部の単一 .pak をLogicModsへ追加します。Previewの内容を確認し、明示承認してから実行してください。
+                  対象はLogicMods直下の単一PAK componentです。ファイル名から操作候補を表示しますが、ownership・runtime effect・compatibilityは未確認です。
+                </p>
+                {result.inventory.items.map((item) => {
+                  const action = logicModToggleAction(item)
+                  if (action === null) return null
+                  const uiState = logicModToggleStates.get(item.id) ?? { kind: 'idle' as const }
+                  const actionLabel = action === 'enable' ? '有効化' : '無効化'
+                  const response =
+                    uiState.kind === 'result' || uiState.kind === 'executing'
+                      ? uiState.response
+                      : undefined
+                  return (
+                    <div className="manual-pak-install-preview" key={item.id}>
+                      <h4>LogicMod PAK component: {item.relativePath.split(/[\\/]/).at(-1)}</h4>
+                      <p>状態候補: {item.relativePath.toLocaleLowerCase().endsWith('.pak.disabled') ? 'disabled suffix observed' : 'PAK candidate observed'}</p>
+                      <button
+                        className="button button-secondary"
+                        type="button"
+                        disabled={
+                          candidateRoot === null ||
+                          uiState.kind === 'preparing' ||
+                          uiState.kind === 'executing'
+                        }
+                        onClick={() => void prepareLogicModToggle(item, action)}
+                      >
+                        LogicMod PAKを{actionLabel} Preview
+                      </button>
+                      {uiState.kind === 'preparing' && <p>fresh evidenceを確認中…</p>}
+                      {uiState.kind === 'failure' && <p>Previewに失敗しました: {uiState.message}</p>}
+                      {response !== undefined && (
+                        <div className="manual-pak-install-preview">
+                          <p>Action: <code>{response.actionKind}</code></p>
+                          <p>Source: <code>{response.sourceRef ?? '—'}</code></p>
+                          <p>Destination: <code>{response.destinationRef ?? '—'}</code></p>
+                          <p>SHA-256: <code>{response.sourceSha256 ?? '—'}</code></p>
+                          <p>Ownership: {response.ownership}</p>
+                          <p>Runtime effect: {response.runtimeEffect}</p>
+                          <p>Compatibility: {response.compatibility}</p>
+                          {response.blockers.length > 0 && (
+                            <p>Blockers: {response.blockers.join(', ')}</p>
+                          )}
+                          {response.approvalRequired && response.operationId !== null && (
+                            <>
+                              <p className="manual-pak-real-write-warning">
+                                ⚠ この操作はLogicMod PAK componentのrename transactionまたは同componentのrecoveryです。
+                              </p>
+                              <button
+                                className="button button-primary manual-pak-real-write-button"
+                                type="button"
+                                disabled={uiState.kind === 'executing'}
+                                onClick={() =>
+                                  void executeLogicModToggle(item.id, response.operationId ?? '')
+                                }
+                              >
+                                {response.status === 'recovery-required'
+                                  ? 'LogicMod PAK componentのrecoveryを実行する'
+                                  : `LogicMod PAKを${response.actionKind === 'logic-mod-pak-enable' ? '有効化' : '無効化'}する`}
+                              </button>
+                            </>
+                          )}
+                          <p>Status: {response.status}</p>
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+                <p className="relationship-safety-note">
+                  この操作はLogicModのPAK componentのみを切り替えます。関連するLua/C++ componentやMOD全体の状態は変更・保証しません。
+                </p>
+              </section>
+              <section className="manual-pak-install" aria-labelledby="logic-mod-install-title">
+                <p className="section-kicker">LogicMod PAK component install</p>
+                <h3 id="logic-mod-install-title">LogicMod PAK componentをインストール</h3>
+                <p className="section-description">
+                  外部の単一PAK componentをLogicModsへ追加します。Previewの内容を確認し、明示承認してから実行してください。
                 </p>
                 <div className="manual-pak-install-actions">
                   <button
@@ -3512,7 +3660,7 @@ function App(): JSX.Element {
                     type="button"
                     onClick={() => void chooseLogicModInstallSource()}
                   >
-                    LogicModを選択
+                    LogicMod PAK componentを選択
                   </button>
                   {logicModInstallSource !== null && <code>{logicModInstallSource}</code>}
                   <button
@@ -3557,7 +3705,7 @@ function App(): JSX.Element {
                           >
                             {logicModInstallState.response.status === 'recovery-required'
                               ? 'リカバリーを承認して実行する'
-                              : 'このLogicModをインストールする'}
+                              : 'このLogicMod PAK componentをインストールする'}
                           </button>
                         </>
                       )}

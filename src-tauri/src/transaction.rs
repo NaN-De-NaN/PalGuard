@@ -17,6 +17,7 @@ const PLAN_VERSION: &str = "PALGUARD_PM10_PLAN_V1";
 const COMMIT_SEAL_VERSION: &str = "PALGUARD_PM10_COMMIT_V1";
 const INSTALL_STATE_DIRECTORY: &str = "manual-pak-install-v1";
 const LOGIC_MOD_INSTALL_STATE_DIRECTORY: &str = "logic-mod-install-v1";
+const LOGIC_MOD_TOGGLE_STATE_DIRECTORY: &str = "logic-mod-toggle-v1";
 
 // These directories share the PM-11 state root but are owned by their own
 // operation-specific discovery code. They are not rename transaction IDs and
@@ -28,6 +29,7 @@ const NON_RENAME_STATE_DIRECTORIES: &[&str] = &[
     "manual-pak-batch-uninstall-v1",
     "manual-pak-uninstall-v1",
     "logic-mod-install-v1",
+    "logic-mod-toggle-v1",
     "ue4ss-update-v1",
 ];
 
@@ -288,10 +290,41 @@ fn validate_real_manual_pak_enable_ref(source: &str) -> Result<(), &'static str>
     Ok(())
 }
 
+fn validate_real_logic_mod_toggle_ref(source: &str, enable: bool) -> Result<(), &'static str> {
+    let suffix = source
+        .strip_prefix(r"Pal\Content\Paks\LogicMods\")
+        .ok_or("UNSUPPORTED_SOURCE_LAYOUT")?;
+    let lower = suffix.to_ascii_lowercase();
+    let valid = if enable {
+        lower.ends_with(".pak.disabled")
+            && !lower[..lower.len() - ".disabled".len()].ends_with(".disabled")
+    } else {
+        lower.ends_with(".pak") && !lower.ends_with(".pak.disabled")
+    };
+    if suffix.is_empty()
+        || suffix.contains(['\\', '/', ':'])
+        || !valid
+        || suffix.eq_ignore_ascii_case("Pal-Windows.pak")
+        || suffix.eq_ignore_ascii_case("Pal-Windows.pak.disabled")
+    {
+        return Err("UNSUPPORTED_SOURCE");
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RealOperation {
     Disable,
     Enable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LogicModToggleEvidence {
+    pub(crate) root_identity: String,
+    pub(crate) logicmods_identity: String,
+    pub(crate) source_identity: String,
+    pub(crate) source_size: u64,
+    pub(crate) source_sha256: String,
 }
 
 fn validate_real_pair(source: &str, destination: &str) -> Result<RealOperation, &'static str> {
@@ -306,6 +339,70 @@ fn validate_real_pair(source: &str, destination: &str) -> Result<RealOperation, 
         return Ok(RealOperation::Enable);
     }
     Err("UNSUPPORTED_SOURCE")
+}
+
+fn validate_real_logic_mod_toggle_pair(
+    source: &str,
+    destination: &str,
+) -> Result<RealOperation, &'static str> {
+    if validate_real_logic_mod_toggle_ref(source, false).is_ok()
+        && derive_destination(source).ok().as_deref() == Some(destination)
+    {
+        return Ok(RealOperation::Disable);
+    }
+    if validate_real_logic_mod_toggle_ref(source, true).is_ok()
+        && derive_enable_destination(source).ok().as_deref() == Some(destination)
+    {
+        return Ok(RealOperation::Enable);
+    }
+    Err("UNSUPPORTED_SOURCE")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TransactionScope {
+    Synthetic,
+    ManualPak,
+    LogicModToggle,
+}
+
+fn validate_scoped_pair(
+    source: &str,
+    destination: &str,
+    scope: TransactionScope,
+) -> Result<(), &'static str> {
+    match scope {
+        TransactionScope::Synthetic => validate_transaction_pair(source, destination, true),
+        TransactionScope::ManualPak => validate_real_pair(source, destination).map(|_| ()),
+        TransactionScope::LogicModToggle => {
+            validate_real_logic_mod_toggle_pair(source, destination).map(|_| ())
+        }
+    }
+}
+
+fn ensure_logic_mod_toggle_destination_absent(destination: &Path) -> Result<(), String> {
+    let parent = destination
+        .parent()
+        .ok_or_else(|| "UNSUPPORTED_DESTINATION_LAYOUT".to_string())?;
+    let expected = destination
+        .file_name()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| "UNSUPPORTED_DESTINATION_LAYOUT".to_string())?;
+    for entry in fs::read_dir(parent).map_err(|_| "LOGICMODS_UNSAFE_OR_MISSING".to_string())? {
+        let entry = entry.map_err(|_| "LOGICMODS_CHILD_UNSAFE".to_string())?;
+        let metadata =
+            fs::symlink_metadata(entry.path()).map_err(|_| "LOGICMODS_CHILD_UNSAFE".to_string())?;
+        if metadata_reparse(&metadata) {
+            return Err("LOGICMODS_REPARSE_CHILD".into());
+        }
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(expected)
+        {
+            return Err("DESTINATION_ALREADY_EXISTS".into());
+        }
+    }
+    Ok(())
 }
 
 fn validate_transaction_pair(
@@ -1471,7 +1568,11 @@ unsafe extern "system" {
 }
 
 #[cfg(windows)]
-fn delete_locked_file(path: &Path, expected: Option<&Path>) -> Result<(), String> {
+fn delete_locked_file(
+    path: &Path,
+    expected: Option<&Path>,
+    expected_identity: Option<&str>,
+) -> Result<(), String> {
     use std::ffi::c_void;
     use std::os::windows::io::AsRawHandle;
 
@@ -1491,6 +1592,12 @@ fn delete_locked_file(path: &Path, expected: Option<&Path>) -> Result<(), String
     const FILE_DISPOSITION_INFO_CLASS: u32 = 4;
 
     let mut target = open_locked_regular(path, true).map_err(|_| "ROLLBACK_FAILED".to_string())?;
+    if let Some(expected_identity) = expected_identity {
+        let identity = query_ntfs_identity(&target).map_err(|_| "ROLLBACK_FAILED".to_string())?;
+        if identity_string(&identity) != expected_identity {
+            return Err("RECOVERY_DESTINATION_MISMATCH".into());
+        }
+    }
     let mut expected_file = match expected {
         Some(expected_path) => Some(
             open_locked_regular(expected_path, false).map_err(|_| "ROLLBACK_FAILED".to_string())?,
@@ -1529,7 +1636,14 @@ fn delete_locked_file(path: &Path, expected: Option<&Path>) -> Result<(), String
 }
 
 #[cfg(not(windows))]
-fn delete_locked_file(path: &Path, expected: Option<&Path>) -> Result<(), String> {
+fn delete_locked_file(
+    path: &Path,
+    expected: Option<&Path>,
+    expected_identity: Option<&str>,
+) -> Result<(), String> {
+    if expected_identity.is_some() {
+        return Err("ROLLBACK_IDENTITY_UNAVAILABLE".into());
+    }
     if let Some(expected_path) = expected {
         if !same_bytes(path, expected_path).map_err(|_| "ROLLBACK_FAILED".to_string())? {
             return Err("RECOVERY_DESTINATION_MISMATCH".into());
@@ -2003,6 +2117,8 @@ pub(crate) struct RenameTransaction {
     commit_seal: PathBuf,
     commit_seal_pending: PathBuf,
     synthetic: bool,
+    scope: TransactionScope,
+    logic_mod_toggle_evidence: Option<LogicModToggleEvidence>,
     #[cfg(test)]
     fail_append_at: Cell<Option<Phase>>,
     #[cfg(test)]
@@ -2029,6 +2145,8 @@ impl RenameTransaction {
             target,
             state,
             true,
+            TransactionScope::Synthetic,
+            None,
             transaction_id,
             source_ref,
             destination_ref,
@@ -2052,6 +2170,8 @@ impl RenameTransaction {
             target,
             state,
             false,
+            TransactionScope::ManualPak,
+            None,
             transaction_id,
             source_ref,
             destination_ref,
@@ -2075,6 +2195,54 @@ impl RenameTransaction {
             target,
             state,
             false,
+            TransactionScope::ManualPak,
+            None,
+            transaction_id,
+            source_ref,
+            destination_ref,
+        )
+    }
+
+    pub(crate) fn prepare_real_logic_mod_toggle(
+        root: &Path,
+        state: &Path,
+        transaction_id: String,
+        source_ref: String,
+        enable: bool,
+        evidence: LogicModToggleEvidence,
+    ) -> Result<Self, String> {
+        validate_real_logic_mod_toggle_ref(&source_ref, enable).map_err(str::to_string)?;
+        let (target, state) = real_root(root, state).map_err(str::to_string)?;
+        if discover_real_logic_mod_toggle_recovery(&state)?.is_some() {
+            return Err("RECOVERY_BLOCKED".into());
+        }
+        let destination_ref = if enable {
+            derive_enable_destination(&source_ref)
+        } else {
+            derive_destination(&source_ref)
+        }
+        .map_err(str::to_string)?;
+        validate_real_logic_mod_toggle_pair(&source_ref, &destination_ref)
+            .map_err(str::to_string)?;
+        if evidence.source_size == 0
+            || evidence.source_sha256.len() != 64
+            || !evidence
+                .source_sha256
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit())
+            || identity_from_string(&evidence.root_identity).is_err()
+            || identity_from_string(&evidence.logicmods_identity).is_err()
+            || identity_from_string(&evidence.source_identity).is_err()
+        {
+            return Err("LOGIC_MOD_EVIDENCE_INVALID".into());
+        }
+        Self::prepare_with_boundary(
+            root,
+            target,
+            state,
+            false,
+            TransactionScope::LogicModToggle,
+            Some(evidence),
             transaction_id,
             source_ref,
             destination_ref,
@@ -2086,6 +2254,8 @@ impl RenameTransaction {
         target: PathBuf,
         state: PathBuf,
         synthetic: bool,
+        scope: TransactionScope,
+        logic_mod_toggle_evidence: Option<LogicModToggleEvidence>,
         transaction_id: String,
         source_ref: String,
         destination_ref: String,
@@ -2110,6 +2280,9 @@ impl RenameTransaction {
         .map_err(str::to_string)?;
         if !boundary_matches {
             return Err("PATH_UNSAFE".into());
+        }
+        if scope == TransactionScope::LogicModToggle {
+            ensure_logic_mod_toggle_destination_absent(&destination)?;
         }
         let dir = state.join(&transaction_id);
         match fs::symlink_metadata(&dir) {
@@ -2168,6 +2341,8 @@ impl RenameTransaction {
             commit_seal,
             commit_seal_pending,
             synthetic,
+            scope,
+            logic_mod_toggle_evidence,
             #[cfg(test)]
             fail_append_at: Cell::new(None),
             #[cfg(test)]
@@ -2221,12 +2396,13 @@ impl RenameTransaction {
         {
             return Err("PLAN_MISMATCH".into());
         }
-        validate_transaction_pair(
+        validate_scoped_pair(
             &self.plan.source_ref,
             &self.plan.destination_ref,
-            self.synthetic,
+            self.scope,
         )
         .map_err(str::to_string)?;
+        self.validate_logic_mod_toggle_directories()?;
         let persisted_journal = journal(&self.journal, &self.plan.transaction_id)?;
         let prepared = persisted_journal
             .first()
@@ -2269,6 +2445,62 @@ impl RenameTransaction {
             }
             Ok(_) => {}
             Err(_) => return Err("COMMIT_SEAL_INVALID".into()),
+        }
+        Ok(())
+    }
+
+    fn validate_logic_mod_toggle_directories(&self) -> Result<(), String> {
+        if self.scope != TransactionScope::LogicModToggle {
+            return Ok(());
+        }
+        let evidence = self
+            .logic_mod_toggle_evidence
+            .as_ref()
+            .ok_or_else(|| "LOGIC_MOD_EVIDENCE_MISSING".to_string())?;
+        let logicmods = self
+            .root
+            .join("Pal")
+            .join("Content")
+            .join("Paks")
+            .join("LogicMods");
+        let (_, root_identity) = open_verified_directory(&self.root)?;
+        let (_, logicmods_identity) = open_verified_directory(&logicmods)
+            .map_err(|_| "LOGICMODS_IDENTITY_UNVERIFIED".to_string())?;
+        if identity_string(&root_identity) != evidence.root_identity
+            || identity_string(&logicmods_identity) != evidence.logicmods_identity
+        {
+            return Err("ROOT_OR_LOGICMODS_IDENTITY_CHANGED".into());
+        }
+        Ok(())
+    }
+
+    fn validate_logic_mod_toggle_file(
+        &self,
+        file: &mut File,
+        identity_required: bool,
+    ) -> Result<(), String> {
+        if self.scope != TransactionScope::LogicModToggle {
+            return Ok(());
+        }
+        let evidence = self
+            .logic_mod_toggle_evidence
+            .as_ref()
+            .ok_or_else(|| "LOGIC_MOD_EVIDENCE_MISSING".to_string())?;
+        let metadata = file
+            .metadata()
+            .map_err(|_| "SOURCE_IDENTITY_UNVERIFIED".to_string())?;
+        if metadata.len() != evidence.source_size {
+            return Err("SOURCE_SIZE_CHANGED".into());
+        }
+        let identity =
+            query_ntfs_identity(file).map_err(|_| "SOURCE_IDENTITY_UNVERIFIED".to_string())?;
+        if identity_required && identity_string(&identity) != evidence.source_identity {
+            return Err("SOURCE_IDENTITY_CHANGED".into());
+        }
+        let digest =
+            digest_hex(&digest_handle(file).map_err(|_| "SOURCE_DIGEST_UNVERIFIED".to_string())?);
+        if !digest.eq_ignore_ascii_case(&evidence.source_sha256) {
+            return Err("SOURCE_DIGEST_CHANGED".into());
         }
         Ok(())
     }
@@ -2576,10 +2808,17 @@ impl RenameTransaction {
         {
             return Err("SOURCE_CHANGED_BEFORE_APPLY".into());
         }
-        match optional_symlink_metadata(&self.destination) {
-            Ok(Some(_)) => return Err("DESTINATION_APPEARED_BEFORE_APPLY".into()),
-            Ok(None) => {}
-            Err(_) => return Err("PATH_UNSAFE".into()),
+        let mut source_handle = open_locked_regular(&self.source, false)
+            .map_err(|_| "SOURCE_CHANGED_BEFORE_APPLY".to_string())?;
+        self.validate_logic_mod_toggle_file(&mut source_handle, true)?;
+        if self.scope == TransactionScope::LogicModToggle {
+            ensure_logic_mod_toggle_destination_absent(&self.destination)?;
+        } else {
+            match optional_symlink_metadata(&self.destination) {
+                Ok(Some(_)) => return Err("DESTINATION_APPEARED_BEFORE_APPLY".into()),
+                Ok(None) => {}
+                Err(_) => return Err("PATH_UNSAFE".into()),
+            }
         }
         let same = same_bytes(&self.source, &self.backup)
             .map_err(|_| "SOURCE_CHANGED_BEFORE_APPLY".to_string())?;
@@ -2636,6 +2875,7 @@ impl RenameTransaction {
                 .map_err(|_| "BACKUP_VERIFY_FAILED".to_string())?;
             let same = same_open_files(&mut source_lock, &mut backup_lock)
                 .map_err(|_| "SOURCE_CHANGED_BEFORE_APPLY".to_string())?;
+            self.validate_logic_mod_toggle_file(&mut source_lock, true)?;
             if metadata_reparse(&source_metadata)
                 || !source_metadata.is_file()
                 || metadata_reparse(&backup_metadata)
@@ -2644,11 +2884,15 @@ impl RenameTransaction {
             {
                 return Err("SOURCE_CHANGED_BEFORE_APPLY".into());
             }
-            match optional_symlink_metadata(&self.destination) {
-                Ok(Some(_)) => Err(String::from("DESTINATION_APPEARED_BEFORE_APPLY")),
-                Ok(None) => Ok(()),
-                Err(_) => Err("PATH_UNSAFE".into()),
-            }?;
+            if self.scope == TransactionScope::LogicModToggle {
+                ensure_logic_mod_toggle_destination_absent(&self.destination)?;
+            } else {
+                match optional_symlink_metadata(&self.destination) {
+                    Ok(Some(_)) => Err(String::from("DESTINATION_APPEARED_BEFORE_APPLY")),
+                    Ok(None) => Ok(()),
+                    Err(_) => Err("PATH_UNSAFE".into()),
+                }?;
+            }
             final_gate()
         };
         if let Err(error) = immediate_check() {
@@ -2720,6 +2964,7 @@ impl RenameTransaction {
     fn verify_locked(&self, destination: &mut File, backup: &mut File) -> Result<bool, String> {
         self.validate_boundary()?;
         self.validate_backup_integrity()?;
+        self.validate_logic_mod_toggle_file(destination, true)?;
         let source_absent = match optional_symlink_metadata(&self.source) {
             Ok(None) => true,
             Ok(Some(_)) => false,
@@ -2759,7 +3004,7 @@ impl RenameTransaction {
             && same_bytes(&self.destination, &self.backup).unwrap_or(false))
     }
     pub(crate) fn rollback(&self) -> Result<(), String> {
-        self.rollback_with_expected_destination(false)
+        self.rollback_with_expected_destination(self.scope == TransactionScope::LogicModToggle)
     }
 
     fn rollback_with_expected_destination(
@@ -2810,9 +3055,21 @@ impl RenameTransaction {
                 return Err("ROLLBACK_AMBIGUOUS".into());
             }
             if destination_exists {
+                let expected_identity = if self.scope == TransactionScope::LogicModToggle {
+                    Some(
+                        self.logic_mod_toggle_evidence
+                            .as_ref()
+                            .ok_or_else(|| "LOGIC_MOD_EVIDENCE_MISSING".to_string())?
+                            .source_identity
+                            .as_str(),
+                    )
+                } else {
+                    None
+                };
                 delete_locked_file(
                     &self.destination,
                     require_destination_match.then_some(self.backup.as_path()),
+                    expected_identity,
                 )?;
             }
             if !source_exists {
@@ -2969,7 +3226,14 @@ impl RenameTransaction {
     /// Restart entry point: source/destination are recovered only from the
     /// immutable PREPARED journal record, never from caller-supplied refs.
     pub(crate) fn recover_existing(root: &Path, transaction_id: &str) -> TransactionResult {
-        Self::recover_existing_at(root, None, transaction_id, true)
+        Self::recover_existing_at(
+            root,
+            None,
+            transaction_id,
+            true,
+            TransactionScope::Synthetic,
+            None,
+        )
     }
 
     pub(crate) fn recover_existing_real(
@@ -2977,7 +3241,30 @@ impl RenameTransaction {
         state: &Path,
         transaction_id: &str,
     ) -> TransactionResult {
-        Self::recover_existing_at(root, Some(state), transaction_id, false)
+        Self::recover_existing_at(
+            root,
+            Some(state),
+            transaction_id,
+            false,
+            TransactionScope::ManualPak,
+            None,
+        )
+    }
+
+    pub(crate) fn recover_existing_real_logic_mod_toggle(
+        root: &Path,
+        state: &Path,
+        transaction_id: &str,
+        evidence: LogicModToggleEvidence,
+    ) -> TransactionResult {
+        Self::recover_existing_at(
+            root,
+            Some(state),
+            transaction_id,
+            false,
+            TransactionScope::LogicModToggle,
+            Some(evidence),
+        )
     }
 
     pub(crate) fn open_existing_real(
@@ -2985,7 +3272,30 @@ impl RenameTransaction {
         state: &Path,
         transaction_id: &str,
     ) -> Result<Self, String> {
-        Self::open_existing_at(root, state, transaction_id, false)
+        Self::open_existing_at(
+            root,
+            state,
+            transaction_id,
+            false,
+            TransactionScope::ManualPak,
+            None,
+        )
+    }
+
+    pub(crate) fn open_existing_real_logic_mod_toggle(
+        root: &Path,
+        state: &Path,
+        transaction_id: &str,
+        evidence: LogicModToggleEvidence,
+    ) -> Result<Self, String> {
+        Self::open_existing_at(
+            root,
+            state,
+            transaction_id,
+            false,
+            TransactionScope::LogicModToggle,
+            Some(evidence),
+        )
     }
 
     fn open_existing_at(
@@ -2993,6 +3303,8 @@ impl RenameTransaction {
         state: &Path,
         transaction_id: &str,
         synthetic: bool,
+        scope: TransactionScope,
+        logic_mod_toggle_evidence: Option<LogicModToggleEvidence>,
     ) -> Result<Self, String> {
         if !valid_id(transaction_id) {
             return Err("INVALID_TRANSACTION_ID".into());
@@ -3030,15 +3342,9 @@ impl RenameTransaction {
             .destination_ref
             .clone()
             .ok_or_else(|| "RECOVERY_JOURNAL_INVALID".to_string())?;
-        if !synthetic && validate_real_pair(&source_ref, &destination_ref).is_err() {
-            return Err("PLAN_MISMATCH".into());
-        }
         if persisted_plan.source_ref != source_ref
             || persisted_plan.destination_ref != destination_ref
-            || (!synthetic && validate_real_pair(&source_ref, &destination_ref).is_err())
-            || (synthetic
-                && derive_destination(&source_ref).ok().as_deref()
-                    != Some(destination_ref.as_str()))
+            || validate_scoped_pair(&source_ref, &destination_ref, scope).is_err()
         {
             return Err("PLAN_MISMATCH".into());
         }
@@ -3063,6 +3369,8 @@ impl RenameTransaction {
             commit_seal: transaction_dir.join("commit.seal"),
             commit_seal_pending: transaction_dir.join("commit.seal.pending"),
             synthetic,
+            scope,
+            logic_mod_toggle_evidence,
             #[cfg(test)]
             fail_append_at: Cell::new(None),
             #[cfg(test)]
@@ -3079,6 +3387,8 @@ impl RenameTransaction {
         real_state: Option<&Path>,
         transaction_id: &str,
         synthetic: bool,
+        scope: TransactionScope,
+        logic_mod_toggle_evidence: Option<LogicModToggleEvidence>,
     ) -> TransactionResult {
         if !valid_id(transaction_id) {
             return TransactionResult::RecoveryBlocked("INVALID_TRANSACTION_ID".into());
@@ -3122,13 +3432,11 @@ impl RenameTransaction {
             Some(v) => v,
             None => return TransactionResult::RecoveryBlocked("RECOVERY_JOURNAL_INVALID".into()),
         };
-        if validate_transaction_pair(&source_ref, &destination_ref, synthetic).is_err() {
+        if validate_scoped_pair(&source_ref, &destination_ref, scope).is_err() {
             return TransactionResult::RecoveryBlocked("RECOVERY_JOURNAL_INVALID".into());
         }
         if !synthetic {
-            if validate_real_pair(&source_ref, &destination_ref).is_err()
-                || persisted_plan.root_ref.as_deref() != Some(root.to_string_lossy().as_ref())
-            {
+            if persisted_plan.root_ref.as_deref() != Some(root.to_string_lossy().as_ref()) {
                 return TransactionResult::RecoveryBlocked("PLAN_MISMATCH".into());
             }
         }
@@ -3174,6 +3482,8 @@ impl RenameTransaction {
             commit_seal: transaction_dir.join("commit.seal"),
             commit_seal_pending: transaction_dir.join("commit.seal.pending"),
             synthetic,
+            scope,
+            logic_mod_toggle_evidence,
             #[cfg(test)]
             fail_append_at: Cell::new(None),
             #[cfg(test)]
@@ -3201,7 +3511,7 @@ pub(crate) struct RecoveryCandidate {
 
 /// Discover, but never mutate, one bounded incomplete real transaction.
 pub(crate) fn discover_real_recovery(state: &Path) -> Result<Option<RecoveryCandidate>, String> {
-    discover_real_recovery_inner(state, false)
+    discover_real_recovery_inner(state, false, false, TransactionScope::ManualPak)
 }
 
 /// Discover unrelated rename recovery while allowing the LogicMod operation
@@ -3209,12 +3519,30 @@ pub(crate) fn discover_real_recovery(state: &Path) -> Result<Option<RecoveryCand
 pub(crate) fn discover_real_recovery_for_logic_mod(
     state: &Path,
 ) -> Result<Option<RecoveryCandidate>, String> {
-    discover_real_recovery_inner(state, true)
+    discover_real_recovery_inner(state, true, false, TransactionScope::ManualPak)
+}
+
+/// Inspect shared write state while allowing LogicMod toggle to discover its
+/// own namespace through the operation-specific recovery entry point.
+pub(crate) fn discover_real_recovery_for_logic_mod_toggle(
+    state: &Path,
+) -> Result<Option<RecoveryCandidate>, String> {
+    discover_real_recovery_inner(state, false, true, TransactionScope::ManualPak)
+}
+
+/// Discover an unfinished LogicMod toggle transaction inside its private
+/// namespace. Manual PAK recovery never calls this entry point.
+pub(crate) fn discover_real_logic_mod_toggle_recovery(
+    state: &Path,
+) -> Result<Option<RecoveryCandidate>, String> {
+    discover_real_recovery_inner(state, false, false, TransactionScope::LogicModToggle)
 }
 
 fn discover_real_recovery_inner(
     state: &Path,
     ignore_logic_mod_recovery: bool,
+    ignore_logic_mod_toggle: bool,
+    scope: TransactionScope,
 ) -> Result<Option<RecoveryCandidate>, String> {
     let metadata = fs::symlink_metadata(state).map_err(|_| "RECOVERY_BLOCKED".to_string())?;
     if metadata_reparse(&metadata) || !metadata.is_dir() {
@@ -3246,6 +3574,20 @@ fn discover_real_recovery_inner(
             }
             if !ignore_logic_mod_recovery
                 && crate::logic_mod_install::has_unfinished_logic_mod_install(state)
+                    .map_err(|_| "RECOVERY_BLOCKED".to_string())?
+            {
+                return Err("RECOVERY_BLOCKED".into());
+            }
+            continue;
+        }
+        if id == LOGIC_MOD_TOGGLE_STATE_DIRECTORY {
+            let namespace_metadata =
+                fs::symlink_metadata(entry.path()).map_err(|_| "RECOVERY_BLOCKED".to_string())?;
+            if metadata_reparse(&namespace_metadata) || !namespace_metadata.is_dir() {
+                return Err("RECOVERY_BLOCKED".into());
+            }
+            if !ignore_logic_mod_toggle
+                && crate::logic_mod_toggle::has_unfinished_logic_mod_toggle(state)
                     .map_err(|_| "RECOVERY_BLOCKED".to_string())?
             {
                 return Err("RECOVERY_BLOCKED".into());
@@ -3295,7 +3637,7 @@ fn discover_real_recovery_inner(
             .ok_or_else(|| "RECOVERY_BLOCKED".to_string())?;
         if plan.source_ref != source_ref
             || plan.destination_ref != destination_ref
-            || validate_real_pair(&source_ref, &destination_ref).is_err()
+            || validate_scoped_pair(&source_ref, &destination_ref, scope).is_err()
         {
             return Err("RECOVERY_BLOCKED".into());
         }
@@ -3310,21 +3652,27 @@ fn discover_real_recovery_inner(
                     &plan.transaction_id,
                     &plan.source_ref,
                     &plan.destination_ref,
+                    scope,
                 )? {
                     return Err("RECOVERY_BLOCKED".into());
                 }
                 continue;
             }
-            Phase::Aborted | Phase::RecoveryBlocked => {
-                return Err("RECOVERY_BLOCKED".into());
-            }
+            Phase::Aborted if scope == TransactionScope::LogicModToggle => continue,
+            Phase::Aborted | Phase::RecoveryBlocked => return Err("RECOVERY_BLOCKED".into()),
             _ => {
                 real_root(Path::new(&root_ref), state)
                     .map_err(|_| "RECOVERY_BLOCKED".to_string())?;
             }
         }
-        let operation = validate_real_pair(&source_ref, &destination_ref)
-            .map_err(|_| "RECOVERY_BLOCKED".to_string())?;
+        let operation = match scope {
+            TransactionScope::ManualPak => validate_real_pair(&source_ref, &destination_ref),
+            TransactionScope::LogicModToggle => {
+                validate_real_logic_mod_toggle_pair(&source_ref, &destination_ref)
+            }
+            TransactionScope::Synthetic => return Err("RECOVERY_BLOCKED".into()),
+        }
+        .map_err(|_| "RECOVERY_BLOCKED".to_string())?;
         let candidate = RecoveryCandidate {
             transaction_id: id,
             root_ref,
@@ -3345,8 +3693,9 @@ fn commit_seal_is_valid(
     transaction_id: &str,
     source_ref: &str,
     destination_ref: &str,
+    scope: TransactionScope,
 ) -> Result<bool, String> {
-    if validate_real_pair(source_ref, destination_ref).is_err() {
+    if validate_scoped_pair(source_ref, destination_ref, scope).is_err() {
         return Err("RECOVERY_BLOCKED".into());
     }
     let digest = read_digest(&dir.join("backup.sha256"))?;
@@ -4380,7 +4729,7 @@ mod tests {
         fs::write(&destination, b"replacement").unwrap();
         fs::write(&expected, b"expected").unwrap();
         assert_eq!(
-            delete_locked_file(&destination, Some(&expected)).unwrap_err(),
+            delete_locked_file(&destination, Some(&expected), None).unwrap_err(),
             "RECOVERY_DESTINATION_MISMATCH"
         );
         assert_eq!(fs::read(destination).unwrap(), b"replacement");
