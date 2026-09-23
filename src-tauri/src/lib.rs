@@ -1484,6 +1484,13 @@ fn valid_mods_suffix(path: &str, prefix: &str) -> bool {
 
 #[cfg(windows)]
 fn valid_native_mod_path(path: &str) -> bool {
+    if matches!(
+        path,
+        "Pal\\Binaries\\Win64\\UE4SS_SDK_Backends\\UE4SS.json"
+            | "Pal\\Binaries\\Win64\\ue4ss\\UE4SS_SDK_Backends\\UE4SS.json"
+    ) {
+        return true;
+    }
     for prefix in [
         "Pal\\Content\\Paks\\LogicMods\\",
         "Pal\\Content\\Paks\\mods\\",
@@ -3702,6 +3709,7 @@ mod tests {
                 members: Vec::new(),
                 manifest_issues: Vec::new(),
                 evidence_issues: Vec::new(),
+                placement_qualification: None,
             },
             management_source: "EXTERNAL_OR_UNKNOWN".to_owned(),
             files: Vec::new(),

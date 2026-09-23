@@ -212,6 +212,13 @@ test('MVP-2 real-root operation returns stable handle-bound direct-child entries
     join(realScanRoot, 'Pal', 'Binaries', 'Win64', 'ue4ss', 'Mods', 'PalSchema', 'mods', 'items'),
     { recursive: true }
   )
+  mkdirSync(join(realScanRoot, 'Pal', 'Binaries', 'Win64', 'UE4SS_SDK_Backends'), {
+    recursive: true
+  })
+  mkdirSync(
+    join(realScanRoot, 'Pal', 'Binaries', 'Win64', 'ue4ss', 'UE4SS_SDK_Backends'),
+    { recursive: true }
+  )
   writeFileSync(join(realScanRoot, 'Pal', 'Content', 'Paks', 'actual.pak'), 'pak')
   writeFileSync(
     join(realScanRoot, 'Pal', 'Content', 'Paks', 'LogicMods', 'logic.pak.disabled'),
@@ -225,6 +232,18 @@ test('MVP-2 real-root operation returns stable handle-bound direct-child entries
   writeFileSync(
     join(realScanRoot, 'Pal', 'Binaries', 'Win64', 'ue4ss', 'MemberVariableLayout.ini'),
     'layout'
+  )
+  writeFileSync(
+    join(realScanRoot, 'Pal', 'Binaries', 'Win64', 'UE4SS_SDK_Backends', 'UE4SS.json'),
+    '{"legacy":true}'
+  )
+  writeFileSync(
+    join(realScanRoot, 'Pal', 'Binaries', 'Win64', 'ue4ss', 'UE4SS_SDK_Backends', 'UE4SS.json'),
+    '{"current":true}'
+  )
+  writeFileSync(
+    join(realScanRoot, 'Pal', 'Binaries', 'Win64', 'ue4ss', 'UE4SS_SDK_Backends', 'unrelated.json'),
+    '{"unrelated":true}'
   )
   const selectedRoot = realpathSync(realScanRoot)
   const realRequest = JSON.stringify({
@@ -259,6 +278,7 @@ test('MVP-2 real-root operation returns stable handle-bound direct-child entries
       response.initialEntries.binariesWin64.map((entry) => entry.relativePath),
       [
         'Pal\\Binaries\\Win64\\Mods',
+        'Pal\\Binaries\\Win64\\UE4SS_SDK_Backends',
         'Pal\\Binaries\\Win64\\loader.dll',
         'Pal\\Binaries\\Win64\\ue4ss'
       ]
@@ -270,13 +290,22 @@ test('MVP-2 real-root operation returns stable handle-bound direct-child entries
         'Pal\\Binaries\\Win64\\Mods\\LuaExample',
         'Pal\\Binaries\\Win64\\Mods\\LuaExample\\Scripts',
         'Pal\\Binaries\\Win64\\Mods\\LuaExample\\Scripts\\main.lua',
+        'Pal\\Binaries\\Win64\\UE4SS_SDK_Backends\\UE4SS.json',
         'Pal\\Binaries\\Win64\\ue4ss\\MemberVariableLayout.ini',
         'Pal\\Binaries\\Win64\\ue4ss\\Mods',
         'Pal\\Binaries\\Win64\\ue4ss\\Mods\\PalSchema',
         'Pal\\Binaries\\Win64\\ue4ss\\Mods\\PalSchema\\mods',
         'Pal\\Binaries\\Win64\\ue4ss\\Mods\\PalSchema\\mods\\items',
+        'Pal\\Binaries\\Win64\\ue4ss\\UE4SS_SDK_Backends',
+        'Pal\\Binaries\\Win64\\ue4ss\\UE4SS_SDK_Backends\\UE4SS.json',
         'Pal\\Content\\Paks\\LogicMods\\logic.pak.disabled'
       ]
+    )
+    assert.equal(
+      response.initialEntries.modPaths.some((entry) =>
+        entry.relativePath.endsWith('UE4SS_SDK_Backends\\unrelated.json')
+      ),
+      false
     )
     for (const entry of [
       ...response.initialEntries.contentPaks,
@@ -391,6 +420,11 @@ test('MVP-2 real-root operation returns stable handle-bound direct-child entries
     rmdirSync(join(realScanRoot, 'Pal', 'Binaries', 'Win64', 'ue4ss', 'Mods', 'PalSchema'))
     rmdirSync(join(realScanRoot, 'Pal', 'Binaries', 'Win64', 'ue4ss', 'Mods'))
     unlinkSync(join(realScanRoot, 'Pal', 'Binaries', 'Win64', 'ue4ss', 'MemberVariableLayout.ini'))
+    unlinkSync(join(realScanRoot, 'Pal', 'Binaries', 'Win64', 'UE4SS_SDK_Backends', 'UE4SS.json'))
+    unlinkSync(join(realScanRoot, 'Pal', 'Binaries', 'Win64', 'ue4ss', 'UE4SS_SDK_Backends', 'UE4SS.json'))
+    unlinkSync(join(realScanRoot, 'Pal', 'Binaries', 'Win64', 'ue4ss', 'UE4SS_SDK_Backends', 'unrelated.json'))
+    rmdirSync(join(realScanRoot, 'Pal', 'Binaries', 'Win64', 'UE4SS_SDK_Backends'))
+    rmdirSync(join(realScanRoot, 'Pal', 'Binaries', 'Win64', 'ue4ss', 'UE4SS_SDK_Backends'))
     rmdirSync(join(realScanRoot, 'Pal', 'Binaries', 'Win64', 'ue4ss'))
     unlinkSync(join(realScanRoot, 'Pal', 'Binaries', 'Win64', 'loader.dll'))
     rmdirSync(join(realScanRoot, 'Pal', 'Content', 'Paks'))

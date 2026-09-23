@@ -71,7 +71,7 @@
       "properties": {
         "relativePath": {
           "type": "string", "minLength": 24, "maxLength": 1024,
-          "pattern": "^(Pal\\\\Content\\\\Paks\\\\(LogicMods|mods)\\\\[^\\\\/\\\"\\u0000-\\u001f]+|Pal\\\\Binaries\\\\Win64\\\\ue4ss\\\\[^\\\\/\\\"\\u0000-\\u001f]+|Pal\\\\Binaries\\\\Win64\\\\(ue4ss\\\\)?Mods\\\\[^\\\\/\\\"\\u0000-\\u001f]+(\\\\[^\\\\/\\\"\\u0000-\\u001f]+|\\\\(Scripts|dlls|mods)\\\\[^\\\\/\\\"\\u0000-\\u001f]+)?)$"
+          "pattern": "^(Pal\\\\Content\\\\Paks\\\\(LogicMods|mods)\\\\[^\\\\/\\\"\\u0000-\\u001f]+|Pal\\\\Binaries\\\\Win64\\\\(ue4ss\\\\)?\\\\UE4SS_SDK_Backends\\\\UE4SS\\.json|Pal\\\\Binaries\\\\Win64\\\\ue4ss\\\\[^\\\\/\\\"\\u0000-\\u001f]+|Pal\\\\Binaries\\\\Win64\\\\(ue4ss\\\\)?Mods\\\\[^\\\\/\\\"\\u0000-\\u001f]+(\\\\[^\\\\/\\\"\\u0000-\\u001f]+|\\\\(Scripts|dlls|mods)\\\\[^\\\\/\\\"\\u0000-\\u001f]+)?)$"
         },
         "objectKind": { "enum": ["file", "directory"] },
         "byteSize": { "type": "integer", "minimum": 0, "maximum": 18446744073709551615 },

@@ -1715,6 +1715,7 @@ mod tests {
                 members: Vec::new(),
                 manifest_issues: Vec::new(),
                 evidence_issues: Vec::new(),
+                placement_qualification: None,
             },
             management_source: "EXTERNAL_OR_UNKNOWN".to_owned(),
             files: vec![

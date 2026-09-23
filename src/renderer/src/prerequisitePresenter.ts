@@ -73,6 +73,14 @@ export interface Ue4ssManagementAssessment {
       readonly status: string
     }[]
     readonly evidenceIssues: readonly string[]
+    readonly placementQualification: {
+      readonly relativePath: string
+      readonly currentPlacement: string
+      readonly legacyPlacement: string
+      readonly functionalRole: string
+      readonly sdkGeneratorMeaning: string
+      readonly loaderRuntimeImpact: string
+    } | null
   }
   readonly managementSource: PrerequisiteManagementSource
   readonly files: readonly {
