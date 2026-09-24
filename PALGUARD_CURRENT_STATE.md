@@ -50,7 +50,8 @@ Commit: `346e6b2 fix: handle empty LogicMods directory scan`
 ## PM-38 — LogicMod Bundle Relationship / Whole-MOD Planning
 
 ```text
-Result: PASS / CLOSED
+Result: PASS / CLOSED / PUSHED
+Commit: `54c1706 feat: add LogicMod bundle relationship planning`
 HEAD baseline: `346e6b2 fix: handle empty LogicMods directory scan`
 Scope: managed direct-child LogicMod PAK anchor; existing bounded inventory and PM-33/36 provenance only
 Relationship: case-insensitive same-name Lua/native-DLL-shaped candidates remain candidates, never ownership
@@ -63,7 +64,7 @@ Apply: unavailable
 Validation: PM-38/PM-33–36 LogicMod tests (55), inventory relationship tests (32), and renderer bundle contract tests (3) passed; FIX2 renderer lifecycle tests (7), web typecheck/build, changed Rust rustfmt check, `cargo check`, and `git diff --check` passed. Full `npm run test:contracts` remains blocked by the pre-existing PM-20 fixture missing `freshAssessment.packageIdentity`.
 Real Environment Writes / Deletes / Renames: 0 / 0 / 0
 Save/User-data Writes: 0
-Commit / Push: NOT PERFORMED
+Commit / Push: PUSHED
 ```
 
 ## PM-16 — Evidence-Based Dependency / Conflict Candidate Diagnostics
