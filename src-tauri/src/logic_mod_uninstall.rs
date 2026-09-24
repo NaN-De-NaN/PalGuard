@@ -522,11 +522,11 @@ fn resolve_committed_install(
     rename_state: &Path,
     fresh: &FreshTarget,
 ) -> Result<CommittedLogicModInstall, String> {
-    let committed = logic_mod_install::committed_logic_mod_installs(rename_state)
+    let committed = crate::logic_mod_update::committed_managed_logic_mod_installs(rename_state)
         .map_err(|_| "PROVENANCE_DISCOVERY_BLOCKED".to_string())?;
     let same_destination = committed
         .iter()
-        .filter(|value| value.destination_ref == fresh.destination_ref)
+        .filter(|value| value.install.destination_ref == fresh.destination_ref)
         .collect::<Vec<_>>();
     if same_destination.is_empty() {
         return Err("PALGUARD_MANAGED_PROVENANCE_NOT_FOUND".into());
@@ -534,8 +534,8 @@ fn resolve_committed_install(
     let same_directories = same_destination
         .into_iter()
         .filter(|value| {
-            value.root_identity == fresh.root_identity
-                && value.logicmods_identity == fresh.logicmods_identity
+            value.install.root_identity == fresh.root_identity
+                && value.install.logicmods_identity == fresh.logicmods_identity
         })
         .collect::<Vec<_>>();
     if same_directories.is_empty() {
@@ -543,7 +543,7 @@ fn resolve_committed_install(
     }
     let same_file = same_directories
         .into_iter()
-        .filter(|value| value.published_identity == fresh.target_identity)
+        .filter(|value| value.install.published_identity == fresh.target_identity)
         .collect::<Vec<_>>();
     if same_file.is_empty() {
         return Err("MANAGED_IDENTITY_MISMATCH".into());
@@ -551,8 +551,9 @@ fn resolve_committed_install(
     let same_content = same_file
         .into_iter()
         .filter(|value| {
-            value.source_size == fresh.target_size
+            value.install.source_size == fresh.target_size
                 && value
+                    .install
                     .source_sha256
                     .eq_ignore_ascii_case(&fresh.target_sha256)
         })
@@ -563,7 +564,7 @@ fn resolve_committed_install(
     if same_content.len() != 1 {
         return Err("AMBIGUOUS_MANAGED_TARGET".into());
     }
-    Ok(same_content[0].clone())
+    Ok(same_content[0].install.clone())
 }
 
 fn record_from_evidence(
@@ -809,19 +810,20 @@ fn peer_recovery_blocked(rename_state: &Path) -> Result<bool, String> {
         || crate::manual_pak_batch_install::has_unfinished_batch_install(rename_state)?
         || crate::manual_pak_batch_uninstall::has_unfinished_batch_uninstall(rename_state)?
         || logic_mod_install::has_unfinished_logic_mod_install(rename_state)?
-        || crate::logic_mod_toggle::has_unfinished_logic_mod_toggle(rename_state)?)
+        || crate::logic_mod_toggle::has_unfinished_logic_mod_toggle(rename_state)?
+        || crate::logic_mod_update::has_unfinished_logic_mod_update(rename_state)?)
 }
 
 fn validate_pm33_provenance(rename_state: &Path, record: &UninstallRecord) -> Result<(), String> {
-    let matches = logic_mod_install::committed_logic_mod_installs(rename_state)
+    let matches = crate::logic_mod_update::committed_managed_logic_mod_installs(rename_state)
         .map_err(|_| "PROVENANCE_REVALIDATION_FAILED".to_string())?
         .into_iter()
-        .filter(|value| value.operation_id == record.install_operation_id)
+        .filter(|value| value.install.operation_id == record.install_operation_id)
         .collect::<Vec<_>>();
     if matches.len() != 1 {
         return Err("PROVENANCE_REVALIDATION_FAILED".into());
     }
-    let provenance = &matches[0];
+    let provenance = &matches[0].install;
     if provenance.root_identity != record.root_identity
         || provenance.logicmods_identity != record.logicmods_identity
         || provenance.destination_ref != original_destination_ref(&record.target_ref)?
@@ -845,7 +847,7 @@ fn prepare_logic_mod_uninstall<R: Runtime>(
     prepare_logic_mod_uninstall_at_state(state, request, rename_state)
 }
 
-fn prepare_logic_mod_uninstall_at_state(
+pub(crate) fn prepare_logic_mod_uninstall_at_state(
     state: &ManualPakWriteState,
     request: PrepareLogicModUninstallRequest,
     rename_state: PathBuf,

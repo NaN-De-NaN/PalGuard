@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
 import type { JSX } from 'react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   collectDiagnostics,
   humanizeScanError,
@@ -52,6 +52,10 @@ import {
   parseLogicModUninstallResponse,
   type LogicModUninstallResponse
 } from './logicModUninstallContract.ts'
+import {
+  parseLogicModUpdateResponse,
+  type LogicModUpdateResponse
+} from './logicModUpdateContract.ts'
 import {
   parseManualPakBatchInstallResponse,
   type ManualPakBatchInstallResponse
@@ -217,6 +221,13 @@ type LogicModUninstallUiState =
   | { readonly kind: 'preparing' }
   | { readonly kind: 'executing'; readonly response: LogicModUninstallResponse }
   | { readonly kind: 'result'; readonly response: LogicModUninstallResponse }
+  | { readonly kind: 'failure'; readonly message: string }
+
+type LogicModUpdateUiState =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'preparing' }
+  | { readonly kind: 'executing'; readonly response: LogicModUpdateResponse }
+  | { readonly kind: 'result'; readonly response: LogicModUpdateResponse }
   | { readonly kind: 'failure'; readonly message: string }
 
 type ManualPakBatchInstallUiState =
@@ -1068,6 +1079,11 @@ function App(): JSX.Element {
   const [logicModUninstallStates, setLogicModUninstallStates] = useState<
     ReadonlyMap<string, LogicModUninstallUiState>
   >(new Map())
+  const [logicModUpdateStates, setLogicModUpdateStates] = useState<
+    ReadonlyMap<string, LogicModUpdateUiState>
+  >(new Map())
+  const [logicModUpdateRecoveryState, setLogicModUpdateRecoveryState] =
+    useState<LogicModUpdateUiState>({ kind: 'idle' })
   const [manualPakBatchInstallSources, setManualPakBatchInstallSources] = useState<readonly string[]>([])
   const [manualPakBatchInstallState, setManualPakBatchInstallState] =
     useState<ManualPakBatchInstallUiState>({ kind: 'idle' })
@@ -1086,6 +1102,33 @@ function App(): JSX.Element {
   const [recentManualPakOperations, setRecentManualPakOperations] = useState<
     readonly { time: string; direction: string; count: number; status: string }[]
   >([])
+
+  useEffect(() => {
+    if (candidateRoot === null || candidateRoot === 'repo://fixtures/mvp1-steam-client') {
+      setLogicModUpdateRecoveryState({ kind: 'idle' })
+      return
+    }
+    let active = true
+    setLogicModUpdateRecoveryState({ kind: 'preparing' })
+    void invoke<unknown>('discover_logic_mod_update_recovery', {
+      request: { candidateRoot }
+    })
+      .then((raw) => parseLogicModUpdateResponse(raw))
+      .then((response) => {
+        if (!active) return
+        setLogicModUpdateRecoveryState(
+          response.status === 'clear' ? { kind: 'idle' } : { kind: 'result', response }
+        )
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setLogicModUpdateRecoveryState({ kind: 'failure', message: errorMessage(error) })
+        }
+      })
+    return () => {
+      active = false
+    }
+  }, [candidateRoot])
 
   const discoverManualPakProvenance = async (root: string): Promise<void> => {
     setManualPakProvenanceDiscoveryState({ kind: 'loading' })
@@ -1192,6 +1235,8 @@ function App(): JSX.Element {
         setLogicModInstallState({ kind: 'idle' })
         setLogicModToggleStates(new Map())
         setLogicModUninstallStates(new Map())
+        setLogicModUpdateStates(new Map())
+        setLogicModUpdateRecoveryState({ kind: 'idle' })
         setManualPakBatchInstallSources([])
         setManualPakBatchInstallState({ kind: 'idle' })
         setManualPakUninstallState({ kind: 'idle' })
@@ -1698,6 +1743,104 @@ function App(): JSX.Element {
       setLogicModUninstallStates((current) =>
         new Map(current).set(itemId, { kind: 'failure', message: errorMessage(error) })
       )
+    }
+  }
+
+  const prepareLogicModUpdate = async (item: InventoryItem, sourcePath: string): Promise<void> => {
+    if (candidateRoot === null) return
+    setLogicModUpdateStates((current) =>
+      new Map(current).set(item.id, { kind: 'preparing' })
+    )
+    try {
+      const raw = await invoke<unknown>('prepare_logic_mod_update', {
+        request: { candidateRoot, selectedItemId: item.id, sourcePath }
+      })
+      setLogicModUpdateStates((current) =>
+        new Map(current).set(item.id, {
+          kind: 'result',
+          response: parseLogicModUpdateResponse(raw)
+        })
+      )
+    } catch (error: unknown) {
+      setLogicModUpdateStates((current) =>
+        new Map(current).set(item.id, { kind: 'failure', message: errorMessage(error) })
+      )
+    }
+  }
+
+  const chooseLogicModUpdateSource = async (item: InventoryItem): Promise<void> => {
+    try {
+      const selected = await open({
+        directory: false,
+        multiple: false,
+        title: '同名のLogicMod PAK component更新元を選択',
+        filters: [{ name: 'PAK', extensions: ['pak'] }]
+      })
+      if (typeof selected === 'string') {
+        await prepareLogicModUpdate(item, selected)
+      }
+    } catch (error: unknown) {
+      setLogicModUpdateStates((current) =>
+        new Map(current).set(item.id, { kind: 'failure', message: errorMessage(error) })
+      )
+    }
+  }
+
+  const executeLogicModUpdate = async (itemId: string, operationId: string): Promise<void> => {
+    const currentState = logicModUpdateStates.get(itemId)
+    if (currentState?.kind !== 'result') return
+    const preview = currentState.response
+    setLogicModUpdateStates((current) =>
+      new Map(current).set(itemId, { kind: 'executing', response: preview })
+    )
+    try {
+      const raw = await invoke<unknown>('execute_logic_mod_update', {
+        request: { operationId, approved: true }
+      })
+      const response = parseLogicModUpdateResponse(raw)
+      setLogicModUpdateStates((current) =>
+        new Map(current).set(itemId, { kind: 'result', response })
+      )
+      if (response.status === 'recovery-required') {
+        setLogicModUpdateRecoveryState({ kind: 'result', response })
+      }
+    } catch (error: unknown) {
+      setLogicModUpdateStates((current) =>
+        new Map(current).set(itemId, { kind: 'failure', message: errorMessage(error) })
+      )
+    }
+  }
+
+  const prepareLogicModUpdateRecovery = async (operationId: string): Promise<void> => {
+    if (candidateRoot === null) return
+    setLogicModUpdateRecoveryState({ kind: 'preparing' })
+    try {
+      const raw = await invoke<unknown>('prepare_logic_mod_update_recovery', {
+        request: { candidateRoot, operationId }
+      })
+      setLogicModUpdateRecoveryState({
+        kind: 'result',
+        response: parseLogicModUpdateResponse(raw)
+      })
+    } catch (error: unknown) {
+      setLogicModUpdateRecoveryState({ kind: 'failure', message: errorMessage(error) })
+    }
+  }
+
+  const executeLogicModUpdateRecovery = async (operationId: string): Promise<void> => {
+    if (logicModUpdateRecoveryState.kind !== 'result') return
+    const preview = logicModUpdateRecoveryState.response
+    setLogicModUpdateRecoveryState({ kind: 'executing', response: preview })
+    try {
+      const raw = await invoke<unknown>('execute_logic_mod_update', {
+        request: { operationId, approved: true }
+      })
+      setLogicModUpdateRecoveryState({
+        kind: 'result',
+        response: parseLogicModUpdateResponse(raw)
+      })
+    } catch (error: unknown) {
+      setLogicModUpdateRecoveryState({ kind: 'failure', message: errorMessage(error) })
     }
   }
 
@@ -3640,159 +3783,207 @@ function App(): JSX.Element {
                   注意のみ
                 </label>
               </div>
-              <section className="manual-pak-install" aria-labelledby="logic-mod-toggle-title">
-                <p className="section-kicker">LogicMod PAK component 操作</p>
-                <h3 id="logic-mod-toggle-title">単一LogicMod PAK componentの有効化・無効化</h3>
-                <p className="section-description">
-                  対象はLogicMods直下の単一PAK componentです。ファイル名から操作候補を表示しますが、ownership・runtime effect・compatibilityは未確認です。
-                </p>
-                {result.inventory.items.map((item) => {
-                  const action = logicModToggleAction(item)
-                  if (action === null) return null
-                  const uiState = logicModToggleStates.get(item.id) ?? { kind: 'idle' as const }
-                  const actionLabel = action === 'enable' ? '有効化' : '無効化'
-                  const response =
-                    uiState.kind === 'result' || uiState.kind === 'executing'
-                      ? uiState.response
-                      : undefined
-                  return (
-                    <div className="manual-pak-install-preview" key={item.id}>
-                      <h4>LogicMod PAK component: {item.relativePath.split(/[\\/]/).at(-1)}</h4>
-                      <p>状態候補: {item.relativePath.toLocaleLowerCase().endsWith('.pak.disabled') ? 'disabled suffix observed' : 'PAK candidate observed'}</p>
-                      <button
-                        className="button button-secondary"
-                        type="button"
-                        disabled={
-                          candidateRoot === null ||
-                          uiState.kind === 'preparing' ||
-                          uiState.kind === 'executing'
-                        }
-                        onClick={() => void prepareLogicModToggle(item, action)}
-                      >
-                        LogicMod PAKを{actionLabel} Preview
-                      </button>
-                      {uiState.kind === 'preparing' && <p>fresh evidenceを確認中…</p>}
-                      {uiState.kind === 'failure' && <p>Previewに失敗しました: {uiState.message}</p>}
-                      {response !== undefined && (
-                        <div className="manual-pak-install-preview">
-                          <p>Action: <code>{response.actionKind}</code></p>
-                          <p>Source: <code>{response.sourceRef ?? '—'}</code></p>
-                          <p>Destination: <code>{response.destinationRef ?? '—'}</code></p>
-                          <p>SHA-256: <code>{response.sourceSha256 ?? '—'}</code></p>
-                          <p>Ownership: {response.ownership}</p>
-                          <p>Runtime effect: {response.runtimeEffect}</p>
-                          <p>Compatibility: {response.compatibility}</p>
-                          {response.blockers.length > 0 && (
-                            <p>Blockers: {response.blockers.join(', ')}</p>
-                          )}
-                          {response.approvalRequired && response.operationId !== null && (
-                            <>
-                              <p className="manual-pak-real-write-warning">
-                                ⚠ この操作はLogicMod PAK componentのrename transactionまたは同componentのrecoveryです。
-                              </p>
-                              <button
-                                className="button button-primary manual-pak-real-write-button"
-                                type="button"
-                                disabled={uiState.kind === 'executing'}
-                                onClick={() =>
-                                  void executeLogicModToggle(item.id, response.operationId ?? '')
-                                }
-                              >
-                                {response.status === 'recovery-required'
-                                  ? 'LogicMod PAK componentのrecoveryを実行する'
-                                  : `LogicMod PAKを${response.actionKind === 'logic-mod-pak-enable' ? '有効化' : '無効化'}する`}
-                              </button>
-                            </>
-                          )}
-                          <p>Status: {response.status}</p>
-                        </div>
-                      )}
-                    </div>
-                  )
-                })}
-                <p className="relationship-safety-note">
-                  この操作はLogicModのPAK componentのみを切り替えます。関連するLua/C++ componentやMOD全体の状態は変更・保証しません。
-                </p>
-              </section>
-              <section className="manual-pak-install" aria-labelledby="logic-mod-uninstall-title">
-                <p className="section-kicker">LogicMod PAK component uninstall</p>
-                <h3 id="logic-mod-uninstall-title">
-                  PalGuard管理済みLogicMod PAK componentをアンインストール
-                </h3>
-                <p className="section-description">
-                  PM-33でPalGuardがインストールしたと証明できるPAK componentのみ削除できます。LogicModsに存在するだけの既存MODには削除権限を与えません。関連Lua/C++ componentやMOD全体は対象外です。
-                </p>
-                {result.inventory.items
-                  .filter((item) => item.technologyCandidate === 'logic-mod')
-                  .map((item) => {
-                    const uiState =
-                      logicModUninstallStates.get(item.id) ?? ({ kind: 'idle' } as const)
-                    const response =
-                      uiState.kind === 'result' || uiState.kind === 'executing'
-                        ? uiState.response
-                        : undefined
-                    return (
-                      <div className="manual-pak-install-preview" key={item.id}>
-                        <h4>LogicMod PAK component: {item.relativePath.split(/[\\/]/).at(-1)}</h4>
+              {logicModUpdateRecoveryState.kind === 'preparing' && (
+                <section className="manual-pak-install logic-mod-recovery-card" aria-labelledby="logic-mod-update-recovery-title">
+                  <h3 id="logic-mod-update-recovery-title">LogicMod更新の復旧</h3>
+                  <p>durable update transactionのrecovery stateを確認中…</p>
+                </section>
+              )}
+              {logicModUpdateRecoveryState.kind === 'failure' && (
+                <section className="manual-pak-install logic-mod-recovery-card" aria-labelledby="logic-mod-update-recovery-title">
+                  <h3 id="logic-mod-update-recovery-title">LogicMod更新の復旧</h3>
+                  <p>recovery stateを確認できませんでした: {logicModUpdateRecoveryState.message}</p>
+                </section>
+              )}
+              {(logicModUpdateRecoveryState.kind === 'result' ||
+                logicModUpdateRecoveryState.kind === 'executing') &&
+                logicModUpdateRecoveryState.response.status !== 'clear' && (
+                  <section className="manual-pak-install logic-mod-recovery-card" aria-labelledby="logic-mod-update-recovery-title">
+                    <h3 id="logic-mod-update-recovery-title">LogicMod更新の復旧</h3>
+                    <p>Current target: <code>{logicModUpdateRecoveryState.response.currentRef ?? '—'}</code></p>
+                    <p>Current state: {logicModUpdateRecoveryState.response.currentState ?? '—'}</p>
+                    <p>New source: <code>{logicModUpdateRecoveryState.response.sourceRef ?? '—'}</code></p>
+                    <p>Backup planned: {logicModUpdateRecoveryState.response.backupPlanned ? 'yes' : 'no'}</p>
+                    <p>Managed authority: {logicModUpdateRecoveryState.response.managedAuthority}</p>
+                    {logicModUpdateRecoveryState.response.blockers.length > 0 && (
+                      <p>Blockers: {logicModUpdateRecoveryState.response.blockers.join(', ')}</p>
+                    )}
+                    {logicModUpdateRecoveryState.response.status === 'recovery-required' &&
+                      !logicModUpdateRecoveryState.response.approvalRequired &&
+                      logicModUpdateRecoveryState.response.operationId !== null && (
                         <button
                           className="button button-secondary"
                           type="button"
-                          disabled={
-                            candidateRoot === null ||
-                            uiState.kind === 'preparing' ||
-                            uiState.kind === 'executing'
+                          disabled={candidateRoot === null}
+                          onClick={() =>
+                            void prepareLogicModUpdateRecovery(
+                              logicModUpdateRecoveryState.response.operationId ?? ''
+                            )
                           }
-                          onClick={() => void prepareLogicModUninstall(item)}
                         >
-                          アンインストール Preview
+                          Recovery対象を確認
                         </button>
-                        {uiState.kind === 'preparing' && <p>fresh inventoryとPM-33 provenanceを検証中…</p>}
-                        {uiState.kind === 'failure' && <p>Previewに失敗しました: {uiState.message}</p>}
-                        {response !== undefined && (
-                          <div className="manual-pak-uninstall-preview">
-                            <p>Target: <code>{response.targetRef ?? '—'}</code></p>
-                            <p>Current state: {response.currentState ?? '—'}</p>
-                            <p>Install provenance operation: <code>{response.installOperationId ?? '—'}</code></p>
-                            <p>Size: {response.targetSize ?? '—'} bytes</p>
-                            <p>SHA-256: <code>{response.targetSha256 ?? '—'}</code></p>
-                            <p>Backup planned: {response.backupPlanned ? 'yes' : 'no'}</p>
-                            <p>Delete authority: {response.deleteAuthority}</p>
-                            <p>Runtime effect: {response.runtimeEffect}</p>
-                            <p>Compatibility: {response.compatibility}</p>
-                            {response.blockers.length > 0 && (
-                              <p>Blockers: {response.blockers.join(', ')}</p>
-                            )}
-                            {response.approvalRequired && response.operationId !== null && (
-                              <>
-                                <p className="manual-pak-real-write-warning">
-                                  ⚠ 明示承認後、backupを検証して対象PAK component 1件だけを削除します。
-                                </p>
-                                <button
-                                  className="button button-danger manual-pak-real-write-button"
-                                  type="button"
-                                  disabled={uiState.kind === 'executing'}
-                                  onClick={() =>
-                                    void executeLogicModUninstall(
-                                      item.id,
-                                      response.operationId ?? ''
-                                    )
-                                  }
-                                >
-                                  {response.status === 'recovery-required'
-                                    ? 'LogicModアンインストールをrecoveryする'
-                                    : 'このPAK componentをアンインストールする'}
-                                </button>
-                              </>
-                            )}
-                            <p>Status: {response.status}</p>
+                      )}
+                    {logicModUpdateRecoveryState.response.approvalRequired &&
+                      logicModUpdateRecoveryState.response.operationId !== null && (
+                        <>
+                          <p className="manual-pak-real-write-warning">
+                            ⚠ 明示承認後、検証済みbackupとidentityを使い旧PAK componentへ復旧します。
+                          </p>
+                          <button
+                            className="button button-primary manual-pak-real-write-button"
+                            type="button"
+                            disabled={logicModUpdateRecoveryState.kind === 'executing'}
+                            onClick={() =>
+                              void executeLogicModUpdateRecovery(
+                                logicModUpdateRecoveryState.response.operationId ?? ''
+                              )
+                            }
+                          >
+                            LogicMod更新を復旧する
+                          </button>
+                        </>
+                      )}
+                    <p>Status: {logicModUpdateRecoveryState.response.status}</p>
+                  </section>
+                )}
+              <section className="logic-mod-operations" aria-labelledby="logic-mod-operations-title">
+                <h3 id="logic-mod-operations-title">LogicMod PAK componentごとの操作</h3>
+                <p className="section-description">componentごとに状態と操作をまとめています。管理状態はPreviewで確認できます。</p>
+                <div className="logic-mod-component-list">
+                  {result.inventory.items
+                    .filter((item) => item.technologyCandidate === 'logic-mod' && item.kind.toLocaleLowerCase() !== 'directory')
+                    .map((item) => {
+                      const toggleAction = logicModToggleAction(item)
+                      const toggleState = logicModToggleStates.get(item.id) ?? ({ kind: 'idle' } as const)
+                      const updateState = logicModUpdateStates.get(item.id) ?? ({ kind: 'idle' } as const)
+                      const uninstallState = logicModUninstallStates.get(item.id) ?? ({ kind: 'idle' } as const)
+                      const toggle = toggleState.kind === 'result' || toggleState.kind === 'executing' ? toggleState.response : undefined
+                      const update = updateState.kind === 'result' || updateState.kind === 'executing' ? updateState.response : undefined
+                      const uninstall = uninstallState.kind === 'result' || uninstallState.kind === 'executing' ? uninstallState.response : undefined
+                      const filename = item.relativePath.split(/[\\/]/).at(-1) ?? item.relativePath
+                      const committedToggleState = toggle?.status === 'committed'
+                        ? toggle.actionKind === 'logic-mod-pak-disable' ? 'disabled' : 'enabled'
+                        : null
+                      const state = committedToggleState ?? update?.currentState ?? (filename.toLocaleLowerCase().endsWith('.pak.disabled') ? 'disabled' : 'enabled')
+                      const availableToggleAction = committedToggleState === 'disabled'
+                        ? 'enable'
+                        : committedToggleState === 'enabled' ? 'disable' : toggleAction
+                      const authority = update?.managedAuthority ?? uninstall?.deleteAuthority ?? null
+                      return (
+                        <article className="logic-mod-component-card" key={item.id}>
+                          <header className="logic-mod-component-heading">
+                            <div>
+                              <h4>{filename}</h4>
+                              <code>{item.relativePath}</code>
+                            </div>
+                            <div className="logic-mod-component-badges">
+                              <span className={'logic-mod-state-badge logic-mod-state-' + state}>{state === 'disabled' ? '無効' : '有効'}</span>
+                              <span className="logic-mod-managed-status">
+                                {authority === 'PalGuard-managed exact provenance' || authority === 'PalGuard-managed exact install provenance'
+                                  ? 'PalGuard管理済み'
+                                  : authority === 'not granted' ? '管理権限なし' : '管理状態未確認'}
+                              </span>
+                            </div>
+                          </header>
+                          <div className="logic-mod-action-groups">
+                            <section className="logic-mod-action-group" aria-label="有効化・無効化">
+                              <h5>有効化・無効化</h5>
+                              {availableToggleAction === null
+                                ? <p>このcomponentでは利用できません。</p>
+                                : <>
+                                    <button className="button button-secondary" type="button"
+                                      disabled={candidateRoot === null || toggleState.kind === 'preparing' || toggleState.kind === 'executing'}
+                                      onClick={() => void prepareLogicModToggle(item, availableToggleAction)}>
+                                      {availableToggleAction === 'enable' ? '有効化 Preview' : '無効化 Preview'}
+                                    </button>
+                                    {toggleState.kind === 'failure' && <p>Previewに失敗しました: {toggleState.message}</p>}
+                                    {toggle !== undefined && <>
+                                      <p>状態: {toggle.status}</p>
+                                      {toggle.blockers.length > 0 && <p>停止理由: {toggle.blockers.join(', ')}</p>}
+                                      <details className="logic-mod-preview-extra">
+                                        <summary>Previewの詳細</summary>
+                                        <p>対象: <code>{toggle.sourceRef ?? '—'}</code></p>
+                                        <p>変更先: <code>{toggle.destinationRef ?? '—'}</code></p>
+                                        <p>SHA-256: <code>{toggle.sourceSha256 ?? '—'}</code></p>
+                                      </details>
+                                      {toggle.approvalRequired && toggle.operationId !== null &&
+                                        <button className="button button-secondary" type="button"
+                                          disabled={toggleState.kind === 'executing'}
+                                          onClick={() => void executeLogicModToggle(item.id, toggle.operationId ?? '')}>
+                                          {toggle.status === 'recovery-required' ? '切り替えを復旧する' : toggle.actionKind === 'logic-mod-pak-enable' ? '有効化する' : '無効化する'}
+                                        </button>}
+                                    </>}
+                                  </>}
+                            </section>
+                            <section className="logic-mod-action-group logic-mod-action-update" aria-label="更新">
+                              <h5>更新</h5>
+                              <button className="button button-primary" type="button"
+                                disabled={candidateRoot === null || updateState.kind === 'preparing' || updateState.kind === 'executing' || update?.approvalRequired === true}
+                                onClick={() => void chooseLogicModUpdateSource(item)}>
+                                同名PAKのUpdate Preview
+                              </button>
+                              {updateState.kind === 'failure' && <p>Previewに失敗しました: {updateState.message}</p>}
+                              {update !== undefined && <>
+                                <p>管理状態: {update.managedAuthority === 'PalGuard-managed exact provenance' ? 'PalGuard管理済み' : '管理権限なし'}</p>
+                                <p>現在の状態: {update.currentState === 'disabled' ? '無効' : update.currentState === 'enabled' ? '有効' : '未確認'}</p>
+                                <p>更新元: <code>{update.sourceRef ?? '—'}</code></p>
+                                <p>バックアップ予定: {update.backupPlanned ? 'あり' : 'なし'} / 処理状態: {update.status}</p>
+                                {update.blockers.length > 0 && <p>停止理由: {update.blockers.join(', ')}</p>}
+                                <details className="logic-mod-preview-extra">
+                                  <summary>Previewの詳細</summary>
+                                  <p>現在の対象: <code>{update.currentRef ?? '—'}</code></p>
+                                  <p>管理上のPAK名: <code>{update.logicalDestinationRef ?? '—'}</code></p>
+                                  <p>現在のサイズ: {update.currentSize ?? '—'} bytes</p>
+                                  <p>現在のSHA-256: <code>{update.currentSha256 ?? '—'}</code></p>
+                                  <p>更新元サイズ: {update.sourceSize ?? '—'} bytes</p>
+                                  <p>更新元SHA-256: <code>{update.sourceSha256 ?? '—'}</code></p>
+                                </details>
+                                {update.approvalRequired && update.operationId !== null && <>
+                                  <p className="manual-pak-real-write-warning">承認後、このcomponentだけを更新し、現在の状態を維持します。</p>
+                                  <button className="button button-primary manual-pak-real-write-button" type="button"
+                                    disabled={updateState.kind === 'executing'}
+                                    onClick={() => void executeLogicModUpdate(item.id, update.operationId ?? '')}>
+                                    {update.status === 'recovery-required' ? 'Updateを復旧する' : 'このLogicMod PAK componentを更新する'}
+                                  </button>
+                                </>}
+                              </>}
+                            </section>
+                            <section className="logic-mod-action-group" aria-label="アンインストール">
+                              <h5>アンインストール</h5>
+                              <button className="button button-secondary" type="button"
+                                disabled={candidateRoot === null || uninstallState.kind === 'preparing' || uninstallState.kind === 'executing'}
+                                onClick={() => void prepareLogicModUninstall(item)}>
+                                アンインストール Preview
+                              </button>
+                              {uninstallState.kind === 'failure' && <p>Previewに失敗しました: {uninstallState.message}</p>}
+                              {uninstall !== undefined && <>
+                                <p>管理状態: {uninstall.deleteAuthority === 'PalGuard-managed exact install provenance' ? 'PalGuard管理済み' : '管理権限なし'}</p>
+                                <p>現在の状態: {uninstall.currentState === 'disabled suffix observed' ? '無効' : uninstall.currentState === 'active' ? '有効' : '未確認'}</p>
+                                <p>バックアップ予定: {uninstall.backupPlanned ? 'あり' : 'なし'} / 処理状態: {uninstall.status}</p>
+                                {uninstall.blockers.length > 0 && <p>停止理由: {uninstall.blockers.join(', ')}</p>}
+                                <details className="logic-mod-preview-extra">
+                                  <summary>Previewの詳細</summary>
+                                  <p>対象: <code>{uninstall.targetRef ?? '—'}</code></p>
+                                  <p>PM-33 install transaction: <code>{uninstall.installOperationId ?? '—'}</code></p>
+                                  <p>サイズ: {uninstall.targetSize ?? '—'} bytes</p>
+                                  <p>SHA-256: <code>{uninstall.targetSha256 ?? '—'}</code></p>
+                                </details>
+                                {uninstall.approvalRequired && uninstall.operationId !== null &&
+                                  <button className="button button-danger manual-pak-real-write-button" type="button"
+                                    disabled={uninstallState.kind === 'executing'}
+                                    onClick={() => void executeLogicModUninstall(item.id, uninstall.operationId ?? '')}>
+                                    {uninstall.status === 'recovery-required' ? 'アンインストールを復旧する' : 'このLogicModをアンインストールする'}
+                                  </button>}
+                              </>}
+                            </section>
                           </div>
-                        )}
-                      </div>
-                    )
-                  })}
+                        </article>
+                      )
+                    })}
+                </div>
               </section>
-              <section className="manual-pak-install" aria-labelledby="logic-mod-install-title">
-                <p className="section-kicker">LogicMod PAK component install</p>
+              <section className="logic-mod-install-card" aria-labelledby="logic-mod-install-title">
                 <h3 id="logic-mod-install-title">LogicMod PAK componentをインストール</h3>
                 <p className="section-description">
                   外部の単一PAK componentをLogicModsへ追加します。Previewの内容を確認し、明示承認してから実行してください。

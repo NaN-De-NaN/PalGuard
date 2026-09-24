@@ -1289,6 +1289,11 @@ pub(crate) fn prepare_logic_mod_install_at_state(
             .lock()
             .map_err(|_| "STATE_LOCK_FAILED".to_string())?
             .is_some()
+        || state
+            .logic_mod_update_pending
+            .lock()
+            .map_err(|_| "STATE_LOCK_FAILED".to_string())?
+            .is_some()
     {
         return Ok(response(
             "blocked",
@@ -1308,6 +1313,7 @@ pub(crate) fn prepare_logic_mod_install_at_state(
         || crate::manual_pak_batch_install::has_unfinished_batch_install(&rename_state)?
         || crate::manual_pak_batch_uninstall::has_unfinished_batch_uninstall(&rename_state)?
         || crate::logic_mod_uninstall::has_unfinished_logic_mod_uninstall(&rename_state)?
+        || crate::logic_mod_update::has_unfinished_logic_mod_update(&rename_state)?
     {
         return Ok(response(
             "blocked",

@@ -2,7 +2,7 @@
 
 - Repository: `NaN-De-NaN/PalGuard`
 - State type: Dynamic repository source of truth
-- Updated: 2026-09-22 (Asia/Tokyo)
+- Updated: 2026-09-24 (Asia/Tokyo)
 - Live Git verification required: Yes
 
 > This file intentionally summarizes the current actionable state. Historical Stage detail belongs in `docs/audits/` and Git history rather than accumulating indefinitely here.
@@ -10,16 +10,35 @@
 ## 1. Current Decision
 
 ```text
-Current Track: PM25_UE4SS_AMBIGUOUS_ROOT_EXPLAINABILITY_PASS / PM-25 CLOSED
+Current Track: PM36_MANAGED_LOGICMOD_PAK_COMPONENT_UPDATE / MACHINE_PASS_HUMAN_UI_REVIEW_REQUIRED
 Desktop Shell Decision: TAURI_2
 MVP Support Strategy: CURRENT_MAINTAINER_PC_FIRST
-Static Containment: ACTIVE_WITH_PM11_PM12A_PM12B_PM13_PM14_PM15_BOUNDED_WRITE / PM19_SYNTHETIC_RECOVERY / PM20_REAL_UE4SS_APPLY_PROOF
+Static Containment: ACTIVE_WITH_PM11_PM12A_PM12B_PM13_PM14_PM15_BOUNDED_WRITE / PM19_SYNTHETIC_RECOVERY / PM20_REAL_UE4SS_APPLY_PROOF / PM36_SYNTHETIC_ONLY
 Real Palworld Writes: OPERATION-SPECIFIC_ONLY
 Save/User-data Writes: PROHIBITED
 PM-12: CLOSED
 ```
 
 PM-12B is closed on the supplied exact real proof. PM-20 is now closed on the supplied exact Real UE4SS Apply proof. Further Palworld mutation remains operation-specific, explicitly authorized, backed up, verified, and fail-closed; save/user-data writes remain prohibited, and no additional Real Palworld mutation is authorized.
+
+## PM-36 — PalGuard-Managed LogicMod PAK Component Update / Replace
+
+```text
+Result: MACHINE_PASS / HUMAN_UI_REVIEW_REQUIRED
+Scope: one direct-child LogicMod PAK component with valid committed PM-33 managed provenance
+Source: one external .pak with the same logical filename
+State: enabled remains enabled; .pak.disabled remains disabled
+Transaction: logic-mod-update-v1; verified backup, final revalidation, replace, verification, commit or rollback/recovery-required
+Provenance: committed updates chain from prior managed authority and bind the resulting identity, size, SHA-256, and state
+Continuity: PM-34 toggle and PM-35 uninstall authority verified against updated synthetic components
+Real Environment Writes / Deletes / Renames: 0 / 0 / 0
+Save/User-data Writes: 0
+Real Palworld Update Authority: NOT GRANTED
+Human UI Review: REQUIRED; synthetic target only
+Commit / Push: NOT PERFORMED
+```
+
+Focused PM-33–36 LogicMod tests passed (48), shared transaction tests passed (97), `cargo check`, web typecheck/build, the PM-36 renderer contract tests (3), targeted changed-module `rustfmt --check`, and `git diff --check` passed. `npm run test:contracts` remains blocked by the unrelated PM-20 fixture missing `freshAssessment.packageIdentity`; repository-wide `cargo fmt --check` reports existing formatting drift outside PM-36. Human UI review of authority display, enabled/disabled previews, blockers, approval gating, success, and recovery on synthetic fixtures remains outstanding. No real Palworld mutation or save/user-data access was performed.
 
 ## PM-16 — Evidence-Based Dependency / Conflict Candidate Diagnostics
 

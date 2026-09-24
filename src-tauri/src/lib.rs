@@ -2,6 +2,7 @@ mod inventory;
 mod logic_mod_install;
 mod logic_mod_toggle;
 mod logic_mod_uninstall;
+mod logic_mod_update;
 mod manual_pak_batch;
 mod manual_pak_batch_install;
 mod manual_pak_batch_uninstall;
@@ -3260,6 +3261,10 @@ pub fn run() {
             logic_mod_toggle::execute_logic_mod_toggle_command,
             logic_mod_uninstall::prepare_logic_mod_uninstall_command,
             logic_mod_uninstall::execute_logic_mod_uninstall_command,
+            logic_mod_update::discover_logic_mod_update_recovery_command,
+            logic_mod_update::prepare_logic_mod_update_command,
+            logic_mod_update::prepare_logic_mod_update_recovery_command,
+            logic_mod_update::execute_logic_mod_update_command,
             manual_pak_batch_install::prepare_manual_pak_batch_install_command,
             manual_pak_batch_install::execute_manual_pak_batch_install_command,
             manual_pak_batch_uninstall::list_committed_manual_pak_installs_command,

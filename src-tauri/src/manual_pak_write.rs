@@ -79,6 +79,8 @@ pub(crate) struct ManualPakWriteState {
         Mutex<Option<crate::logic_mod_toggle::PendingLogicModToggle>>,
     pub(crate) logic_mod_uninstall_pending:
         Mutex<Option<crate::logic_mod_uninstall::PendingLogicModUninstall>>,
+    pub(crate) logic_mod_update_pending:
+        Mutex<Option<crate::logic_mod_update::PendingLogicModUpdate>>,
     pub(crate) operation_gate: Mutex<()>,
 }
 
@@ -376,6 +378,10 @@ pub(crate) fn real_recovery_blocks_new_operation(state: &Path) -> bool {
             crate::logic_mod_uninstall::has_unfinished_logic_mod_uninstall(state),
             Ok(true) | Err(_)
         )
+        || matches!(
+            crate::logic_mod_update::has_unfinished_logic_mod_update(state),
+            Ok(true) | Err(_)
+        )
 }
 
 pub(crate) fn has_pending_operation(state: &ManualPakWriteState) -> Result<bool, String> {
@@ -419,6 +425,11 @@ pub(crate) fn has_pending_operation(state: &ManualPakWriteState) -> Result<bool,
             .logic_mod_uninstall_pending
             .lock()
             .map_err(|_| "STATE_LOCK_FAILED".to_owned())?
+            .is_some()
+        || state
+            .logic_mod_update_pending
+            .lock()
+            .map_err(|_| "STATE_LOCK_FAILED".to_owned())?
             .is_some())
 }
 
@@ -443,6 +454,7 @@ pub(crate) fn has_unfinished_manual_pak_recovery(state: &Path) -> Result<bool, S
         || crate::logic_mod_install::has_unfinished_logic_mod_install(state)?
         || crate::logic_mod_toggle::has_unfinished_logic_mod_toggle(state)?
         || crate::logic_mod_uninstall::has_unfinished_logic_mod_uninstall(state)?
+        || crate::logic_mod_update::has_unfinished_logic_mod_update(state)?
     {
         return Ok(true);
     }
