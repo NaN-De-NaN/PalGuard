@@ -1329,6 +1329,11 @@ pub(crate) fn prepare_manual_pak_install_at_state(
             .lock()
             .map_err(|_| "STATE_LOCK_FAILED".to_string())?
             .is_some()
+        || state
+            .logic_mod_uninstall_pending
+            .lock()
+            .map_err(|_| "STATE_LOCK_FAILED".to_string())?
+            .is_some()
     {
         return Ok(response(
             "blocked",
@@ -1375,6 +1380,15 @@ pub(crate) fn prepare_manual_pak_install_at_state(
         ));
     }
     if crate::manual_pak_batch_uninstall::has_unfinished_batch_uninstall(&rename_state)? {
+        return Ok(response(
+            "blocked",
+            None,
+            None,
+            false,
+            vec!["RECOVERY_BLOCKED".into()],
+        ));
+    }
+    if crate::logic_mod_uninstall::has_unfinished_logic_mod_uninstall(&rename_state)? {
         return Ok(response(
             "blocked",
             None,

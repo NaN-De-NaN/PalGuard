@@ -49,6 +49,10 @@ import {
   type LogicModToggleResponse
 } from './logicModToggleContract.ts'
 import {
+  parseLogicModUninstallResponse,
+  type LogicModUninstallResponse
+} from './logicModUninstallContract.ts'
+import {
   parseManualPakBatchInstallResponse,
   type ManualPakBatchInstallResponse
 } from './manualPakBatchInstallContract.ts'
@@ -206,6 +210,13 @@ type LogicModToggleUiState =
   | { readonly kind: 'preparing' }
   | { readonly kind: 'executing'; readonly response: LogicModToggleResponse }
   | { readonly kind: 'result'; readonly response: LogicModToggleResponse }
+  | { readonly kind: 'failure'; readonly message: string }
+
+type LogicModUninstallUiState =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'preparing' }
+  | { readonly kind: 'executing'; readonly response: LogicModUninstallResponse }
+  | { readonly kind: 'result'; readonly response: LogicModUninstallResponse }
   | { readonly kind: 'failure'; readonly message: string }
 
 type ManualPakBatchInstallUiState =
@@ -1054,6 +1065,9 @@ function App(): JSX.Element {
   const [logicModToggleStates, setLogicModToggleStates] = useState<
     ReadonlyMap<string, LogicModToggleUiState>
   >(new Map())
+  const [logicModUninstallStates, setLogicModUninstallStates] = useState<
+    ReadonlyMap<string, LogicModUninstallUiState>
+  >(new Map())
   const [manualPakBatchInstallSources, setManualPakBatchInstallSources] = useState<readonly string[]>([])
   const [manualPakBatchInstallState, setManualPakBatchInstallState] =
     useState<ManualPakBatchInstallUiState>({ kind: 'idle' })
@@ -1177,6 +1191,7 @@ function App(): JSX.Element {
         setLogicModInstallSource(null)
         setLogicModInstallState({ kind: 'idle' })
         setLogicModToggleStates(new Map())
+        setLogicModUninstallStates(new Map())
         setManualPakBatchInstallSources([])
         setManualPakBatchInstallState({ kind: 'idle' })
         setManualPakUninstallState({ kind: 'idle' })
@@ -1222,6 +1237,7 @@ function App(): JSX.Element {
       setLogicModInstallSource(null)
       setLogicModInstallState({ kind: 'idle' })
       setLogicModToggleStates(new Map())
+      setLogicModUninstallStates(new Map())
       setManualPakBatchInstallSources([])
       setManualPakBatchInstallState({ kind: 'idle' })
       setManualPakUninstallState({ kind: 'idle' })
@@ -1630,6 +1646,56 @@ function App(): JSX.Element {
       )
     } catch (error: unknown) {
       setLogicModToggleStates((current) =>
+        new Map(current).set(itemId, { kind: 'failure', message: errorMessage(error) })
+      )
+    }
+  }
+
+  const prepareLogicModUninstall = async (item: InventoryItem): Promise<void> => {
+    if (candidateRoot === null) return
+    setLogicModUninstallStates((current) =>
+      new Map(current).set(item.id, { kind: 'preparing' })
+    )
+    try {
+      const raw = await invoke<unknown>('prepare_logic_mod_uninstall', {
+        request: { candidateRoot, selectedItemId: item.id }
+      })
+      setLogicModUninstallStates((current) =>
+        new Map(current).set(item.id, {
+          kind: 'result',
+          response: parseLogicModUninstallResponse(raw)
+        })
+      )
+    } catch (error: unknown) {
+      setLogicModUninstallStates((current) =>
+        new Map(current).set(item.id, { kind: 'failure', message: errorMessage(error) })
+      )
+    }
+  }
+
+  const executeLogicModUninstall = async (itemId: string, operationId: string): Promise<void> => {
+    const currentState = logicModUninstallStates.get(itemId)
+    if (currentState?.kind !== 'result') return
+    const preview = currentState.response
+    setLogicModUninstallStates((current) =>
+      new Map(current).set(itemId, { kind: 'executing', response: preview })
+    )
+    try {
+      const raw = await invoke<unknown>('execute_logic_mod_uninstall', {
+        request: {
+          operationId,
+          approved: true,
+          approvalDigest: preview.approvalDigest ?? ''
+        }
+      })
+      setLogicModUninstallStates((current) =>
+        new Map(current).set(itemId, {
+          kind: 'result',
+          response: parseLogicModUninstallResponse(raw)
+        })
+      )
+    } catch (error: unknown) {
+      setLogicModUninstallStates((current) =>
         new Map(current).set(itemId, { kind: 'failure', message: errorMessage(error) })
       )
     }
@@ -3647,6 +3713,83 @@ function App(): JSX.Element {
                 <p className="relationship-safety-note">
                   この操作はLogicModのPAK componentのみを切り替えます。関連するLua/C++ componentやMOD全体の状態は変更・保証しません。
                 </p>
+              </section>
+              <section className="manual-pak-install" aria-labelledby="logic-mod-uninstall-title">
+                <p className="section-kicker">LogicMod PAK component uninstall</p>
+                <h3 id="logic-mod-uninstall-title">
+                  PalGuard管理済みLogicMod PAK componentをアンインストール
+                </h3>
+                <p className="section-description">
+                  PM-33でPalGuardがインストールしたと証明できるPAK componentのみ削除できます。LogicModsに存在するだけの既存MODには削除権限を与えません。関連Lua/C++ componentやMOD全体は対象外です。
+                </p>
+                {result.inventory.items
+                  .filter((item) => item.technologyCandidate === 'logic-mod')
+                  .map((item) => {
+                    const uiState =
+                      logicModUninstallStates.get(item.id) ?? ({ kind: 'idle' } as const)
+                    const response =
+                      uiState.kind === 'result' || uiState.kind === 'executing'
+                        ? uiState.response
+                        : undefined
+                    return (
+                      <div className="manual-pak-install-preview" key={item.id}>
+                        <h4>LogicMod PAK component: {item.relativePath.split(/[\\/]/).at(-1)}</h4>
+                        <button
+                          className="button button-secondary"
+                          type="button"
+                          disabled={
+                            candidateRoot === null ||
+                            uiState.kind === 'preparing' ||
+                            uiState.kind === 'executing'
+                          }
+                          onClick={() => void prepareLogicModUninstall(item)}
+                        >
+                          アンインストール Preview
+                        </button>
+                        {uiState.kind === 'preparing' && <p>fresh inventoryとPM-33 provenanceを検証中…</p>}
+                        {uiState.kind === 'failure' && <p>Previewに失敗しました: {uiState.message}</p>}
+                        {response !== undefined && (
+                          <div className="manual-pak-uninstall-preview">
+                            <p>Target: <code>{response.targetRef ?? '—'}</code></p>
+                            <p>Current state: {response.currentState ?? '—'}</p>
+                            <p>Install provenance operation: <code>{response.installOperationId ?? '—'}</code></p>
+                            <p>Size: {response.targetSize ?? '—'} bytes</p>
+                            <p>SHA-256: <code>{response.targetSha256 ?? '—'}</code></p>
+                            <p>Backup planned: {response.backupPlanned ? 'yes' : 'no'}</p>
+                            <p>Delete authority: {response.deleteAuthority}</p>
+                            <p>Runtime effect: {response.runtimeEffect}</p>
+                            <p>Compatibility: {response.compatibility}</p>
+                            {response.blockers.length > 0 && (
+                              <p>Blockers: {response.blockers.join(', ')}</p>
+                            )}
+                            {response.approvalRequired && response.operationId !== null && (
+                              <>
+                                <p className="manual-pak-real-write-warning">
+                                  ⚠ 明示承認後、backupを検証して対象PAK component 1件だけを削除します。
+                                </p>
+                                <button
+                                  className="button button-danger manual-pak-real-write-button"
+                                  type="button"
+                                  disabled={uiState.kind === 'executing'}
+                                  onClick={() =>
+                                    void executeLogicModUninstall(
+                                      item.id,
+                                      response.operationId ?? ''
+                                    )
+                                  }
+                                >
+                                  {response.status === 'recovery-required'
+                                    ? 'LogicModアンインストールをrecoveryする'
+                                    : 'このPAK componentをアンインストールする'}
+                                </button>
+                              </>
+                            )}
+                            <p>Status: {response.status}</p>
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
               </section>
               <section className="manual-pak-install" aria-labelledby="logic-mod-install-title">
                 <p className="section-kicker">LogicMod PAK component install</p>

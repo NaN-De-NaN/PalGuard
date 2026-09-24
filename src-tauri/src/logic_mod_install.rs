@@ -79,6 +79,21 @@ pub(crate) struct PendingLogicModInstall {
     pub(crate) recovery: bool,
 }
 
+/// Read-only PM-33 evidence that a single LogicMod PAK was published by a
+/// complete committed install transaction. This intentionally omits source
+/// paths and staging details that do not contribute to uninstall authority.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CommittedLogicModInstall {
+    pub(crate) operation_id: String,
+    pub(crate) candidate_root: String,
+    pub(crate) root_identity: String,
+    pub(crate) logicmods_identity: String,
+    pub(crate) destination_ref: String,
+    pub(crate) published_identity: String,
+    pub(crate) source_size: u64,
+    pub(crate) source_sha256: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct LogicModInstallRecord {
@@ -646,6 +661,66 @@ pub(crate) fn has_unfinished_logic_mod_install(rename_state: &Path) -> Result<bo
     Ok(discover_logic_mod_recovery(&install_state)?.is_some())
 }
 
+/// Read every bounded PM-33 journal and return only fully validated committed
+/// publications. An unreadable, malformed, or ambiguously located history is
+/// never downgraded to an absent provenance record.
+pub(crate) fn committed_logic_mod_installs(
+    rename_state: &Path,
+) -> Result<Vec<CommittedLogicModInstall>, String> {
+    let install_state = match logic_mod_state_directory_from_state(rename_state) {
+        Ok(path) => path,
+        Err(error) if error == "PROVENANCE_NOT_FOUND" => return Ok(Vec::new()),
+        Err(_) => return Err("PROVENANCE_DISCOVERY_BLOCKED".into()),
+    };
+    let mut committed = Vec::new();
+    for (index, entry) in fs::read_dir(&install_state)
+        .map_err(|_| "PROVENANCE_DISCOVERY_BLOCKED".to_string())?
+        .enumerate()
+    {
+        if index >= MAX_LOGIC_MOD_OPERATIONS {
+            return Err("PROVENANCE_DISCOVERY_BLOCKED".into());
+        }
+        let entry = entry.map_err(|_| "PROVENANCE_DISCOVERY_BLOCKED".to_string())?;
+        let metadata = fs::symlink_metadata(entry.path())
+            .map_err(|_| "PROVENANCE_DISCOVERY_BLOCKED".to_string())?;
+        if !metadata.is_dir() || metadata_is_reparse(&metadata) {
+            return Err("PROVENANCE_DISCOVERY_BLOCKED".into());
+        }
+        let operation_id = entry.file_name().to_string_lossy().into_owned();
+        if !valid_operation_id(&operation_id) {
+            return Err("PROVENANCE_DISCOVERY_BLOCKED".into());
+        }
+        let records = read_records(&entry.path())?;
+        if !valid_logic_mod_history(&records)
+            || records.first().map(|record| record.operation_id.as_str())
+                != Some(operation_id.as_str())
+            || !record_directory_matches(&entry.path(), records.last().expect("non-empty history"))
+        {
+            return Err("PROVENANCE_DISCOVERY_BLOCKED".into());
+        }
+        let Some(record) = records.last().filter(|record| record.phase == "committed") else {
+            // Valid rolled-back and incomplete PM-33 histories are not delete
+            // authority, even if they mention the same destination name.
+            continue;
+        };
+        let Some(published_identity) = record.published_identity.clone() else {
+            return Err("PROVENANCE_DISCOVERY_BLOCKED".into());
+        };
+        committed.push(CommittedLogicModInstall {
+            operation_id: record.operation_id.clone(),
+            candidate_root: record.candidate_root.clone(),
+            root_identity: record.root_identity.clone(),
+            logicmods_identity: record.logicmods_identity.clone(),
+            destination_ref: record.destination_ref.clone(),
+            published_identity,
+            source_size: record.source_size,
+            source_sha256: record.source_sha256.clone(),
+        });
+    }
+    committed.sort_by(|left, right| left.operation_id.cmp(&right.operation_id));
+    Ok(committed)
+}
+
 #[cfg(windows)]
 fn compare_root_and_source(root: &Path, source: &Path) -> Result<LogicModFreshEvidence, String> {
     if !root.is_absolute() || !source.is_absolute() {
@@ -1209,6 +1284,11 @@ pub(crate) fn prepare_logic_mod_install_at_state(
             .lock()
             .map_err(|_| "STATE_LOCK_FAILED".to_string())?
             .is_some()
+        || state
+            .logic_mod_uninstall_pending
+            .lock()
+            .map_err(|_| "STATE_LOCK_FAILED".to_string())?
+            .is_some()
     {
         return Ok(response(
             "blocked",
@@ -1227,6 +1307,7 @@ pub(crate) fn prepare_logic_mod_install_at_state(
         || crate::manual_pak_uninstall::has_unfinished_uninstall(&rename_state)?
         || crate::manual_pak_batch_install::has_unfinished_batch_install(&rename_state)?
         || crate::manual_pak_batch_uninstall::has_unfinished_batch_uninstall(&rename_state)?
+        || crate::logic_mod_uninstall::has_unfinished_logic_mod_uninstall(&rename_state)?
     {
         return Ok(response(
             "blocked",
@@ -1406,6 +1487,53 @@ mod tests {
             true,
         )
         .unwrap();
+    }
+
+    fn synthetic_history(operation_id: &str, phases: &[&str]) -> Vec<LogicModInstallRecord> {
+        let mut records: Vec<LogicModInstallRecord> = phases
+            .iter()
+            .map(|phase| {
+                let mut record = synthetic_record(operation_id, phase);
+                if matches!(
+                    *phase,
+                    "backup-verified"
+                        | "staging-created"
+                        | "staging-verified"
+                        | "published"
+                        | "verified"
+                        | "committed"
+                ) {
+                    record.backup_identity = Some(test_identity(4));
+                }
+                if matches!(
+                    *phase,
+                    "staging-created" | "staging-verified" | "published" | "verified" | "committed"
+                ) {
+                    record.staging_identity = Some(test_identity(5));
+                }
+                if matches!(*phase, "published" | "verified" | "committed") {
+                    record.published_identity = Some(test_identity(6));
+                }
+                record
+            })
+            .collect();
+        for index in 1..records.len() {
+            if records[index].phase == "rolled-back" {
+                records[index].backup_identity = records[index - 1].backup_identity.clone();
+                records[index].staging_identity = records[index - 1].staging_identity.clone();
+                records[index].published_identity = records[index - 1].published_identity.clone();
+            }
+        }
+        records
+    }
+
+    fn write_history(state: &Path, operation_id: &str, phases: &[&str]) {
+        let namespace = logic_mod_state_path(state);
+        let operation = namespace.join(operation_id);
+        fs::create_dir_all(&operation).unwrap();
+        for (index, record) in synthetic_history(operation_id, phases).iter().enumerate() {
+            append_record(&operation, record, index == 0).unwrap();
+        }
     }
 
     fn write_unfinished_manual_install(state: &Path) {
@@ -1927,5 +2055,76 @@ mod tests {
         assert_eq!(fs::read(&source).unwrap(), b"synthetic-logic-mod-pak");
 
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn committed_provenance_reader_returns_only_complete_published_installs() {
+        let state = temp_root("provenance-reader");
+        fs::create_dir_all(&state).unwrap();
+        let committed_phases = [
+            "prepared",
+            "backup-verified",
+            "staging-created",
+            "staging-verified",
+            "published",
+            "verified",
+            "committed",
+        ];
+        write_history(&state, "committed-op", &committed_phases);
+        write_history(
+            &state,
+            "rolled-back-op",
+            &[
+                "prepared",
+                "backup-verified",
+                "staging-created",
+                "rolled-back",
+            ],
+        );
+        write_history(&state, "incomplete-op", &["prepared"]);
+
+        let provenance = committed_logic_mod_installs(&state).unwrap();
+        assert_eq!(provenance.len(), 1);
+        assert_eq!(provenance[0].operation_id, "committed-op");
+        assert_eq!(
+            provenance[0].destination_ref,
+            r"Pal\Content\Paks\LogicMods\Cool.pak"
+        );
+        assert_eq!(provenance[0].published_identity, test_identity(6));
+        assert_eq!(provenance[0].source_size, 4);
+        assert_eq!(provenance[0].source_sha256, "aa".repeat(32));
+        fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn committed_provenance_reader_rejects_malformed_and_duplicate_history() {
+        let malformed = temp_root("provenance-malformed");
+        let operation = logic_mod_state_path(&malformed).join("bad-op");
+        fs::create_dir_all(&operation).unwrap();
+        fs::write(operation.join(JOURNAL_NAME), b"not-json\n").unwrap();
+        assert!(committed_logic_mod_installs(&malformed).is_err());
+        fs::remove_dir_all(malformed).unwrap();
+
+        let duplicate = temp_root("provenance-duplicate");
+        fs::create_dir_all(&duplicate).unwrap();
+        let committed_phases = [
+            "prepared",
+            "backup-verified",
+            "staging-created",
+            "staging-verified",
+            "published",
+            "verified",
+            "committed",
+        ];
+        write_history(&duplicate, "committed-a", &committed_phases);
+        write_history(&duplicate, "committed-b", &committed_phases);
+        let provenance = committed_logic_mod_installs(&duplicate).unwrap();
+        assert_eq!(provenance.len(), 2);
+        assert_eq!(provenance[0].destination_ref, provenance[1].destination_ref);
+        assert_eq!(
+            provenance[0].published_identity,
+            provenance[1].published_identity
+        );
+        fs::remove_dir_all(duplicate).unwrap();
     }
 }

@@ -664,7 +664,8 @@ fn cross_operation_blocked(rename_state: &Path) -> Result<bool, String> {
         || crate::manual_pak_uninstall::has_unfinished_uninstall(rename_state)?
         || crate::manual_pak_batch_install::has_unfinished_batch_install(rename_state)?
         || crate::manual_pak_batch_uninstall::has_unfinished_batch_uninstall(rename_state)?
-        || crate::logic_mod_install::has_unfinished_logic_mod_install(rename_state)?)
+        || crate::logic_mod_install::has_unfinished_logic_mod_install(rename_state)?
+        || crate::logic_mod_uninstall::has_unfinished_logic_mod_uninstall(rename_state)?)
 }
 
 fn process_gate() -> Option<String> {

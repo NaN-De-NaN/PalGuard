@@ -18,6 +18,7 @@ const COMMIT_SEAL_VERSION: &str = "PALGUARD_PM10_COMMIT_V1";
 const INSTALL_STATE_DIRECTORY: &str = "manual-pak-install-v1";
 const LOGIC_MOD_INSTALL_STATE_DIRECTORY: &str = "logic-mod-install-v1";
 const LOGIC_MOD_TOGGLE_STATE_DIRECTORY: &str = "logic-mod-toggle-v1";
+const LOGIC_MOD_UNINSTALL_STATE_DIRECTORY: &str = "logic-mod-uninstall-v1";
 
 // These directories share the PM-11 state root but are owned by their own
 // operation-specific discovery code. They are not rename transaction IDs and
@@ -30,6 +31,7 @@ const NON_RENAME_STATE_DIRECTORIES: &[&str] = &[
     "manual-pak-uninstall-v1",
     "logic-mod-install-v1",
     "logic-mod-toggle-v1",
+    LOGIC_MOD_UNINSTALL_STATE_DIRECTORY,
     "ue4ss-update-v1",
 ];
 
