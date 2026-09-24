@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
 import type { JSX } from 'react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   collectDiagnostics,
   humanizeScanError,
@@ -56,6 +56,11 @@ import {
   parseLogicModUpdateResponse,
   type LogicModUpdateResponse
 } from './logicModUpdateContract.ts'
+import {
+  logicModBundleBlockerLabel,
+  parseLogicModBundlePlan,
+  type LogicModBundlePlan
+} from './logicModBundleContract.ts'
 import {
   parseManualPakBatchInstallResponse,
   type ManualPakBatchInstallResponse
@@ -228,6 +233,12 @@ type LogicModUpdateUiState =
   | { readonly kind: 'preparing' }
   | { readonly kind: 'executing'; readonly response: LogicModUpdateResponse }
   | { readonly kind: 'result'; readonly response: LogicModUpdateResponse }
+  | { readonly kind: 'failure'; readonly message: string }
+
+type LogicModBundleUiState =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'result'; readonly plan: LogicModBundlePlan }
   | { readonly kind: 'failure'; readonly message: string }
 
 type ManualPakBatchInstallUiState =
@@ -1082,6 +1093,12 @@ function App(): JSX.Element {
   const [logicModUpdateStates, setLogicModUpdateStates] = useState<
     ReadonlyMap<string, LogicModUpdateUiState>
   >(new Map())
+  const [logicModBundleStates, setLogicModBundleStates] = useState<ReadonlyMap<string, LogicModBundleUiState>>(new Map())
+  const logicModBundleGeneration = useRef(0)
+  const invalidateLogicModBundleAssessments = (): void => {
+    logicModBundleGeneration.current += 1
+    setLogicModBundleStates(new Map())
+  }
   const [logicModUpdateRecoveryState, setLogicModUpdateRecoveryState] =
     useState<LogicModUpdateUiState>({ kind: 'idle' })
   const [manualPakBatchInstallSources, setManualPakBatchInstallSources] = useState<readonly string[]>([])
@@ -1214,6 +1231,7 @@ function App(): JSX.Element {
       })
       if (typeof selected === 'string') {
         setCandidateRoot(selected)
+        invalidateLogicModBundleAssessments()
         setState({ kind: 'idle' })
         setReportExport({ kind: 'idle' })
         setPrerequisiteState({ kind: 'idle' })
@@ -1254,6 +1272,7 @@ function App(): JSX.Element {
     setState({ kind: 'loading' })
     try {
       const result = await invoke<ScanResult>('scan_steam_client', { request: { candidateRoot } })
+      invalidateLogicModBundleAssessments()
       try {
         window.localStorage.setItem(LAST_PALWORLD_ROOT_STORAGE_KEY, candidateRoot)
       } catch {
@@ -3870,6 +3889,7 @@ function App(): JSX.Element {
                         ? 'enable'
                         : committedToggleState === 'enabled' ? 'disable' : toggleAction
                       const authority = update?.managedAuthority ?? uninstall?.deleteAuthority ?? null
+                      const bundleState = logicModBundleStates.get(item.id) ?? ({ kind: 'idle' } as const)
                       return (
                         <article className="logic-mod-component-card" key={item.id}>
                           <header className="logic-mod-component-heading">
@@ -3886,6 +3906,41 @@ function App(): JSX.Element {
                               </span>
                             </div>
                           </header>
+                          <section className="logic-mod-bundle-preview" aria-label="MOD全体の構成">
+                            <button className="button button-secondary" type="button"
+                              disabled={candidateRoot === null || bundleState.kind === 'loading'}
+                              onClick={() => {
+                                if (candidateRoot === null) return
+                                const requestGeneration = logicModBundleGeneration.current
+                                setLogicModBundleStates((current) => new Map(current).set(item.id, { kind: 'loading' }))
+                                void invoke<unknown>('assess_logic_mod_bundle', {
+                                  request: { candidateRoot, selectedItemId: item.id }
+                                }).then((raw) => {
+                                  if (requestGeneration !== logicModBundleGeneration.current) return
+                                  const plan = parseLogicModBundlePlan(raw, item.id)
+                                  setLogicModBundleStates((current) => new Map(current).set(item.id, { kind: 'result', plan }))
+                                }).catch((error: unknown) => {
+                                  if (requestGeneration !== logicModBundleGeneration.current) return
+                                  setLogicModBundleStates((current) => new Map(current).set(item.id, { kind: 'failure', message: errorMessage(error) }))
+                                })
+                              }}>
+                              MOD全体の構成を確認
+                            </button>
+                            {bundleState.kind === 'loading' && <p>bounded inventoryと管理記録を確認しています…</p>}
+                            {bundleState.kind === 'failure' && <p>構成を確認できません: {bundleState.message}</p>}
+                            {bundleState.kind === 'result' && <div className="logic-mod-bundle-result" aria-live="polite">
+                              <h5>LogicMod構成の確認</h5>
+                              <p>PAK: <code>{bundleState.plan.anchor?.relativePath ?? item.relativePath}</code> · 状態: {bundleState.plan.anchor?.enabledState === 'disabled' ? '無効' : '有効'} · PalGuard管理: {bundleState.plan.anchor?.managedAuthority === 'PALGUARD_MANAGED_EXACT_PROVENANCE' ? 'はい' : 'いいえ'}</p>
+                              <p>Lua companion候補:</p>
+                              {bundleState.plan.luaCandidates.length === 0 ? <p>未観測（存在しないことの証明ではありません）</p> : <ul>{bundleState.plan.luaCandidates.map((candidate) => <li key={candidate.component.itemId}><code>{candidate.component.relativePath}</code> · 関係: {candidate.relationship === 'SAME_NAME_BUNDLE_CANDIDATE' ? '名前と配置から同一MOD候補' : '要確認'} · PalGuard管理: いいえ<p>{candidate.evidence}</p></li>)}</ul>}
+                              <p>ネイティブコンポーネント候補:</p>
+{bundleState.plan.nativeCandidates.length === 0 ? <p>未確認の候補なし（存在しないことの証明ではありません）</p> : <ul>{bundleState.plan.nativeCandidates.map((candidate) => <li key={candidate.component.itemId}><code>{candidate.component.relativePath}</code> · 関係: 同じMODの候補です。所有関係とruntime loadingは未確認です。 · PalGuard管理: いいえ<p>{candidate.evidence}</p></li>)}</ul>}
+                              <p>MOD全体の管理: 現在は利用できません</p>
+                              {bundleState.plan.unresolvedReasons.length > 0 && <><p>理由:</p><ul>{bundleState.plan.unresolvedReasons.map((reason) => <li key={reason}>{logicModBundleBlockerLabel(reason)} <details><summary>技術詳細</summary><code>{reason}</code></details></li>)}</ul></>}
+                              <p>将来の影響候補: {bundleState.plan.affectedCandidateRefs.map((path) => <code key={path}>{path} </code>)}</p>
+                              <p>Apply: unavailable</p>
+                            </div>}
+                          </section>
                           <div className="logic-mod-action-groups">
                             <section className="logic-mod-action-group" aria-label="有効化・無効化">
                               <h5>有効化・無効化</h5>

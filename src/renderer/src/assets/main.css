@@ -186,6 +186,12 @@ button:disabled { cursor: not-allowed; }
 .logic-mod-state-enabled { border-color: rgba(107, 204, 153, .5); background: rgba(53, 133, 93, .2); color: #9be0bd; }
 .logic-mod-state-disabled { border-color: rgba(231, 187, 87, .5); background: rgba(147, 105, 34, .2); color: #f0cf80; }
 .logic-mod-managed-status { color: #bad5e5; }
+.logic-mod-bundle-preview { display: grid; justify-items: start; gap: 9px; border-top: 1px solid #29445d; padding-top: 12px; color: #d3e0eb; font-size: .78rem; line-height: 1.5; }
+.logic-mod-bundle-result { display: grid; gap: 7px; width: 100%; border-left: 3px solid #6bbfd8; padding: 11px 13px; background: rgba(13, 28, 45, .75); }
+.logic-mod-bundle-result h5 { color: #eaf4fb; font-size: .87rem; }
+.logic-mod-bundle-result p { margin: 0; overflow-wrap: anywhere; }
+.logic-mod-bundle-result ul { display: grid; gap: 6px; margin: 0; padding-left: 18px; }
+.logic-mod-bundle-result code { color: #b9e5f5; font-size: .7rem; overflow-wrap: anywhere; }
 .logic-mod-action-groups { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .logic-mod-action-group { display: grid; align-content: start; justify-items: start; gap: 8px; min-width: 0; border: 1px solid #2f4961; border-radius: 9px; padding: 12px; background: rgba(13, 28, 45, .88); color: #d3e0eb; font-size: .77rem; line-height: 1.45; }
 .logic-mod-action-group h5 { color: #eaf4fb; font-size: .85rem; font-weight: 760; }

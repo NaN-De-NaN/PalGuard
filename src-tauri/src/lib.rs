@@ -1,4 +1,5 @@
 mod inventory;
+mod logic_mod_bundle;
 mod logic_mod_install;
 mod logic_mod_toggle;
 mod logic_mod_uninstall;
@@ -3235,6 +3236,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             scan_steam_client_command,
+            logic_mod_bundle::assess_logic_mod_bundle_command,
             observe_ue4ss_runtime_evidence_command,
             check_prerequisite_versions_command,
             assess_ue4ss_management_command,

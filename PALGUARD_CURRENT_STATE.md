@@ -10,7 +10,7 @@
 ## 1. Current Decision
 
 ```text
-Current Track: PM36_MANAGED_LOGICMOD_PAK_COMPONENT_UPDATE / MACHINE_PASS_HUMAN_UI_REVIEW_REQUIRED
+Current Track: PM38_LOGICMOD_BUNDLE_RELATIONSHIP_WHOLE_MOD_PLANNING / PASS_CLOSED
 Desktop Shell Decision: TAURI_2
 MVP Support Strategy: CURRENT_MAINTAINER_PC_FIRST
 Static Containment: ACTIVE_WITH_PM11_PM12A_PM12B_PM13_PM14_PM15_BOUNDED_WRITE / PM19_SYNTHETIC_RECOVERY / PM20_REAL_UE4SS_APPLY_PROOF / PM36_SYNTHETIC_ONLY
@@ -24,7 +24,8 @@ PM-12B is closed on the supplied exact real proof. PM-20 is now closed on the su
 ## PM-36 — PalGuard-Managed LogicMod PAK Component Update / Replace
 
 ```text
-Result: MACHINE_PASS / HUMAN_UI_REVIEW_REQUIRED
+Result: PASS / CLOSED / PUSHED
+Commit: `91ca785 feat: add managed LogicMod update`
 Scope: one direct-child LogicMod PAK component with valid committed PM-33 managed provenance
 Source: one external .pak with the same logical filename
 State: enabled remains enabled; .pak.disabled remains disabled
@@ -34,11 +35,36 @@ Continuity: PM-34 toggle and PM-35 uninstall authority verified against updated 
 Real Environment Writes / Deletes / Renames: 0 / 0 / 0
 Save/User-data Writes: 0
 Real Palworld Update Authority: NOT GRANTED
-Human UI Review: REQUIRED; synthetic target only
-Commit / Push: NOT PERFORMED
+Commit / Push: PUSHED (historical PM-36 commit above)
 ```
 
-Focused PM-33–36 LogicMod tests passed (48), shared transaction tests passed (97), `cargo check`, web typecheck/build, the PM-36 renderer contract tests (3), targeted changed-module `rustfmt --check`, and `git diff --check` passed. `npm run test:contracts` remains blocked by the unrelated PM-20 fixture missing `freshAssessment.packageIdentity`; repository-wide `cargo fmt --check` reports existing formatting drift outside PM-36. Human UI review of authority display, enabled/disabled previews, blockers, approval gating, success, and recovery on synthetic fixtures remains outstanding. No real Palworld mutation or save/user-data access was performed.
+Focused PM-33–36 LogicMod tests passed (48), shared transaction tests passed (97), `cargo check`, web typecheck/build, the PM-36 renderer contract tests (3), targeted changed-module `rustfmt --check`, and `git diff --check` passed. `npm run test:contracts` remains blocked by the unrelated PM-20 fixture missing `freshAssessment.packageIdentity`; repository-wide `cargo fmt --check` reports existing formatting drift outside PM-36. PM-36 is recorded PASS / CLOSED / PUSHED at the commit above. No real Palworld mutation or save/user-data access was performed.
+
+## PM-37 — Empty LogicMods Directory Observation Fix
+
+```text
+Result: PASS / CLOSED / PUSHED
+Commit: `346e6b2 fix: handle empty LogicMods directory scan`
+```
+
+## PM-38 — LogicMod Bundle Relationship / Whole-MOD Planning
+
+```text
+Result: PASS / CLOSED
+HEAD baseline: `346e6b2 fix: handle empty LogicMods directory scan`
+Scope: managed direct-child LogicMod PAK anchor; existing bounded inventory and PM-33/36 provenance only
+Relationship: case-insensitive same-name Lua/native-DLL-shaped candidates remain candidates, never ownership
+FIX1: current root identity is reacquired and compared through the same transaction identity path used by PM-33/PM-36; stale, mismatched, and foreign identities remain fail-closed
+FIX2: root changes and successful rescans clear bundle assessments; generation checks discard responses started before invalidation
+Human UI Review: PASS — managed PAK recognized; Lua and native/DLL-shaped companions detected as candidates; Lua is not presented as confirmed same-MOD ownership; native ownership and runtime loading remain unverified; companions are unmanaged; whole-MOD management and Apply are unavailable
+Lua unobserved finding: did not recur after restart; a fresh scan detected the Lua candidate, so no backend Lua detector bug was identified
+Authority: exact managed PAK provenance is reported per anchor; companion and whole-MOD authority remain NOT_GRANTED
+Apply: unavailable
+Validation: PM-38/PM-33–36 LogicMod tests (55), inventory relationship tests (32), and renderer bundle contract tests (3) passed; FIX2 renderer lifecycle tests (7), web typecheck/build, changed Rust rustfmt check, `cargo check`, and `git diff --check` passed. Full `npm run test:contracts` remains blocked by the pre-existing PM-20 fixture missing `freshAssessment.packageIdentity`.
+Real Environment Writes / Deletes / Renames: 0 / 0 / 0
+Save/User-data Writes: 0
+Commit / Push: NOT PERFORMED
+```
 
 ## PM-16 — Evidence-Based Dependency / Conflict Candidate Diagnostics
 
