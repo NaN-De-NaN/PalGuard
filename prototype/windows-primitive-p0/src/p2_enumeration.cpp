@@ -485,8 +485,12 @@ B1DirectoryObservation ObserveP2DirectoryBounded(const WinHandle& retainedRoot,
         return result;
       }
       if (batch.empty()) {
-        result.error = MakeInputError(ErrorFamily::ArtifactIncomplete);
-        return result;
+        // ParseP2DirectoryBuffer accepts an empty parsed batch only when the
+        // native records were the protocol dot entries ("." and/or "..").
+        // Keep querying the same handle until it yields ordinary entries or
+        // the explicit end-of-enumeration result; malformed/zero-filled
+        // buffers still fail parsing above.
+        continue;
       }
       if (parsedEntries.size() > maximumEntries - std::min<std::uint64_t>(maximumEntries, batch.size())) {
         result.error = MakeInputError(ErrorFamily::ObservationLimitExceeded);
