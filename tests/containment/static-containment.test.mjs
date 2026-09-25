@@ -270,7 +270,16 @@ test('1.0 Whole-MOD, profile, and Workshop surfaces never mutate MOD or Steam co
   const profiles = runtime('src-tauri/src/profiles.rs')
   const workshop = runtime('src-tauri/src/workshop.rs')
   const metadata = runtime('src-tauri/src/app_metadata.rs')
+  // Workshop's single process launch opens the backend-built official item page.
+  assert.equal((workshop.match(/Command::new/g) ?? []).length, 1)
+  assert.match(workshop, /Command::new\("explorer\.exe"\)\s*\.arg\(url\)/)
+  assert.match(workshop, /item_page_url\(&request\.workshop_id\)/)
   for (const source of [wholeMod, profiles, workshop, metadata]) {
+    // No Steam impersonation or Steam metadata mutation vectors.
+    assert.doesNotMatch(source, /(?:steam_appid|SteamAPI_Init|SubscribeItem|appmanifest|appworkshop_|\.acf\b)/)
+  }
+  assert.doesNotMatch(workshop, /(?:fs::write|File::create|remove_file|remove_dir|fs::rename)/)
+  for (const source of [wholeMod, profiles, metadata]) {
     assert.doesNotMatch(source, /(?:fs::write|File::create|remove_file|remove_dir|fs::rename|Command::new|std::process)/)
     assert.doesNotMatch(source, /(?:Pal\\\\Saved|SaveGames)/)
   }

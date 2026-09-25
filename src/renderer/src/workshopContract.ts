@@ -27,6 +27,8 @@ export interface WorkshopPackage {
   readonly correlations: readonly WorkshopCorrelation[]
   readonly notes: readonly string[]
   readonly ownership: 'NOT_GRANTED'
+  readonly pageUrl: string
+  readonly management: 'USER_MEDIATED_ONLY'
 }
 
 export interface WorkshopReport {
@@ -35,6 +37,12 @@ export interface WorkshopReport {
   readonly packages: readonly WorkshopPackage[]
   readonly diagnostics: readonly string[]
   readonly mutation: 'NONE_STEAM_MANAGED_READ_ONLY'
+  readonly management: {
+    readonly mode: 'USER_MEDIATED_ONLY'
+    readonly reason: 'STEAMWORKS_UGC_REQUIRES_OWNING_APP_CONTEXT'
+    readonly subscriptionState: 'NOT_OBSERVABLE_WITHOUT_APP_CONTEXT'
+    readonly userAction: 'OPEN_OFFICIAL_ITEM_PAGE'
+  }
 }
 
 type JsonObject = Readonly<Record<string, unknown>>
@@ -81,6 +89,18 @@ function oneOf<T extends string>(value: unknown, allowed: readonly T[]): T {
   return candidate as T
 }
 
+/** Only the exact official item page for this ID is accepted (or empty). */
+function officialPageUrl(value: unknown, workshopId: string): string {
+  const url = text(value)
+  if (
+    url !== '' &&
+    url !== `https://steamcommunity.com/sharedfiles/filedetails/?id=${workshopId}`
+  ) {
+    throw new Error('Workshop page URL is not the official item page.')
+  }
+  return url
+}
+
 function correlation(value: unknown): WorkshopCorrelation {
   const record = object(value)
   exactKeys(record, ['relativePath', 'itemId', 'evidence'])
@@ -107,7 +127,9 @@ function workshopPackage(value: unknown): WorkshopPackage {
     'packagePakFiles',
     'correlations',
     'notes',
-    'ownership'
+    'ownership',
+    'pageUrl',
+    'management'
   ])
   const workshopId = text(record.workshopId)
   if (!/^[0-9]{1,32}$/.test(workshopId)) throw new Error('Workshop ID is invalid.')
@@ -131,13 +153,17 @@ function workshopPackage(value: unknown): WorkshopPackage {
     packagePakFiles: count(record.packagePakFiles),
     correlations: record.correlations.map(correlation),
     notes: texts(record.notes),
-    ownership: oneOf(record.ownership, ['NOT_GRANTED'] as const)
+    ownership: oneOf(record.ownership, ['NOT_GRANTED'] as const),
+    pageUrl: officialPageUrl(record.pageUrl, workshopId),
+    management: oneOf(record.management, ['USER_MEDIATED_ONLY'] as const)
   }
 }
 
 export function parseWorkshopReport(value: unknown): WorkshopReport {
   const record = object(value)
-  exactKeys(record, ['status', 'scope', 'packages', 'diagnostics', 'mutation'])
+  exactKeys(record, ['status', 'scope', 'packages', 'diagnostics', 'mutation', 'management'])
+  const management = object(record.management)
+  exactKeys(management, ['mode', 'reason', 'subscriptionState', 'userAction'])
   if (!Array.isArray(record.packages) || record.packages.length > 128)
     throw new Error('Workshop packages are invalid.')
   return {
@@ -150,7 +176,15 @@ export function parseWorkshopReport(value: unknown): WorkshopReport {
     scope: text(record.scope),
     packages: record.packages.map(workshopPackage),
     diagnostics: texts(record.diagnostics),
-    mutation: oneOf(record.mutation, ['NONE_STEAM_MANAGED_READ_ONLY'] as const)
+    mutation: oneOf(record.mutation, ['NONE_STEAM_MANAGED_READ_ONLY'] as const),
+    management: {
+      mode: oneOf(management.mode, ['USER_MEDIATED_ONLY'] as const),
+      reason: oneOf(management.reason, ['STEAMWORKS_UGC_REQUIRES_OWNING_APP_CONTEXT'] as const),
+      subscriptionState: oneOf(management.subscriptionState, [
+        'NOT_OBSERVABLE_WITHOUT_APP_CONTEXT'
+      ] as const),
+      userAction: oneOf(management.userAction, ['OPEN_OFFICIAL_ITEM_PAGE'] as const)
+    }
   }
 }
 

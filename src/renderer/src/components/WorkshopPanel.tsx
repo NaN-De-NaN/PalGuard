@@ -66,6 +66,11 @@ export function WorkshopPanel({
                   ? 'このフォルダ構成には未対応です'
                   : '確認を安全に完了できませんでした'}
           </p>
+          <p className="section-description">
+            Workshopの管理方法:
+            ユーザー操作のみ（USER_MEDIATED_ONLY）。Steamworksの購読APIはゲーム本体（Palworld）として動くアプリ専用のため、PalGuardは購読・購読解除を行わず、購読状態も読み取れません。
+            各MODの公式ページを開き、Steamの画面で操作してください。解除後のファイル削除はSteam/ゲーム終了後に行われ、PalGuardは削除しません。
+          </p>
           {state.report.diagnostics.length > 0 && (
             <ul>
               {state.report.diagnostics.map((code) => (
@@ -107,6 +112,22 @@ export function WorkshopPanel({
                 </ul>
               )}
               <p className="section-description">管理権限: なし（Steam管理）</p>
+              {workshopPackage.pageUrl !== '' && (
+                <p>
+                  <button
+                    className="button button-secondary"
+                    type="button"
+                    onClick={() => {
+                      void invoke<unknown>('open_workshop_item_page', {
+                        request: { workshopId: workshopPackage.workshopId }
+                      }).catch(() => undefined)
+                    }}
+                  >
+                    Steamのページを開く（購読・購読解除はSteamで行います）
+                  </button>{' '}
+                  <code>{workshopPackage.pageUrl}</code>
+                </p>
+              )}
             </article>
           ))}
         </div>

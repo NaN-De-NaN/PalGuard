@@ -72,6 +72,8 @@ pub(crate) struct WorkshopPackageView {
     correlations: Vec<Correlation>,
     notes: Vec<String>,
     ownership: &'static str,
+    page_url: String,
+    management: &'static str,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -82,6 +84,37 @@ pub(crate) struct WorkshopReport {
     packages: Vec<WorkshopPackageView>,
     diagnostics: Vec<String>,
     mutation: &'static str,
+    management: WorkshopManagement,
+}
+
+/// The Steamworks ISteamUGC subscribe / unsubscribe / subscribed-items calls
+/// take no AppID and act for the calling process's app, which the Steam API
+/// establishes only for a process launched as that app (or via a development
+/// app-ID file). PalGuard is not Palworld, so it must not call them for
+/// AppID 1623730; the only legitimate path is the user acting in Steam.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WorkshopManagement {
+    mode: &'static str,
+    reason: &'static str,
+    subscription_state: &'static str,
+    user_action: &'static str,
+}
+
+pub(crate) const MANAGEMENT: WorkshopManagement = WorkshopManagement {
+    mode: "USER_MEDIATED_ONLY",
+    reason: "STEAMWORKS_UGC_REQUIRES_OWNING_APP_CONTEXT",
+    subscription_state: "NOT_OBSERVABLE_WITHOUT_APP_CONTEXT",
+    user_action: "OPEN_OFFICIAL_ITEM_PAGE",
+};
+
+/// Official Steam Community Workshop item page for a validated item ID.
+pub(crate) fn item_page_url(workshop_id: &str) -> Option<String> {
+    (!workshop_id.is_empty()
+        && workshop_id.len() <= 20
+        && workshop_id.bytes().all(|b| b.is_ascii_digit())
+        && workshop_id.bytes().any(|b| b != b'0'))
+    .then(|| format!("https://steamcommunity.com/sharedfiles/filedetails/?id={workshop_id}"))
 }
 
 fn clean_text(value: &str, max: usize) -> Option<String> {
@@ -216,6 +249,8 @@ fn correlate(
                 correlations: Vec::new(),
                 notes: Vec::new(),
                 ownership: "NOT_GRANTED",
+                page_url: item_page_url(&package.workshop_id).unwrap_or_else(String::new),
+                management: "USER_MEDIATED_ONLY",
             };
             let info = match &package.info {
                 Ok(info) => info,
@@ -486,6 +521,7 @@ fn report_for(
         packages,
         diagnostics,
         mutation: "NONE_STEAM_MANAGED_READ_ONLY",
+        management: MANAGEMENT,
     };
     let Some(scope) = workshop_scope(candidate_root) else {
         return report(
@@ -518,6 +554,41 @@ fn report_for(
         }
         Err(code) => report("FAILED", Vec::new(), vec![code]),
     }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct OpenItemPageRequest {
+    workshop_id: String,
+}
+
+/// User-mediated action: open the official item page in the default browser so
+/// the user subscribes/unsubscribes in Steam's own UI. PalGuard never performs
+/// or simulates the subscription change. The URL is built in the backend from
+/// a digits-only item ID; the renderer cannot supply a URL.
+#[tauri::command(rename = "open_workshop_item_page")]
+pub(crate) fn open_workshop_item_page_command(
+    request: OpenItemPageRequest,
+) -> Result<String, String> {
+    let url =
+        item_page_url(&request.workshop_id).ok_or_else(|| "WORKSHOP_ID_INVALID".to_string())?;
+    open_url(&url)?;
+    Ok(url)
+}
+
+#[cfg(windows)]
+fn open_url(url: &str) -> Result<(), String> {
+    // explorer.exe hands an https URL to the user's default browser.
+    std::process::Command::new("explorer.exe")
+        .arg(url)
+        .spawn()
+        .map(|_| ())
+        .map_err(|_| "OPEN_BROWSER_FAILED".to_string())
+}
+
+#[cfg(not(windows))]
+fn open_url(_url: &str) -> Result<(), String> {
+    Err("UNSUPPORTED_HOST".into())
 }
 
 #[tauri::command(rename = "correlate_workshop")]
@@ -661,6 +732,32 @@ mod tests {
         assert_eq!(views[4].status, "AMBIGUOUS_PACKAGE_NAME");
         assert_eq!(views[5].status, "NOT_A_PACKAGE");
         assert!(views.iter().all(|view| view.ownership == "NOT_GRANTED"));
+        assert!(views
+            .iter()
+            .all(|view| view.management == "USER_MEDIATED_ONLY"));
+        assert_eq!(
+            views[0].page_url,
+            "https://steamcommunity.com/sharedfiles/filedetails/?id=1"
+        );
+    }
+
+    #[test]
+    fn management_is_user_mediated_and_urls_are_backend_built() {
+        assert_eq!(MANAGEMENT.mode, "USER_MEDIATED_ONLY");
+        assert_eq!(
+            item_page_url("2345678901").as_deref(),
+            Some("https://steamcommunity.com/sharedfiles/filedetails/?id=2345678901")
+        );
+        for bad in [
+            "",
+            "0",
+            "12a",
+            "1/../x",
+            "https://evil",
+            "123456789012345678901",
+        ] {
+            assert!(item_page_url(bad).is_none(), "{bad}");
+        }
     }
 
     #[test]

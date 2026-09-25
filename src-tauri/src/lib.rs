@@ -3251,6 +3251,7 @@ pub fn run() {
             profiles::delete_profile_command,
             profiles::plan_profile_command,
             workshop::correlate_workshop_command,
+            workshop::open_workshop_item_page_command,
             ue4ss_mods_txt::read_ue4ss_mods_txt_command,
             ue4ss_mods_txt::prepare_ue4ss_load_order_command,
             ue4ss_mods_txt::execute_ue4ss_load_order_command,
