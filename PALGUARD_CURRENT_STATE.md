@@ -10,7 +10,7 @@
 ## 1. Current Decision
 
 ```text
-Current Track: PALGUARD_1_0 / CLOUD_AUDIT_PASS / WINDOWS_FINAL_VERIFICATION_REQUIRED
+Current Track: PALGUARD_1_0_EXTENDED / CLOUD_READY / WINDOWS_FINAL_VERIFICATION_REQUIRED
 Product Milestone: PalGuard 1.0
 Package Version: 2.0.0 (1.1.1 / 1.2.1 are published Electron releases; semver is not lowered)
 Desktop Shell: TAURI_2 (Electron app withdrawn; legacy containment sources kept for tests only)
@@ -20,6 +20,44 @@ Save/User-data Writes: PROHIBITED
 Supported scope: docs/PALGUARD_1_0_SUPPORT_MATRIX.md
 Release steps: docs/RELEASE_CHECKLIST.md
 ```
+
+## PalGuard 1.0 Extended Completion (2026-09-25)
+
+```text
+Result: PALGUARD_1_0_EXTENDED_CLOUD_READY / WINDOWS_FINAL_VERIFICATION_REQUIRED
+Phase 1 Whole-MOD Lua/native lifecycle: COMPLETE (7d8f876)
+Phase 2 Evidence-backed load-order apply: COMPLETE for UE4SS mods.txt (7d8f876); ActiveModList / PAK order UNSUPPORTED
+Phase 3 Windows Dedicated Server: COMPLETE to ActiveModList authority (b7bf4d6)
+Phase 4 Workshop management: USER_MEDIATED_ONLY (7c015c5)
+Real client / server writes, Steam account mutations: 0 / 0 / 0
+```
+
+Official sources used (fetched 2026-09-25; docs.ue4ss.com, docs.palworldgame.com, partner.steamgames.com were egress-blocked in the cloud session):
+
+- RE-UE4SS repository docs `docs/installation-guide.md` (Multiple Mods Directories, `UE4SS_MODS_PATHS`, ControllingModsTxt), `docs/guides/installing-a-c++-mod.md` (mods.txt enable, "do not move up!" Keybinds, enabled.txt "does not allow load ordering and bypasses mods.txt"), `docs/guides/creating-a-lua-mod.md`, and upstream `UE4SS/src/UE4SSProgram.cpp` `start_mods` (parser rules, load order, enabled.txt pass).
+- Pocketpair PalworldModUploader `docs/en/04-Tech.md` / `02-Package.md` (PalModSettings.ini keys, ActiveModList as a set of enabled PackageNames, IsServer InstallRule, install paths, restart deployment); Palworld Server Guide 1.0.0 as quoted in `docs/audits/PALWORLD_1_0_OFFICIAL_MOD_SPEC_AUDIT.md`.
+- Valve `ValveSoftware/source-sdk-2013` `src/public/steam/isteamugc.h` and `steam_api.h` (UGC subscribe/unsubscribe/subscribed-items take no AppID; app context via launch-as-app or development app-ID file).
+
+Implemented:
+
+- `config_edit`: journaled, verified config-file replacement (namespace `config-edit-v1`, joins the shared write interlock; the parent directory is held during apply/rollback).
+- `ue4ss_mods_txt`: upstream-faithful parser/serializer, single-authority resolution, Whole-MOD member toggles, and user-selected reorder with hard-constraint/cycle checks; commands `read_ue4ss_mods_txt`, `prepare/execute_ue4ss_load_order`, `discover_config_edit_recovery`, `recover_config_edit`.
+- Whole-MOD lifecycle: `prepare/execute_whole_mod_lifecycle` (PAK toggle + linked mods.txt edit, rollback/recovery by the observed PAK state).
+- `dedicated_server`: `scan_dedicated_server`, `prepare/execute_server_mod_toggle`; UI target switch Steam client / Dedicated server.
+- Workshop: management mode `USER_MEDIATED_ONLY`, official item page URL, `open_workshop_item_page`.
+
+Audit (extended scope):
+
+- BLOCKER 0
+- HIGH 0
+- MEDIUM 3 fixed: parent-directory hold during config replace; whitespace-only mods.txt lines treated as ignored (upstream parity); drive-root `WorkshopRootDir` rejected.
+- Also fixed during implementation: the DLL companion shape match; lifecycle defaults replaced with explicit blockers.
+- LOW deferred:
+  - a linked PAK recovery in an unexpected state stays blocked until manual review (no in-app acknowledge);
+  - a configured absolute `WorkshopRootDir` is read (bounded, read-only);
+  - the `UE4SS_MODS_PATHS` check uses PalGuard's own environment.
+
+Windows remaining: docs/RELEASE_CHECKLIST.md (steps 1–12 plus 11a–11g; the synthetic dedicated-server fixture Apply is the only write).
 
 ## PalGuard 1.0 Final Independent Audit (2026-09-25)
 

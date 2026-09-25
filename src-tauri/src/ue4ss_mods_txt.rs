@@ -66,6 +66,10 @@ fn classify(raw: &str) -> LineKind {
         return LineKind::Malformed;
     }
     let stripped: String = raw.chars().filter(|c| *c != ' ').collect();
+    if stripped.is_empty() {
+        // Upstream strips spaces; an empty name never matches a mod.
+        return LineKind::Ignored;
+    }
     if stripped.matches(':').count() != 1 {
         return LineKind::Malformed;
     }
@@ -1042,6 +1046,10 @@ mod tests {
         let bom = b"\xEF\xBB\xBFAlpha : 1\n";
         assert_eq!(parse(bom).unwrap().serialize(), bom);
         assert!(parse(b"\xFF\xFE").is_err());
+        assert_eq!(
+            parse(b"        \n").unwrap().lines[0].kind,
+            LineKind::Ignored
+        );
     }
 
     #[test]

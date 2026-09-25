@@ -339,7 +339,13 @@ fn workshop_source(
         Some(configured) => {
             let path = PathBuf::from(configured);
             let saved = configured.to_ascii_lowercase().replace('/', "\\");
+            // A drive root (or near-root) is never treated as a Workshop folder.
+            let normal_components = path
+                .components()
+                .filter(|c| matches!(c, std::path::Component::Normal(_)))
+                .count();
             if !path.is_absolute()
+                || normal_components < 2
                 || path
                     .components()
                     .any(|c| matches!(c, std::path::Component::ParentDir))
@@ -967,6 +973,29 @@ mod tests {
         assert!(beta.states.contains(&"NO_SERVER_INSTALL_RULE".to_owned()));
         assert_eq!(report.active_without_package, vec!["UE4SS".to_owned()]);
         assert!(report.unsupported.contains(&"SAVE_DATA"));
+        let drive_root = SettingsSummary {
+            global_enable: None,
+            workshop_root_dir: Some(if cfg!(windows) {
+                "C:\\".into()
+            } else {
+                "/".into()
+            }),
+            active_mod_list: Vec::new(),
+            issues: Vec::new(),
+        };
+        assert_eq!(
+            workshop_source(&root, &drive_root).unwrap_err(),
+            "WORKSHOP_ROOT_DIR_UNSUPPORTED"
+        );
+        let saved = SettingsSummary {
+            workshop_root_dir: Some(if cfg!(windows) {
+                "C:\\Server\\Pal\\Saved\\x".into()
+            } else {
+                "/srv/Pal/Saved/x".into()
+            }),
+            ..drive_root
+        };
+        assert!(workshop_source(&root, &saved).is_err());
         let _ = fs::remove_dir_all(root);
     }
 

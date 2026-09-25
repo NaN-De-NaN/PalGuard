@@ -11,16 +11,18 @@ Every change goes through Preview → your approval → backup → apply → ver
 - **Scan and diagnose** Manual PAK, LogicMod, UE4SS, Lua, PalSchema, and Workshop artifacts read-only.
 - **Manual PAK**: install (single / batch), enable / disable (single / batch), uninstall of PAKs PalGuard installed.
 - **LogicMod PAK**: install, enable / disable, update and uninstall of PalGuard-managed PAKs.
-- **Whole-MOD bundles**: register a managed LogicMod PAK together with the Lua / native candidates *you* select. Membership is revalidated on every check; any drift marks the bundle STALE and blocks operations.
+- **Whole-MOD bundles**: register a managed LogicMod PAK together with the Lua / native candidates *you* select, then enable/disable the whole set (PAK + UE4SS `mods.txt` entries) as one operation. Lua/native files are never moved or deleted. Any drift marks the bundle STALE.
+- **UE4SS mods.txt load order**: reorder user-selected installed mods (official UE4SS order semantics); built-ins and `Keybinds` stay fixed.
+- **Windows Dedicated Server**: select a `PalServer.exe` folder, inspect packages, `IsServer` evidence and deployment state, and add/remove `ActiveModList` entries (you restart the server).
 - **Profiles**: save a desired enabled/disabled state and preview the difference, required operations, and backup targets.
 - **Dependency / conflict / load-order diagnostics** without automatic winners.
-- **Steam Workshop correlation** between Info.json packages and installed files (Workshop is never modified).
+- **Steam Workshop**: correlation between Info.json packages and installed files, plus a button to open each item's official page; subscribing/unsubscribing is done by you in Steam (USER_MEDIATED_ONLY).
 - **UE4SS / PalSchema** version evidence, official releases, update plan preview, and recovery of interrupted transactions.
 - **Diagnostic report export** (Markdown / JSON).
 
 ## What 1.0 does not do (shown as unsupported)
 
-Lua / native DLL mutation, load-order or `PalModSettings.ini` changes, Workshop subscription or file changes, deleting or updating MODs not installed by PalGuard, automatic cleanup of unknown files, dedicated servers, non-Steam builds, and non-Windows hosts. See the [support matrix](docs/PALGUARD_1_0_SUPPORT_MATRIX.md).
+Installing/updating/deleting Lua or native files, ActiveModList or PAK ordering, client-side `PalModSettings.ini` edits, subscribing/unsubscribing Workshop items on your behalf, server start/stop or launch options, deleting Workshop sources or deployed files, deleting or updating MODs not installed by PalGuard, automatic cleanup of unknown files, Linux dedicated servers, non-Steam builds, and non-Windows hosts. See the [support matrix](docs/PALGUARD_1_0_SUPPORT_MATRIX.md).
 
 ## Install
 

@@ -11,21 +11,24 @@ PalGuard は、パルワールド（Steam版・Windows）のMOD環境を **安�
 - **スキャンと診断**: Manual PAK / LogicMod / UE4SS / Lua / PalSchema / Workshop を読み取り専用で検出し、「確認済み / 要確認 / 未確認」で表示します。
 - **Manual PAK の管理**: インストール（1件・複数件）、有効化 / 無効化（1件・複数件）、PalGuardでインストールしたPAKのアンインストール。
 - **LogicMod PAK の管理**: インストール、有効化 / 無効化、PalGuard管理PAKの更新・アンインストール。
-- **MOD全体（bundle）の管理登録**: LogicMod PAK と同名の Lua / ネイティブ候補を、あなたが選んだ構成どおりに「管理登録」できます。登録内容は毎回ファイル照合され、変化があれば「要再確認」として操作を止めます。
+- **MOD全体（bundle）の管理**: LogicMod PAK と同名の Lua / ネイティブ候補を、あなたが選んだ構成どおりに「管理登録」できます。登録済みの構成は、PAKとUE4SSの`mods.txt`をまとめて有効化/無効化できます（Lua/ネイティブのファイルは移動・削除しません）。変化があれば「要再確認」として操作を止めます。
+- **UE4SS mods.txtの読み込み順**: UE4SSはmods.txtの上から順に読み込みます（公式仕様）。選んだMODの順番だけを入れ替えられます（組み込みMOD・Keybindsは固定）。
+- **専用サーバー（Windows）**: `PalServer.exe`のフォルダを選ぶと、Workshopパッケージ・サーバー対応（IsServer）・展開状態を確認し、`PalModSettings.ini`の`ActiveModList`で有効/無効を切り替えられます（再起動はご自身で）。
 - **プロファイル**: 「どのPAKを有効/無効にしたいか」を保存し、現在の状態との差分・必要な操作・バックアップ対象をPreviewできます。
 - **依存・競合・読み込み順の診断**: 前提MODの不足、競合候補、強い根拠のある順序制約を表示します（勝者は決めません）。
-- **Steam Workshop との対応確認**: Workshopパッケージ（Info.json）とインストール済みファイルの対応候補を表示します（Workshopは変更しません）。
+- **Steam Workshop**: パッケージ（Info.json）とインストール済みファイルの対応候補を表示し、各MODの公式ページを開けます。購読・購読解除はSteamの画面で行います（PalGuardは行いません）。
 - **UE4SS / PalSchema の状態確認**: バージョン根拠、公式リリース、更新プランのPreview、中断した処理の復旧。
 - **診断レポートの書き出し**（Markdown / JSON）。
 
 ## できないこと（未対応として表示されます）
 
-- Lua スクリプト / ネイティブDLL の有効化・無効化・削除（安全な方法が確立していないため）
-- 読み込み順（load order）の変更、`PalModSettings.ini` の編集
-- Steam Workshop の購読・解除・ファイル変更
+- Lua スクリプト / ネイティブDLL ファイル自体のインストール・更新・削除（有効/無効はmods.txtのみ）
+- `ActiveModList` やPAKの読み込み順の変更（公式に順序の意味が定義されていないため）、クライアント側`PalModSettings.ini`の編集（ゲーム内のMod管理で行うのが公式手順）
+- Steam Workshop の購読・解除をPalGuardが直接行うこと、Workshopファイルの変更
+- 専用サーバーの起動・停止・起動オプション変更、Workshopソースや展開済みファイルの削除
 - PalGuard以外でインストールされたMODの削除・更新
 - 未知のファイルの自動整理・削除
-- 専用サーバー、Steam以外の版、Windows以外のOS
+- Linux版専用サーバー、Steam以外の版、Windows以外のOS
 
 詳しくは [サポート範囲](docs/PALGUARD_1_0_SUPPORT_MATRIX.md) を見てください。
 
@@ -47,7 +50,7 @@ PalGuard は、パルワールド（Steam版・Windows）のMOD環境を **安�
 
 1. 「LogicMod PAK componentごとの操作」で、PalGuardでインストールしたPAKの「MOD全体の構成を確認」を押します。
 2. 同じMODだと判断した候補にチェックを入れ、「登録内容をPreview」→「この構成で管理登録する」。
-3. 「MOD全体の管理」で状態を確認できます。Lua / ネイティブを含む構成は、MOD全体の有効化・無効化などを **停止** します（分断を防ぐため）。
+3. 「MOD全体の管理」で状態を確認し、「MOD全体を有効化/無効化 Preview」→「承認して実行する」で、PAKとmods.txtの対象行をまとめて切り替えられます。mods.txtが1つに確定できない場合（ControllingModsTxt、複数Modsフォルダ、enabled.txt など）は安全のため停止します。
 
 ### プロファイルを使うとき
 

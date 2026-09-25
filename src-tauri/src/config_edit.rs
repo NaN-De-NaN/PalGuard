@@ -185,6 +185,13 @@ pub(crate) fn apply(
         return Err("CONFIG_TOO_LARGE".into());
     }
     let target = Path::new(root).join(crate::app_metadata::safe_relative(target_ref)?);
+    // Hold the target's directory chain for the whole apply so it cannot be
+    // swapped for a link between the drift check, replace, and verify.
+    let parent = target
+        .parent()
+        .ok_or_else(|| "CONFIG_PATH_UNSAFE".to_string())?;
+    let _held = crate::transaction::lock_directories(&[parent])
+        .map_err(|_| "CONFIG_PATH_UNSAFE".to_string())?;
     let current = read_config(&target)?;
     if current != before {
         return Err("CONFIG_CHANGED_SINCE_PREVIEW".into());
@@ -249,6 +256,11 @@ pub(crate) fn rollback(state: &Path, operation_id: &str) -> Result<(), String> {
     let dir = operation_dir(state, operation_id);
     let mut record = load_record(&dir)?;
     let target = target_path(&record)?;
+    let parent = target
+        .parent()
+        .ok_or_else(|| "CONFIG_PATH_UNSAFE".to_string())?;
+    let _held = crate::transaction::lock_directories(&[parent])
+        .map_err(|_| "CONFIG_PATH_UNSAFE".to_string())?;
     let backup = crate::transaction::read_only_bounded(&dir.join("backup.bin"), MAX_CONFIG_BYTES)
         .map_err(|_| "BACKUP_UNREADABLE".to_string())?;
     if sha256_hex(&backup) != record.before_sha256 {

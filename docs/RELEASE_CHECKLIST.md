@@ -3,7 +3,7 @@
 - Product milestone: PalGuard 1.0 / package version: 2.0.0
 - Branch: `claude/palguard-1-0-completion-fh6cxl`
 - Artifact: `PalGuard_2.0.0_x64-setup.exe` (Tauri 2 NSIS, per-user install, **unsigned**)
-- Cloud status: CLOUD_AUDIT_PASS. Everything below needs a real Windows PC.
+- Cloud status: 1.0 Extended CLOUD_READY (Whole-MOD Lua/native lifecycle, UE4SS mods.txt load order, Windows Dedicated Server, user-mediated Workshop). Everything below needs a real Windows PC.
 
 **Rules for this checklist:** no real Palworld MOD mutation (no install/enable/disable/update/uninstall/UE4SS apply), no save-data access, no Workshop changes. The only writes allowed are the PalGuard build output, the PalGuard installation, and PalGuard's own app-data (`%APPDATA%\com.palguard.app`).
 
@@ -50,6 +50,12 @@ Select-String -Path tmp\rust-test.log -Pattern '^test result'
 ```
 
 Expected: `0 failed` (on Linux, 35 Windows-path/NTFS tests are known to fail. On Windows they must pass). Record any failure verbatim.
+
+Focused extended suites (synthetic temp folders only):
+
+```powershell
+cargo test --manifest-path src-tauri\Cargo.toml -- config_edit ue4ss_mods_txt whole_mod dedicated_server workshop profiles
+```
 
 ## 5. Build the installer
 
@@ -117,6 +123,74 @@ Human Review:
 - The difference, the required operation, and the backup target are understandable.
 - The "…の選択に反映" button only pre-selects items in the Manual PAK batch area. **Do not** press the batch Preview/Execute.
 - Delete the test profile.
+
+## 11a. UE4SS mods.txt panel (Preview only on the real client)
+
+Press "mods.txtを確認".
+Human Review:
+- The status is 管理できます only if exactly one mods.txt is authoritative. Otherwise it is 読み取りのみ, with a reason (ControllingModsTxt, multiple Mods folders, official-loader UE4SS, duplicates, etc.).
+- Built-ins and Keybinds are labeled fixed. Mods with enabled.txt are labeled as bypassing mods.txt.
+- Reorder two mods and press "読み込み順をPreview": before/after order and the backup target are shown. **Do not press 承認して…** on the real client.
+
+## 11b. Whole-MOD lifecycle (Preview only on the real client)
+
+On a registered bundle, press "MOD全体を無効化 Preview".
+Human Review:
+- The PAK action, each Lua/native member's mods.txt entry (before → after), the backup targets, and "Lua/ネイティブのファイル: 移動・削除しません" are shown.
+- Blockers (for example enabled.txt) are understandable. **Do not execute** on the real client.
+
+## 11c. Recovery UI
+
+Press "未完了の設定変更を確認". Expected: 未完了の設定変更はありません.
+
+## 11d. Dedicated Server — synthetic fixture Apply (safe)
+
+```powershell
+$srv = Join-Path $env:TEMP 'PalGuardServerFixture'
+New-Item -ItemType Directory -Force "$srv\Mods\Workshop\DemoPkg" | Out-Null
+Set-Content "$srv\PalServer.exe" 'fixture' -NoNewline
+Set-Content "$srv\Mods\PalModSettings.ini" "[PalModSettings]`r`nbGlobalEnableMod=True`r`nActiveModList=DemoPkg`r`n" -NoNewline -Encoding UTF8
+Set-Content "$srv\Mods\Workshop\DemoPkg\Info.json" '{"ModName":"Demo","PackageName":"DemoPkg","Version":"1","InstallRule":[{"Type":"Lua","IsServer":true,"Targets":["./Scripts"]}]}' -Encoding UTF8
+$srv
+```
+
+In PalGuard, switch to 専用サーバー and select the printed folder.
+Human Review:
+- DemoPkg shows 有効（ActiveModList）, サーバー対応 あり, and "サーバーの再起動で展開されます".
+- "無効化 Preview" shows `- ActiveModList=DemoPkg`, the backup target, and "Workshopソースの削除: 行いません".
+- Press "承認して変更する". Expected: 変更しました (Palworld/PalServer must not be running).
+
+```powershell
+Get-Content "$srv\Mods\PalModSettings.ini"            # ActiveModList=DemoPkg removed, other lines unchanged
+Test-Path "$srv\Mods\Workshop\DemoPkg\Info.json"      # True (source never removed)
+Remove-Item -Recurse -Force $srv                        # clean up the fixture
+```
+
+## 11e. Dedicated Server — real server (read-only)
+
+If you run a real Windows dedicated server: stop nothing, select its folder, and review the scan only. The "Preview" is allowed. **Do not execute** without a separately authorized write proof.
+Human Review: selecting the Steam client folder here shows "これはSteamクライアントのフォルダです".
+
+## 11f. Workshop management mode
+
+In the Steam client Workshop panel:
+Human Review:
+- The panel states USER_MEDIATED_ONLY.
+- "Steamのページを開く" opens `https://steamcommunity.com/sharedfiles/filedetails/?id=<ID>` in the browser.
+- PalGuard itself shows no subscribe/unsubscribe result.
+
+## 11g. Profile integration
+
+Create a profile that includes a PAK that belongs to a bundle with Lua/native members.
+Human Review: its change is blocked with "「MOD全体を有効化/無効化」から操作してください".
+
+## Real write proofs (not part of this checklist)
+
+Any real client or server mutation (Whole-MOD lifecycle, mods.txt reorder, ActiveModList change on a real server) needs a separate maintainer authorization naming:
+- the exact target;
+- the exact operation;
+- the backup location;
+- the rollback plan.
 
 ## 12. Uninstall
 
