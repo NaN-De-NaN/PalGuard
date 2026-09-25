@@ -348,6 +348,12 @@ fn list_package(directory: &Path) -> (Vec<PackageFile>, bool) {
     let mut seen = 0usize;
     let mut pending = vec![(directory.to_path_buf(), String::new(), 0usize)];
     while let Some((path, prefix, depth)) = pending.pop() {
+        // Hold (and reparse-check) this directory and its ancestors while it is
+        // enumerated so it cannot be swapped for a link mid-read.
+        let Ok(_held) = crate::transaction::lock_directories(&[path.as_path()]) else {
+            complete = false;
+            continue;
+        };
         let Ok(entries) = fs::read_dir(&path) else {
             complete = false;
             continue;
@@ -427,6 +433,13 @@ fn observe_packages(scope: &Path) -> Result<Option<Vec<PackageEvidence>>, String
         if packages.len() >= MAX_PACKAGES {
             return Err("WORKSHOP_LIMIT_EXCEEDED".into());
         }
+        // Hold the package directory while Info.json is read; a package that
+        // cannot be held link-free is skipped rather than followed.
+        let package_path = entry.path();
+        let Ok(_package_lock) = crate::transaction::lock_directories(&[package_path.as_path()])
+        else {
+            continue;
+        };
         let info_path = entry.path().join("Info.json");
         let info = match fs::symlink_metadata(&info_path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

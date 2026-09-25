@@ -32,7 +32,7 @@ PalGuard は、パルワールド（Steam版・Windows）のMOD環境を **安�
 ## インストール
 
 1. [Releases](https://github.com/NaN-De-NaN/PalGuard/releases) から `PalGuard_2.0.0_x64-setup.exe` をダウンロードします。
-2. 実行してインストールします（管理者権限は不要です）。
+2. 実行してインストールします（管理者権限は不要です）。インストーラはコード署名されていないため、Windows SmartScreen の警告が出ます（「詳細情報」→「実行」）。
 3. スタートメニューから PalGuard を起動します。
 
 ## 使い方

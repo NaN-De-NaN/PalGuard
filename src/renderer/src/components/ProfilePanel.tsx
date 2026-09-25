@@ -361,38 +361,44 @@ function ProfilePlanView({
           現在の順序は未観測です。変更は1.0では未対応で、強い根拠のある制約だけを表示します。
         </p>
       </details>
-      <div className="profile-actions">
-        {plan.handoff.manualPakBatchEnable.length > 0 && (
-          <button
-            className="button button-secondary"
-            type="button"
-            onClick={() => onHandoffManualPakBatch('enable', plan.handoff.manualPakBatchEnable)}
-          >
-            Manual PAK {plan.handoff.manualPakBatchEnable.length}件を有効化の選択に反映
-          </button>
-        )}
-        {plan.handoff.manualPakBatchDisable.length > 0 && (
-          <button
-            className="button button-secondary"
-            type="button"
-            onClick={() => onHandoffManualPakBatch('disable', plan.handoff.manualPakBatchDisable)}
-          >
-            Manual PAK {plan.handoff.manualPakBatchDisable.length}件を無効化の選択に反映
-          </button>
-        )}
-      </div>
-      {(plan.handoff.manualPakBatchEnable.length > 0 ||
-        plan.handoff.manualPakBatchDisable.length > 0) && (
-        <p className="section-description">
-          反映後、「Manual PAK
-          操作」でPreviewを確認し、承認してから実行してください。反映だけでは何も変更されません。
-        </p>
-      )}
-      {plan.handoff.logicModToggles.length > 0 && (
-        <p className="section-description">
-          LogicMod PAK {plan.handoff.logicModToggles.length}件は「LogicMod PAK
-          componentごとの操作」で1件ずつPreview → 承認して実行してください。
-        </p>
+      {plan.status === 'READY_FOR_PREVIEW' && plan.blockers.length === 0 && (
+        <>
+          <div className="profile-actions">
+            {plan.handoff.manualPakBatchEnable.length > 0 && (
+              <button
+                className="button button-secondary"
+                type="button"
+                onClick={() => onHandoffManualPakBatch('enable', plan.handoff.manualPakBatchEnable)}
+              >
+                Manual PAK {plan.handoff.manualPakBatchEnable.length}件を有効化の選択に反映
+              </button>
+            )}
+            {plan.handoff.manualPakBatchDisable.length > 0 && (
+              <button
+                className="button button-secondary"
+                type="button"
+                onClick={() =>
+                  onHandoffManualPakBatch('disable', plan.handoff.manualPakBatchDisable)
+                }
+              >
+                Manual PAK {plan.handoff.manualPakBatchDisable.length}件を無効化の選択に反映
+              </button>
+            )}
+          </div>
+          {(plan.handoff.manualPakBatchEnable.length > 0 ||
+            plan.handoff.manualPakBatchDisable.length > 0) && (
+            <p className="section-description">
+              反映後、「Manual PAK
+              操作」でPreviewを確認し、承認してから実行してください。反映だけでは何も変更されません。
+            </p>
+          )}
+          {plan.handoff.logicModToggles.length > 0 && (
+            <p className="section-description">
+              LogicMod PAK {plan.handoff.logicModToggles.length}件は「LogicMod PAK
+              componentごとの操作」で1件ずつPreview → 承認して実行してください。
+            </p>
+          )}
+        </>
       )}
     </div>
   )

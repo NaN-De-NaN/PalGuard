@@ -40,6 +40,7 @@
 ### Ownership rules
 
 - Uninstall / update authority comes **only** from PalGuard's own committed transaction provenance bound to the current root identity. Filename, path, Workshop ID, or name similarity never grants ownership.
+- Registration scope: bound to the exact approved set. Registration and unregistration write only PalGuard app-data metadata, never MOD files. If the bundle state itself cannot be read (corrupt/edited record), Whole-MOD and profile planning stop instead of treating it as "no bundles".
 - Whole-MOD membership is **user-declared**: PalGuard records the exact set the user approved (paths, sizes, SHA-256) but never claims the files are proven to be the same MOD. Any drift (missing, changed, root mismatch, lost provenance, both `.pak` and `.pak.disabled` present) marks the bundle **要再確認 (STALE)** and blocks all operations.
 - Lua and native companions have no established safe enable/disable/uninstall semantics, so a whole-MOD operation that would only change the PAK and leave scripts running is blocked. The PAK component can still be operated on individually.
 
@@ -50,6 +51,12 @@
 - Backups and journals are retained (never auto-deleted).
 - PalGuard metadata (Whole-MOD bundles, profiles) lives in `%APPDATA%\com.palguard.app\palguard-metadata-v1\`. Records are create-new and tamper-evident; a corrupted or edited record stops the feature (fail-closed) instead of being trusted.
 
-## 4. Versioning
+## 4. Distribution
+
+- Installer: Tauri 2 NSIS, per-user (`%LOCALAPPDATA%\PalGuard`), **not code-signed** (SmartScreen warning expected).
+- The read-only native observation helper `b1_helper.exe` ships next to `PalGuard.exe`; release builds never load a helper from the source tree.
+- License: the README declares MIT; a `LICENSE` file must be added by the maintainer before publishing. The installer metadata does not assert a license until then.
+
+## 5. Versioning
 
 PalGuard `1.1.1` and `1.2.1` were published GitHub releases of the withdrawn Electron application. Semantic versions must not go backwards, so the first Tauri release of the **PalGuard 1.0 product milestone** is published as package version **2.0.0** (major bump: new desktop shell, new installer, no settings migration from the Electron app). "PalGuard 1.0" names the product milestone; `2.0.0` is the installer/package version. `npm run version-check` keeps `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, and `Cargo.lock` aligned.

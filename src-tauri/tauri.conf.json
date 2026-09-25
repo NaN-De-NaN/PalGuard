@@ -32,7 +32,6 @@
     "publisher": "NaN-De-NaN",
     "homepage": "https://github.com/NaN-De-NaN/PalGuard",
     "category": "Utility",
-    "license": "MIT",
     "shortDescription": "Safe Palworld MOD diagnostics and manager",
     "longDescription": "PalGuard safely detects, diagnoses, and manages supported Palworld MOD artifacts on the Windows Steam client with preview, approval, backup, verification, and rollback. Save data is never modified."
   }

@@ -268,6 +268,8 @@ fn active_records(directory: Option<&Path>) -> Result<Vec<BundleRecord>, String>
     Ok(records)
 }
 
+/// Record identity binds the exact approved set and the registration time, so
+/// the same set can be registered again after an append-only unregister.
 fn record_id(record: &BundleRecord) -> String {
     let digest = approval_digest(
         &record.candidate_root,
@@ -275,7 +277,9 @@ fn record_id(record: &BundleRecord) -> String {
         &record.anchor,
         &record.companions,
     );
-    format!("bundle-{}", &digest[..24])
+    let bound =
+        app_metadata::sha256_hex(format!("{digest}:{}", record.registered_at_unix).as_bytes());
+    format!("bundle-{}", &bound[..24])
 }
 
 fn same_root(record: &BundleRecord, candidate_root: &str, root_identity: &str) -> bool {
@@ -724,13 +728,21 @@ pub(crate) fn unregister_whole_mod_bundle_command<R: Runtime>(
 }
 
 /// Registered bundles for a root (valid or stale), used by profile planning.
+/// Unreadable or corrupt bundle state is an error, never an empty list, so
+/// callers cannot mistake "unknown" for "no bundles".
 pub(crate) fn bundle_views<R: Runtime>(
     app: &AppHandle<R>,
     candidate_root: &str,
-) -> Vec<BundleView> {
-    list_for_root(app, candidate_root)
-        .map(|list| list.bundles)
-        .unwrap_or_default()
+) -> Result<Vec<BundleView>, String> {
+    let list = list_for_root(app, candidate_root)?;
+    if list.status != "OK" {
+        return Err(list
+            .blockers
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "WHOLE_MOD_STATE_UNAVAILABLE".into()));
+    }
+    Ok(list.bundles)
 }
 
 impl BundleView {
@@ -1018,6 +1030,23 @@ mod tests {
             "UNREGISTERED"
         );
         assert!(active_records(Some(&dir)).unwrap().is_empty());
+        // The identical set can be registered again after unregistering.
+        let fresh = build_preview(
+            &plan(true),
+            &request(&["lua"], None),
+            Some("root-1"),
+            &[],
+            &fs,
+        );
+        let again = request(&["lua"], fresh.approval_digest.clone());
+        let mut later = commit_registration(&dir, &fresh, &again, "root-1");
+        if later.status != "REGISTERED" {
+            // Same second as the first registration: retry after the clock moves.
+            std::thread::sleep(std::time::Duration::from_millis(1100));
+            later = commit_registration(&dir, &fresh, &again, "root-1");
+        }
+        assert_eq!(later.status, "REGISTERED", "{:?}", later.blockers);
+        assert_eq!(active_records(Some(&dir)).unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 

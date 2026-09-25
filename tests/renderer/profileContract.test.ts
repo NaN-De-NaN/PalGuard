@@ -104,3 +104,26 @@ test('profile UI states that plans do not change files and load order is unsuppo
   assert.match(panel, /1\.0では未対応/)
   assert.match(panel, /反映だけでは何も変更されません/)
 })
+
+test('blocked profile plans cannot carry hand-offs or backup targets', () => {
+  assert.throws(() =>
+    parseProfilePlan({ ...basePlan, status: 'BLOCKED', blockers: ['INVENTORY_INCOMPLETE'] })
+  )
+  assert.throws(() =>
+    parseProfilePlan({ ...basePlan, blockers: ['WHOLE_MOD_STATE_UNAVAILABLE:X'] })
+  )
+  const blocked = parseProfilePlan({
+    ...basePlan,
+    status: 'BLOCKED',
+    blockers: ['WHOLE_MOD_STATE_UNAVAILABLE:BUNDLE_RECORD_CORRUPT'],
+    backupTargets: [],
+    handoff: { manualPakBatchEnable: [], manualPakBatchDisable: [], logicModToggles: [] }
+  })
+  assert.equal(blocked.status, 'BLOCKED')
+  assert.match(profileReasonLabel('WHOLE_MOD_STATE_UNAVAILABLE:X'), /停止/)
+  const panel = readFileSync(
+    new URL('../../src/renderer/src/components/ProfilePanel.tsx', import.meta.url),
+    'utf8'
+  )
+  assert.match(panel, /plan\.status === 'READY_FOR_PREVIEW' && plan\.blockers\.length === 0/)
+})

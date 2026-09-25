@@ -225,11 +225,26 @@ export function parseProfilePlan(value: unknown): ProfilePlan {
   exactKeys(loadOrder, ['currentOrder', 'mutation', 'recommendation'])
   const handoff = object(record.handoff)
   exactKeys(handoff, ['manualPakBatchEnable', 'manualPakBatchDisable', 'logicModToggles'])
+  const status = oneOf(record.status, ['NO_CHANGES', 'READY_FOR_PREVIEW', 'BLOCKED'] as const)
+  const blockers = texts(record.blockers)
+  const handoffCount = [
+    handoff.manualPakBatchEnable,
+    handoff.manualPakBatchDisable,
+    handoff.logicModToggles
+  ]
+    .map((value) => texts(value).length)
+    .reduce((sum, value) => sum + value, 0)
+  if (
+    (blockers.length > 0 || status !== 'READY_FOR_PREVIEW') &&
+    (handoffCount > 0 || texts(record.backupTargets).length > 0)
+  ) {
+    throw new Error('A blocked profile plan cannot hand off operations.')
+  }
   return {
-    status: oneOf(record.status, ['NO_CHANGES', 'READY_FOR_PREVIEW', 'BLOCKED'] as const),
+    status,
     profileId: text(record.profileId),
     profileName: text(record.profileName),
-    blockers: texts(record.blockers),
+    blockers,
     changes: record.changes.map(change),
     unchangedCount: count(record.unchangedCount),
     unlistedRefs: texts(record.unlistedRefs),
@@ -298,6 +313,8 @@ export function profileReasonLabel(code: string): string {
     STATE_COLLISION: '有効版と無効版が両方あり、どちらが正しいか判断できません。',
     UNSUPPORTED_LOCATION: 'この場所のPAKはPalGuardの有効化/無効化の対象外です。',
     TECHNOLOGY_MISMATCH: '保存時と種類が異なります。',
+    WHOLE_MOD_STATE_UNAVAILABLE:
+      'MOD全体（bundle）の登録状態を安全に確認できないため、プロファイルの操作を停止しました。',
     WHOLE_MOD_COMPANION_UNSUPPORTED:
       'Lua/ネイティブを含む管理bundleのPAKです。PAKだけを切り替えるとMODが分断されるため停止しました。',
     CONFLICT_CANDIDATE_UNRESOLVED: '競合候補があります。どちらを優先するかはPalGuardは決めません。',

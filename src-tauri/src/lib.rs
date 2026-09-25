@@ -653,7 +653,9 @@ fn resolve_native_helper() -> Result<PathBuf, ScanError> {
         .join("b1_helper.exe");
     let dev_helper = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../tmp/windows-primitive-p0-build/b1/Release/b1_helper.exe");
-    let helper = if dev_helper.exists() {
+    // Release builds only use the bundled sidecar next to PalGuard.exe; the
+    // repository build output is a development convenience for debug builds.
+    let helper = if cfg!(debug_assertions) && dev_helper.exists() {
         dev_helper
     } else {
         colocated_helper

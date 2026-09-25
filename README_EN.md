@@ -24,7 +24,7 @@ Lua / native DLL mutation, load-order or `PalModSettings.ini` changes, Workshop 
 
 ## Install
 
-Download `PalGuard_2.0.0_x64-setup.exe` from [Releases](https://github.com/NaN-De-NaN/PalGuard/releases) and run it (no administrator rights required).
+Download `PalGuard_2.0.0_x64-setup.exe` from [Releases](https://github.com/NaN-De-NaN/PalGuard/releases) and run it (no administrator rights required). The installer is not code-signed, so Windows SmartScreen shows a warning ("More info" → "Run anyway").
 
 ## Use
 

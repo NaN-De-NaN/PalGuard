@@ -281,6 +281,33 @@ test('1.0 Whole-MOD, profile, and Workshop surfaces never mutate MOD or Steam co
   assert.match(workshop, /NONE_STEAM_MANAGED_READ_ONLY/)
   assert.match(wholeMod, /UNSUPPORTED_COMPANION_MUTATION/)
   assert.match(profiles, /UNSUPPORTED_IN_1_0/)
+  // Unknown bundle state must block profile plans instead of reading as "no bundles".
+  assert.match(profiles, /WHOLE_MOD_STATE_UNAVAILABLE/)
+  assert.doesNotMatch(wholeMod, /unwrap_or_default\(\)/)
+})
+
+test('1.0 renderer panels have no filesystem, shell, network, or browser-storage authority', () => {
+  for (const path of [
+    'src/renderer/src/components/WholeModPanel.tsx',
+    'src/renderer/src/components/ProfilePanel.tsx',
+    'src/renderer/src/components/WorkshopPanel.tsx',
+    'src/renderer/src/wholeModContract.ts',
+    'src/renderer/src/profileContract.ts',
+    'src/renderer/src/workshopContract.ts'
+  ]) {
+    assert.doesNotMatch(
+      readRepositoryFile(path),
+      /(?:@tauri-apps\/plugin-(?:fs|shell|process)|window\.|fetch\(|sessionStorage|localStorage|dangerouslySetInnerHTML)/
+    )
+  }
+})
+
+test('release builds use only the bundled native helper sidecar', () => {
+  const runtime = readRepositoryFile('src-tauri/src/lib.rs').split('#[cfg(test)]')[0]
+  assert.match(runtime, /cfg!\(debug_assertions\) && dev_helper\.exists\(\)/)
+  const release = JSON.parse(readRepositoryFile('src-tauri/tauri.windows-release.conf.json'))
+  assert.deepEqual(release.bundle.externalBin, ['binaries/b1_helper'])
+  assert.equal(release.bundle.windows.nsis.installMode, 'currentUser')
 })
 
 test('Windows dev launcher scopes Cargo PATH to npm tauri:dev and forwards its exit code', () => {

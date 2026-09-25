@@ -10,7 +10,7 @@
 ## 1. Current Decision
 
 ```text
-Current Track: PALGUARD_1_0_COMPLETION / RELEASE_READY (cloud-verifiable scope)
+Current Track: PALGUARD_1_0 / CLOUD_AUDIT_PASS / WINDOWS_FINAL_VERIFICATION_REQUIRED
 Product Milestone: PalGuard 1.0
 Package Version: 2.0.0 (1.1.1 / 1.2.1 are published Electron releases; semver is not lowered)
 Desktop Shell: TAURI_2 (Electron app withdrawn; legacy containment sources kept for tests only)
@@ -20,6 +20,44 @@ Save/User-data Writes: PROHIBITED
 Supported scope: docs/PALGUARD_1_0_SUPPORT_MATRIX.md
 Release steps: docs/RELEASE_CHECKLIST.md
 ```
+
+## PalGuard 1.0 Final Independent Audit (2026-09-25)
+
+```text
+Scope: main..HEAD (2af4de2, cddecfc, ac87bf6, db3f2c0), adversarial review
+Result: CLOUD_AUDIT_PASS / WINDOWS_FINAL_VERIFICATION_REQUIRED
+BLOCKER: 0
+HIGH: 2 fixed
+MEDIUM: 4 fixed
+LOW: deferred (below)
+```
+
+Fixed:
+
+- HIGH: profile planning treated unreadable/corrupt Whole-MOD state as "no bundles" (`unwrap_or_default`), which could hand off a PAK of a companion bundle. `bundle_views` now returns an error, and the plan is BLOCKED with `WHOLE_MOD_STATE_UNAVAILABLE`.
+- HIGH: release builds preferred `CARGO_MANIFEST_DIR/../tmp/.../b1_helper.exe` over the bundled sidecar when the source tree existed. The dev helper is now debug-build only.
+- MEDIUM: a profile plan with a global blocker still carried hand-off item ids and backup targets. They are now cleared in the backend; the renderer parser rejects them and the UI shows hand-off only for READY_FOR_PREVIEW.
+- MEDIUM: a re-registered, identical Whole-MOD set collided with the unregistered record (same bundle id). The id now also binds the registration time.
+- MEDIUM: Workshop package directories and their subdirectories were not held during reading. Each is now held with the reparse-checked directory lock.
+- MEDIUM: the installer metadata asserted `license: MIT` without a LICENSE file. That field is removed; adding a LICENSE file is a maintainer publish step.
+
+Verified without change:
+
+- Lockfile: 269 entries removed (electron-builder tree), 0 added, 0 changed apart from the root version; `npm ci` and `npm ls --all` succeed.
+- Releases 1.1.1 and 1.2.1 are published, so 2.0.0 is required (no semver downgrade).
+- Non-Windows stubs are `cfg(not(windows))`-exclusive and fail closed; Windows code is unchanged.
+- The containment runtime-only filter excludes only the trailing `mod tests`.
+
+Deferred LOW:
+
+- Membership fingerprints use size + SHA-256, not the NTFS file ID (content-identical replacement is accepted as the same member).
+- Profiles bind the root by path, not NTFS identity (the hand-off re-validates through existing transactions).
+- Legacy Electron dev dependencies remain for the containment build and typecheck; they are not shipped.
+- A same-second re-registration returns METADATA_RECORD_EXISTS (retry).
+
+Validation (Linux): version-check PASS; typecheck PASS; npm test (renderer 86/86, contracts 64/64, containment 20/20); build:web PASS; cargo check PASS; `tauri build --no-bundle` PASS; cargo test 251 pass / 35 fail, and the failing set is identical to main + portability-only patch (234 pass / 35 fail).
+
+Windows remaining: docs/RELEASE_CHECKLIST.md steps 1–12.
 
 ## PalGuard 1.0 Completion Run (2026-09-25)
 

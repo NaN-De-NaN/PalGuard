@@ -462,6 +462,15 @@ fn build_plan(
             .map(|r| r.id.clone())
             .collect(),
     };
+    if !blockers.is_empty() {
+        // A plan with a global blocker hands nothing to the operation UI.
+        handoff = Handoff {
+            manual_pak_batch_enable: Vec::new(),
+            manual_pak_batch_disable: Vec::new(),
+            logic_mod_toggles: Vec::new(),
+        };
+        backup_targets.clear();
+    }
     let actionable = changes.iter().any(|change| change.blockers.is_empty());
     let status = if !blockers.is_empty() {
         "BLOCKED"
@@ -489,6 +498,20 @@ fn build_plan(
         },
         handoff,
         apply_authority: "NONE_USE_EXISTING_PREVIEW_AND_APPROVAL",
+    }
+}
+
+impl ProfilePlan {
+    /// Add a global blocker after planning; removes every hand-off.
+    fn block(&mut self, code: String) {
+        self.blockers.push(code);
+        self.status = "BLOCKED".into();
+        self.handoff = Handoff {
+            manual_pak_batch_enable: Vec::new(),
+            manual_pak_batch_disable: Vec::new(),
+            logic_mod_toggles: Vec::new(),
+        };
+        self.backup_targets.clear();
     }
 }
 
@@ -655,18 +678,25 @@ pub(crate) fn plan_profile_command<R: Runtime>(
                     .eq_ignore_ascii_case(&request.candidate_root)
         })
         .ok_or_else(|| "PROFILE_NOT_FOUND".to_string())?;
-    let blocked = whole_mod::bundle_views(&app, &request.candidate_root)
-        .into_iter()
-        .filter(|bundle| bundle.has_companions())
-        .flat_map(|bundle| bundle.member_paths())
-        .filter_map(|path| slot_of(&path).map(|(slot, _)| slot.to_ascii_lowercase()))
-        .collect::<HashSet<_>>();
-    Ok(build_plan(
-        &record,
-        &scan.inventory,
-        scan.complete,
-        &blocked,
-    ))
+    // Corrupt or unreadable Whole-MOD state must not look like "no bundles":
+    // it blocks the whole plan instead of silently allowing PAK changes.
+    let bundle_state = whole_mod::bundle_views(&app, &request.candidate_root).map(|views| {
+        views
+            .into_iter()
+            .filter(|bundle| bundle.has_companions())
+            .flat_map(|bundle| bundle.member_paths())
+            .filter_map(|path| slot_of(&path).map(|(slot, _)| slot.to_ascii_lowercase()))
+            .collect::<HashSet<_>>()
+    });
+    let (blocked, bundle_error) = match bundle_state {
+        Ok(blocked) => (blocked, None),
+        Err(code) => (HashSet::new(), Some(code)),
+    };
+    let mut plan = build_plan(&record, &scan.inventory, scan.complete, &blocked);
+    if let Some(code) = bundle_error {
+        plan.block(format!("WHOLE_MOD_STATE_UNAVAILABLE:{code}"));
+    }
+    Ok(plan)
 }
 
 #[cfg(test)]
@@ -855,6 +885,38 @@ mod tests {
         assert!(incomplete
             .blockers
             .contains(&"INVENTORY_INCOMPLETE".to_owned()));
+        let inv_ok = inventory(
+            vec![item("manual-pak", "Pal\\Content\\Paks\\A_P.pak")],
+            vec![],
+        );
+        let stale_scan = build_plan(
+            &record(vec![entry(
+                "Pal\\Content\\Paks\\A_P.pak",
+                "manual-pak",
+                "disabled",
+            )]),
+            &inv_ok,
+            false,
+            &HashSet::new(),
+        );
+        assert_eq!(stale_scan.status, "BLOCKED");
+        assert!(stale_scan.handoff.manual_pak_batch_disable.is_empty());
+        assert!(stale_scan.backup_targets.is_empty());
+        let mut unavailable = build_plan(
+            &record(vec![entry(
+                "Pal\\Content\\Paks\\A_P.pak",
+                "manual-pak",
+                "disabled",
+            )]),
+            &inv_ok,
+            true,
+            &HashSet::new(),
+        );
+        assert_eq!(unavailable.handoff.manual_pak_batch_disable.len(), 1);
+        unavailable.block("WHOLE_MOD_STATE_UNAVAILABLE:BUNDLE_RECORD_CORRUPT".into());
+        assert_eq!(unavailable.status, "BLOCKED");
+        assert!(unavailable.handoff.manual_pak_batch_disable.is_empty());
+        assert!(unavailable.backup_targets.is_empty());
     }
 
     #[test]
