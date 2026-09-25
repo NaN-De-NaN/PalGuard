@@ -240,3 +240,10 @@ button:disabled { cursor: not-allowed; }
 .whole-mod-status-registered { background: #164a36; color: #bff0d8; }
 .whole-mod-status-stale { background: #4d3a12; color: #ffe2a3; }
 .whole-mod-components code, .whole-mod-candidates code { color: #b9e5f5; font-size: .7rem; }
+.profile-panel { display: grid; gap: 10px; margin: 18px 0; color: #d3e0eb; font-size: .8rem; line-height: 1.5; }
+.profile-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.profile-draft, .profile-plan { display: grid; gap: 8px; border-left: 3px solid #6bbfd8; padding: 11px 13px; background: rgba(13, 28, 45, .75); }
+.profile-draft ul, .profile-list, .profile-reasons { display: grid; gap: 5px; margin: 0; padding-left: 18px; }
+.profile-draft code, .profile-plan code { color: #b9e5f5; font-size: .7rem; overflow-wrap: anywhere; }
+.profile-changes { width: 100%; border-collapse: collapse; font-size: .75rem; }
+.profile-changes th, .profile-changes td { border-bottom: 1px solid #29445d; padding: 5px 6px; text-align: left; vertical-align: top; }

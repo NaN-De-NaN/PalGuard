@@ -1,0 +1,950 @@
+//! Macro Phase 3: profiles / desired state -> difference -> change plan.
+//!
+//! A profile is a PalGuard-owned record of desired enabled/disabled states for
+//! PAK slots. Planning is read-only: every proposed change is mapped to an
+//! existing preview -> approval -> backup -> apply -> verify transaction, and
+//! this module never mutates the Palworld installation. Load-order mutation is
+//! explicitly unsupported in 1.0; conflict winners are never chosen.
+
+use crate::app_metadata;
+use crate::inventory::{InventoryItem, InventoryResult};
+use crate::{scan_steam_client, whole_mod, ScanRequest};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
+use tauri::{AppHandle, Runtime};
+
+const PROFILE_DIRECTORY: &str = "profiles-v1";
+const RECORD_VERSION: &str = "palguard-profile-v1";
+const TOMBSTONE_VERSION: &str = "palguard-profile-delete-v1";
+const MAX_ENTRIES: usize = 512;
+const MAX_NAME_CHARS: usize = 64;
+const PAKS_PREFIX: &str = "pal\\content\\paks\\";
+const LOGIC_MODS_PREFIX: &str = "pal\\content\\paks\\logicmods\\";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct ProfileEntry {
+    slot_ref: String,
+    technology: String,
+    desired: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ProfileRecord {
+    version: String,
+    profile_id: String,
+    name: String,
+    candidate_root: String,
+    entries: Vec<ProfileEntry>,
+    created_at_unix: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Tombstone {
+    version: String,
+    profile_id: String,
+    deleted_at_unix: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct SaveProfileRequest {
+    candidate_root: String,
+    name: String,
+    entries: Vec<ProfileEntry>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct ProfileRootRequest {
+    candidate_root: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct ProfileRequest {
+    candidate_root: String,
+    profile_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProfileSummary {
+    profile_id: String,
+    name: String,
+    entry_count: usize,
+    created_at_unix: u64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProfileListResponse {
+    status: String,
+    blockers: Vec<String>,
+    profiles: Vec<ProfileSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProfileWriteResponse {
+    status: String,
+    profile_id: Option<String>,
+    blockers: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PlannedChange {
+    slot_ref: String,
+    technology: String,
+    item_id: Option<String>,
+    current_state: String,
+    desired_state: String,
+    operation: String,
+    current_ref: Option<String>,
+    result_ref: Option<String>,
+    backup_target: Option<String>,
+    blockers: Vec<String>,
+    warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Handoff {
+    manual_pak_batch_enable: Vec<String>,
+    manual_pak_batch_disable: Vec<String>,
+    logic_mod_toggles: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DiagnosticsSummary {
+    dependency_observed: usize,
+    missing_prerequisites: Vec<String>,
+    conflict_candidates: Vec<String>,
+    unresolved_relations: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LoadOrderPlan {
+    current_order: &'static str,
+    mutation: &'static str,
+    recommendation: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProfilePlan {
+    status: String,
+    profile_id: String,
+    profile_name: String,
+    blockers: Vec<String>,
+    changes: Vec<PlannedChange>,
+    unchanged_count: usize,
+    unlisted_refs: Vec<String>,
+    backup_targets: Vec<String>,
+    diagnostics: DiagnosticsSummary,
+    load_order: LoadOrderPlan,
+    handoff: Handoff,
+    apply_authority: &'static str,
+}
+
+fn lower(path: &str) -> String {
+    path.replace('/', "\\").to_ascii_lowercase()
+}
+
+/// Slot = enabled-form reference. Returns (slot, disabled).
+fn slot_of(path: &str) -> Option<(String, bool)> {
+    let normalized = path.replace('/', "\\");
+    let lowered = normalized.to_ascii_lowercase();
+    if lowered.ends_with(".pak.disabled") {
+        let slot = normalized[..normalized.len() - ".disabled".len()].to_owned();
+        (!slot.to_ascii_lowercase().ends_with(".disabled.pak")).then_some((slot, true))
+    } else if lowered.ends_with(".pak") {
+        Some((normalized, false))
+    } else {
+        None
+    }
+}
+
+fn direct_child(path_lower: &str, prefix: &str) -> bool {
+    path_lower
+        .strip_prefix(prefix)
+        .is_some_and(|leaf| !leaf.is_empty() && !leaf.contains('\\'))
+}
+
+fn operation_for(technology: &str, slot_lower: &str, desired: &str) -> Option<&'static str> {
+    let protected = slot_lower.ends_with("\\pal-windows.pak");
+    match technology {
+        "manual-pak" if direct_child(slot_lower, PAKS_PREFIX) && !protected => {
+            Some(if desired == "enabled" {
+                "MANUAL_PAK_ENABLE"
+            } else {
+                "MANUAL_PAK_DISABLE"
+            })
+        }
+        "logic-mod" if direct_child(slot_lower, LOGIC_MODS_PREFIX) => {
+            Some(if desired == "enabled" {
+                "LOGIC_MOD_PAK_ENABLE"
+            } else {
+                "LOGIC_MOD_PAK_DISABLE"
+            })
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn validate_entries(
+    name: &str,
+    entries: &[ProfileEntry],
+) -> Result<Vec<ProfileEntry>, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > MAX_NAME_CHARS
+        || trimmed.chars().any(char::is_control)
+    {
+        return Err("PROFILE_NAME_INVALID".into());
+    }
+    if entries.is_empty() || entries.len() > MAX_ENTRIES {
+        return Err("PROFILE_ENTRY_COUNT_INVALID".into());
+    }
+    let mut seen = HashSet::new();
+    let mut normalized = Vec::new();
+    for entry in entries {
+        app_metadata::safe_relative(&entry.slot_ref)
+            .map_err(|_| "PROFILE_ENTRY_INVALID".to_string())?;
+        let slot = entry.slot_ref.replace('/', "\\");
+        let slot_lower = slot.to_ascii_lowercase();
+        if !slot_lower.ends_with(".pak")
+            || !slot_lower.starts_with(PAKS_PREFIX)
+            || !matches!(entry.technology.as_str(), "manual-pak" | "logic-mod")
+            || !matches!(entry.desired.as_str(), "enabled" | "disabled")
+        {
+            return Err("PROFILE_ENTRY_INVALID".into());
+        }
+        if !seen.insert(slot_lower) {
+            return Err("PROFILE_ENTRY_DUPLICATE".into());
+        }
+        normalized.push(ProfileEntry {
+            slot_ref: slot,
+            technology: entry.technology.clone(),
+            desired: entry.desired.clone(),
+        });
+    }
+    normalized.sort_by_key(|entry| entry.slot_ref.to_ascii_lowercase());
+    Ok(normalized)
+}
+
+fn profile_id(candidate_root: &str, name: &str, entries: &[ProfileEntry], created: u64) -> String {
+    let canonical = serde_json::json!({
+        "version": RECORD_VERSION,
+        "candidateRoot": candidate_root,
+        "name": name,
+        "entries": entries,
+        "createdAtUnix": created,
+    });
+    format!(
+        "profile-{}",
+        &app_metadata::sha256_hex(canonical.to_string().as_bytes())[..24]
+    )
+}
+
+fn active_profiles(directory: Option<&Path>) -> Result<Vec<ProfileRecord>, String> {
+    let Some(directory) = directory else {
+        return Ok(Vec::new());
+    };
+    let mut records = Vec::new();
+    let mut deleted = HashSet::new();
+    for name in app_metadata::list_records(directory)? {
+        let bytes = app_metadata::read_record(&directory.join(&name))?;
+        if let Some(id) = name.strip_suffix(".deleted.json") {
+            let tombstone: Tombstone =
+                serde_json::from_slice(&bytes).map_err(|_| "PROFILE_RECORD_CORRUPT".to_string())?;
+            if tombstone.version != TOMBSTONE_VERSION || tombstone.profile_id != id {
+                return Err("PROFILE_RECORD_CORRUPT".into());
+            }
+            deleted.insert(id.to_owned());
+        } else if let Some(id) = name.strip_suffix(".json") {
+            let record: ProfileRecord =
+                serde_json::from_slice(&bytes).map_err(|_| "PROFILE_RECORD_CORRUPT".to_string())?;
+            let valid = record.version == RECORD_VERSION
+                && record.profile_id == id
+                && validate_entries(&record.name, &record.entries).as_ref() == Ok(&record.entries)
+                && profile_id(
+                    &record.candidate_root,
+                    &record.name,
+                    &record.entries,
+                    record.created_at_unix,
+                ) == id;
+            if !valid {
+                return Err("PROFILE_RECORD_CORRUPT".into());
+            }
+            records.push(record);
+        }
+    }
+    records.retain(|record| !deleted.contains(&record.profile_id));
+    Ok(records)
+}
+
+struct CurrentSlot<'a> {
+    item: &'a InventoryItem,
+    disabled: bool,
+}
+
+/// Pure planner over a fresh inventory. `whole_mod_blocked` lists lowercase
+/// slot refs that are anchors of registered bundles with companions.
+fn build_plan(
+    record: &ProfileRecord,
+    inventory: &InventoryResult,
+    scan_complete: bool,
+    whole_mod_blocked: &HashSet<String>,
+) -> ProfilePlan {
+    let mut slots: BTreeMap<String, Vec<CurrentSlot<'_>>> = BTreeMap::new();
+    for item in inventory.items.iter().filter(|item| {
+        matches!(
+            item.technology_candidate.as_str(),
+            "manual-pak" | "logic-mod"
+        ) && item.kind.to_ascii_lowercase() != "directory"
+    }) {
+        if let Some((slot, disabled)) = slot_of(&item.relative_path) {
+            slots
+                .entry(slot.to_ascii_lowercase())
+                .or_default()
+                .push(CurrentSlot { item, disabled });
+        }
+    }
+    let mut blockers = Vec::new();
+    if !scan_complete || !inventory.complete {
+        blockers.push("INVENTORY_INCOMPLETE".to_owned());
+    }
+    let mut changes = Vec::new();
+    let mut unchanged_count = 0;
+    let mut listed = HashSet::new();
+    for entry in &record.entries {
+        let slot_lower = lower(&entry.slot_ref);
+        listed.insert(slot_lower.clone());
+        let current = slots.get(&slot_lower).map(Vec::as_slice).unwrap_or(&[]);
+        let mut change = PlannedChange {
+            slot_ref: entry.slot_ref.clone(),
+            technology: entry.technology.clone(),
+            item_id: None,
+            current_state: "not-installed".into(),
+            desired_state: entry.desired.clone(),
+            operation: "NONE".into(),
+            current_ref: None,
+            result_ref: None,
+            backup_target: None,
+            blockers: Vec::new(),
+            warnings: Vec::new(),
+        };
+        match current {
+            [] => {
+                change.operation = "UNSUPPORTED".into();
+                change.blockers.push("NOT_INSTALLED".into());
+            }
+            [one] => {
+                let state = if one.disabled { "disabled" } else { "enabled" };
+                change.current_state = state.into();
+                change.item_id = Some(one.item.id.clone());
+                change.current_ref = Some(one.item.relative_path.clone());
+                if one.item.technology_candidate != entry.technology {
+                    change.blockers.push("TECHNOLOGY_MISMATCH".into());
+                }
+                if state == entry.desired && change.blockers.is_empty() {
+                    unchanged_count += 1;
+                    continue;
+                }
+                match operation_for(&entry.technology, &slot_lower, &entry.desired) {
+                    Some(operation) => {
+                        change.operation = operation.into();
+                        change.result_ref = Some(if entry.desired == "enabled" {
+                            entry.slot_ref.clone()
+                        } else {
+                            format!("{}.disabled", entry.slot_ref)
+                        });
+                        // Existing rename transactions back up the source
+                        // before applying and verify the result.
+                        change.backup_target = Some(one.item.relative_path.clone());
+                    }
+                    None => {
+                        change.operation = "UNSUPPORTED".into();
+                        change.blockers.push("UNSUPPORTED_LOCATION".into());
+                    }
+                }
+                if whole_mod_blocked.contains(&slot_lower) {
+                    change
+                        .blockers
+                        .push("WHOLE_MOD_COMPANION_UNSUPPORTED".into());
+                }
+                for relationship in inventory.relationships.iter().filter(|relationship| {
+                    relationship.source_ref == one.item.id || relationship.target_ref == one.item.id
+                }) {
+                    if relationship.relation == "OVERLAP_CANDIDATE" {
+                        change
+                            .warnings
+                            .push(format!("CONFLICT_CANDIDATE_UNRESOLVED:{}", relationship.id));
+                    } else if relationship.relation == "REQUIRES"
+                        && relationship.target_ref == one.item.id
+                        && entry.desired == "disabled"
+                    {
+                        change
+                            .warnings
+                            .push(format!("REQUIRED_BY:{}", relationship.source_ref));
+                    }
+                }
+            }
+            _ => {
+                change.current_state = "collision".into();
+                change.operation = "UNSUPPORTED".into();
+                change.blockers.push("STATE_COLLISION".into());
+            }
+        }
+        if !change.blockers.is_empty() {
+            change.operation = "UNSUPPORTED".into();
+            change.result_ref = None;
+            change.backup_target = None;
+        }
+        changes.push(change);
+    }
+    let unlisted_refs = slots
+        .iter()
+        .filter(|(slot, _)| !listed.contains(*slot))
+        .flat_map(|(_, current)| current.iter().map(|value| value.item.relative_path.clone()))
+        .collect::<Vec<_>>();
+    let mut handoff = Handoff {
+        manual_pak_batch_enable: Vec::new(),
+        manual_pak_batch_disable: Vec::new(),
+        logic_mod_toggles: Vec::new(),
+    };
+    let mut backup_targets = Vec::new();
+    for change in changes.iter().filter(|change| change.blockers.is_empty()) {
+        let Some(item_id) = change.item_id.clone() else {
+            continue;
+        };
+        if let Some(target) = &change.backup_target {
+            backup_targets.push(target.clone());
+        }
+        match change.operation.as_str() {
+            "MANUAL_PAK_ENABLE" => handoff.manual_pak_batch_enable.push(item_id),
+            "MANUAL_PAK_DISABLE" => handoff.manual_pak_batch_disable.push(item_id),
+            "LOGIC_MOD_PAK_ENABLE" | "LOGIC_MOD_PAK_DISABLE" => {
+                handoff.logic_mod_toggles.push(item_id)
+            }
+            _ => {}
+        }
+    }
+    let diagnostics = DiagnosticsSummary {
+        dependency_observed: inventory
+            .relationships
+            .iter()
+            .filter(|r| r.relation == "REQUIRES" && r.status == "observed")
+            .count(),
+        missing_prerequisites: inventory
+            .relationships
+            .iter()
+            .filter(|r| r.relation == "REQUIRES" && r.status == "missing")
+            .map(|r| format!("{} -> {}", r.source_ref, r.target_ref))
+            .collect(),
+        conflict_candidates: inventory
+            .relationships
+            .iter()
+            .filter(|r| r.relation == "OVERLAP_CANDIDATE")
+            .map(|r| r.id.clone())
+            .collect(),
+        unresolved_relations: inventory
+            .relationships
+            .iter()
+            .filter(|r| r.status == "unresolved" && r.relation != "OVERLAP_CANDIDATE")
+            .map(|r| r.id.clone())
+            .collect(),
+    };
+    let actionable = changes.iter().any(|change| change.blockers.is_empty());
+    let status = if !blockers.is_empty() {
+        "BLOCKED"
+    } else if actionable {
+        "READY_FOR_PREVIEW"
+    } else if changes.is_empty() {
+        "NO_CHANGES"
+    } else {
+        "BLOCKED"
+    };
+    ProfilePlan {
+        status: status.into(),
+        profile_id: record.profile_id.clone(),
+        profile_name: record.name.clone(),
+        blockers,
+        changes,
+        unchanged_count,
+        unlisted_refs,
+        backup_targets,
+        diagnostics,
+        load_order: LoadOrderPlan {
+            current_order: "NOT_OBSERVED",
+            mutation: "UNSUPPORTED_IN_1_0",
+            recommendation: "HARD_CONSTRAINTS_ONLY",
+        },
+        handoff,
+        apply_authority: "NONE_USE_EXISTING_PREVIEW_AND_APPROVAL",
+    }
+}
+
+fn validated_root(candidate_root: &str) -> Result<crate::ScanResult, String> {
+    scan_steam_client(ScanRequest {
+        candidate_root: candidate_root.to_owned(),
+    })
+}
+
+#[tauri::command(rename = "list_profiles")]
+pub(crate) fn list_profiles_command<R: Runtime>(
+    app: AppHandle<R>,
+    request: ProfileRootRequest,
+) -> Result<ProfileListResponse, String> {
+    let directory = app_metadata::metadata_subdirectory(&app, PROFILE_DIRECTORY, false)?;
+    Ok(match active_profiles(directory.as_deref()) {
+        Ok(records) => ProfileListResponse {
+            status: "OK".into(),
+            blockers: Vec::new(),
+            profiles: records
+                .into_iter()
+                .filter(|record| {
+                    record
+                        .candidate_root
+                        .eq_ignore_ascii_case(&request.candidate_root)
+                })
+                .map(|record| ProfileSummary {
+                    profile_id: record.profile_id,
+                    name: record.name,
+                    entry_count: record.entries.len(),
+                    created_at_unix: record.created_at_unix,
+                })
+                .collect(),
+        },
+        Err(code) => ProfileListResponse {
+            status: "BLOCKED".into(),
+            blockers: vec![code],
+            profiles: Vec::new(),
+        },
+    })
+}
+
+fn save_into(directory: &Path, request: &SaveProfileRequest, created: u64) -> ProfileWriteResponse {
+    let blocked = |code: String| ProfileWriteResponse {
+        status: "BLOCKED".into(),
+        profile_id: None,
+        blockers: vec![code],
+    };
+    let entries = match validate_entries(&request.name, &request.entries) {
+        Ok(entries) => entries,
+        Err(code) => return blocked(code),
+    };
+    let name = request.name.trim().to_owned();
+    let id = profile_id(&request.candidate_root, &name, &entries, created);
+    let record = ProfileRecord {
+        version: RECORD_VERSION.into(),
+        profile_id: id.clone(),
+        name,
+        candidate_root: request.candidate_root.clone(),
+        entries,
+        created_at_unix: created,
+    };
+    let result = serde_json::to_vec_pretty(&record)
+        .map_err(|_| "METADATA_RECORD_INVALID".to_string())
+        .and_then(|bytes| app_metadata::write_new_record(directory, &format!("{id}.json"), &bytes));
+    match result {
+        Ok(()) => ProfileWriteResponse {
+            status: "SAVED".into(),
+            profile_id: Some(id),
+            blockers: Vec::new(),
+        },
+        Err(code) => blocked(code),
+    }
+}
+
+/// Saving writes only a PalGuard metadata record; it changes no MOD file.
+#[tauri::command(rename = "save_profile")]
+pub(crate) fn save_profile_command<R: Runtime>(
+    app: AppHandle<R>,
+    request: SaveProfileRequest,
+) -> Result<ProfileWriteResponse, String> {
+    validated_root(&request.candidate_root)?;
+    let directory = app_metadata::metadata_subdirectory(&app, PROFILE_DIRECTORY, true)?
+        .ok_or_else(|| "METADATA_STATE_UNSAFE".to_string())?;
+    active_profiles(Some(&directory))?;
+    Ok(save_into(&directory, &request, app_metadata::unix_now()))
+}
+
+fn delete_from(
+    directory: &Path,
+    records: &[ProfileRecord],
+    request: &ProfileRequest,
+) -> ProfileWriteResponse {
+    if !records.iter().any(|record| {
+        record.profile_id == request.profile_id
+            && record
+                .candidate_root
+                .eq_ignore_ascii_case(&request.candidate_root)
+    }) {
+        return ProfileWriteResponse {
+            status: "BLOCKED".into(),
+            profile_id: None,
+            blockers: vec!["PROFILE_NOT_FOUND".into()],
+        };
+    }
+    let tombstone = Tombstone {
+        version: TOMBSTONE_VERSION.into(),
+        profile_id: request.profile_id.clone(),
+        deleted_at_unix: app_metadata::unix_now(),
+    };
+    let result = serde_json::to_vec_pretty(&tombstone)
+        .map_err(|_| "METADATA_RECORD_INVALID".to_string())
+        .and_then(|bytes| {
+            app_metadata::write_new_record(
+                directory,
+                &format!("{}.deleted.json", request.profile_id),
+                &bytes,
+            )
+        });
+    match result {
+        Ok(()) => ProfileWriteResponse {
+            status: "DELETED".into(),
+            profile_id: Some(request.profile_id.clone()),
+            blockers: Vec::new(),
+        },
+        Err(code) => ProfileWriteResponse {
+            status: "BLOCKED".into(),
+            profile_id: None,
+            blockers: vec![code],
+        },
+    }
+}
+
+#[tauri::command(rename = "delete_profile")]
+pub(crate) fn delete_profile_command<R: Runtime>(
+    app: AppHandle<R>,
+    request: ProfileRequest,
+) -> Result<ProfileWriteResponse, String> {
+    let Some(directory) = app_metadata::metadata_subdirectory(&app, PROFILE_DIRECTORY, false)?
+    else {
+        return Ok(ProfileWriteResponse {
+            status: "BLOCKED".into(),
+            profile_id: None,
+            blockers: vec!["PROFILE_NOT_FOUND".into()],
+        });
+    };
+    let records = active_profiles(Some(&directory))?;
+    Ok(delete_from(&directory, &records, &request))
+}
+
+#[tauri::command(rename = "plan_profile")]
+pub(crate) fn plan_profile_command<R: Runtime>(
+    app: AppHandle<R>,
+    request: ProfileRequest,
+) -> Result<ProfilePlan, String> {
+    let scan = validated_root(&request.candidate_root)?;
+    let directory = app_metadata::metadata_subdirectory(&app, PROFILE_DIRECTORY, false)?;
+    let record = active_profiles(directory.as_deref())?
+        .into_iter()
+        .find(|record| {
+            record.profile_id == request.profile_id
+                && record
+                    .candidate_root
+                    .eq_ignore_ascii_case(&request.candidate_root)
+        })
+        .ok_or_else(|| "PROFILE_NOT_FOUND".to_string())?;
+    let blocked = whole_mod::bundle_views(&app, &request.candidate_root)
+        .into_iter()
+        .filter(|bundle| bundle.has_companions())
+        .flat_map(|bundle| bundle.member_paths())
+        .filter_map(|path| slot_of(&path).map(|(slot, _)| slot.to_ascii_lowercase()))
+        .collect::<HashSet<_>>();
+    Ok(build_plan(
+        &record,
+        &scan.inventory,
+        scan.complete,
+        &blocked,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inventory::RelationshipEvidence;
+
+    fn item(technology: &str, path: &str) -> InventoryItem {
+        InventoryItem {
+            id: format!("{technology}:{}", path.to_ascii_lowercase()),
+            technology_candidate: technology.into(),
+            relative_path: path.into(),
+            kind: "pak".into(),
+            validation_state: "observed".into(),
+            evidence_summary: "observed".into(),
+            diagnostics: vec![],
+        }
+    }
+
+    fn inventory(
+        items: Vec<InventoryItem>,
+        relationships: Vec<RelationshipEvidence>,
+    ) -> InventoryResult {
+        InventoryResult {
+            complete: true,
+            items,
+            diagnostics: vec![],
+            detectors: vec![],
+            relationships,
+        }
+    }
+
+    fn entry(slot: &str, technology: &str, desired: &str) -> ProfileEntry {
+        ProfileEntry {
+            slot_ref: slot.into(),
+            technology: technology.into(),
+            desired: desired.into(),
+        }
+    }
+
+    fn record(entries: Vec<ProfileEntry>) -> ProfileRecord {
+        ProfileRecord {
+            version: RECORD_VERSION.into(),
+            profile_id: "profile-x".into(),
+            name: "Test".into(),
+            candidate_root: "C:\\Palworld".into(),
+            entries,
+            created_at_unix: 1,
+        }
+    }
+
+    #[test]
+    fn difference_maps_to_existing_operations_with_backup_targets() {
+        let inv = inventory(
+            vec![
+                item("manual-pak", "Pal\\Content\\Paks\\A_P.pak"),
+                item("manual-pak", "Pal\\Content\\Paks\\B_P.pak.disabled"),
+                item("logic-mod", "Pal\\Content\\Paks\\LogicMods\\L.pak"),
+                item("manual-pak", "Pal\\Content\\Paks\\Other_P.pak"),
+            ],
+            vec![],
+        );
+        let plan = build_plan(
+            &record(vec![
+                entry("Pal\\Content\\Paks\\A_P.pak", "manual-pak", "disabled"),
+                entry("Pal\\Content\\Paks\\B_P.pak", "manual-pak", "enabled"),
+                entry(
+                    "Pal\\Content\\Paks\\LogicMods\\L.pak",
+                    "logic-mod",
+                    "disabled",
+                ),
+                entry("Pal\\Content\\Paks\\Gone_P.pak", "manual-pak", "enabled"),
+            ]),
+            &inv,
+            true,
+            &HashSet::new(),
+        );
+        assert_eq!(plan.status, "READY_FOR_PREVIEW");
+        let ops = plan
+            .changes
+            .iter()
+            .map(|c| c.operation.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ops,
+            vec![
+                "MANUAL_PAK_DISABLE",
+                "MANUAL_PAK_ENABLE",
+                "LOGIC_MOD_PAK_DISABLE",
+                "UNSUPPORTED"
+            ]
+        );
+        assert_eq!(plan.changes[3].blockers, vec!["NOT_INSTALLED".to_string()]);
+        assert_eq!(plan.backup_targets.len(), 3);
+        assert_eq!(plan.handoff.manual_pak_batch_disable.len(), 1);
+        assert_eq!(plan.handoff.manual_pak_batch_enable.len(), 1);
+        assert_eq!(plan.handoff.logic_mod_toggles.len(), 1);
+        assert_eq!(
+            plan.unlisted_refs,
+            vec!["Pal\\Content\\Paks\\Other_P.pak".to_string()]
+        );
+        assert_eq!(plan.load_order.mutation, "UNSUPPORTED_IN_1_0");
+        assert_eq!(
+            plan.apply_authority,
+            "NONE_USE_EXISTING_PREVIEW_AND_APPROVAL"
+        );
+    }
+
+    #[test]
+    fn collisions_protected_locations_bundles_and_incomplete_scans_fail_closed() {
+        let collision = item("manual-pak", "Pal\\Content\\Paks\\C_P.pak");
+        let collision_disabled = item("manual-pak", "Pal\\Content\\Paks\\C_P.pak.disabled");
+        let relationship = RelationshipEvidence {
+            id: "overlap:c".into(),
+            relation: "OVERLAP_CANDIDATE".into(),
+            source_ref: collision.id.clone(),
+            target_ref: collision_disabled.id.clone(),
+            status: "unresolved".into(),
+            evidence_summary: "x".into(),
+            diagnostics: vec![],
+        };
+        let inv = inventory(
+            vec![
+                collision,
+                collision_disabled,
+                item("manual-pak", "Pal\\Content\\Paks\\Pal-Windows.pak"),
+                item("manual-pak", "Pal\\Content\\Paks\\~mods\\Deep_P.pak"),
+                item("logic-mod", "Pal\\Content\\Paks\\LogicMods\\Bundle.pak"),
+            ],
+            vec![relationship],
+        );
+        let mut bundles = HashSet::new();
+        bundles.insert("pal\\content\\paks\\logicmods\\bundle.pak".to_owned());
+        let plan = build_plan(
+            &record(vec![
+                entry("Pal\\Content\\Paks\\C_P.pak", "manual-pak", "disabled"),
+                entry(
+                    "Pal\\Content\\Paks\\Pal-Windows.pak",
+                    "manual-pak",
+                    "disabled",
+                ),
+                entry(
+                    "Pal\\Content\\Paks\\~mods\\Deep_P.pak",
+                    "manual-pak",
+                    "disabled",
+                ),
+                entry(
+                    "Pal\\Content\\Paks\\LogicMods\\Bundle.pak",
+                    "logic-mod",
+                    "disabled",
+                ),
+            ]),
+            &inv,
+            true,
+            &bundles,
+        );
+        let blockers = plan
+            .changes
+            .iter()
+            .map(|c| c.blockers.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(blockers[0], vec!["STATE_COLLISION".to_string()]);
+        assert_eq!(blockers[1], vec!["UNSUPPORTED_LOCATION".to_string()]);
+        assert_eq!(blockers[2], vec!["UNSUPPORTED_LOCATION".to_string()]);
+        assert_eq!(
+            blockers[3],
+            vec!["WHOLE_MOD_COMPANION_UNSUPPORTED".to_string()]
+        );
+        assert_eq!(plan.status, "BLOCKED");
+        assert!(plan.backup_targets.is_empty());
+        assert_eq!(
+            plan.diagnostics.conflict_candidates,
+            vec!["overlap:c".to_string()]
+        );
+
+        let incomplete = build_plan(
+            &record(vec![entry(
+                "Pal\\Content\\Paks\\X.pak",
+                "manual-pak",
+                "enabled",
+            )]),
+            &inv,
+            false,
+            &HashSet::new(),
+        );
+        assert!(incomplete
+            .blockers
+            .contains(&"INVENTORY_INCOMPLETE".to_owned()));
+    }
+
+    #[test]
+    fn matching_state_is_no_change() {
+        let inv = inventory(
+            vec![item("manual-pak", "Pal\\Content\\Paks\\A_P.pak")],
+            vec![],
+        );
+        let plan = build_plan(
+            &record(vec![entry(
+                "Pal\\Content\\Paks\\A_P.pak",
+                "manual-pak",
+                "enabled",
+            )]),
+            &inv,
+            true,
+            &HashSet::new(),
+        );
+        assert_eq!(plan.status, "NO_CHANGES");
+        assert_eq!(plan.unchanged_count, 1);
+    }
+
+    #[test]
+    fn entries_are_validated_and_records_are_tamper_evident() {
+        assert!(validate_entries(
+            "",
+            &[entry("Pal\\Content\\Paks\\A.pak", "manual-pak", "enabled")]
+        )
+        .is_err());
+        for bad in [
+            entry("..\\A.pak", "manual-pak", "enabled"),
+            entry(
+                "Pal\\Content\\Paks\\A.pak.disabled",
+                "manual-pak",
+                "enabled",
+            ),
+            entry("Pal\\Binaries\\Win64\\x.pak", "manual-pak", "enabled"),
+            entry("Pal\\Content\\Paks\\A.pak", "lua", "enabled"),
+            entry("Pal\\Content\\Paks\\A.pak", "manual-pak", "maybe"),
+        ] {
+            assert!(validate_entries("n", &[bad]).is_err());
+        }
+        assert_eq!(
+            validate_entries(
+                "n",
+                &[
+                    entry("Pal\\Content\\Paks\\A.pak", "manual-pak", "enabled"),
+                    entry("pal\\content\\paks\\a.pak", "manual-pak", "disabled")
+                ]
+            )
+            .unwrap_err(),
+            "PROFILE_ENTRY_DUPLICATE"
+        );
+
+        let dir = std::env::temp_dir().join(format!(
+            "palguard-profile-{}-{}",
+            std::process::id(),
+            app_metadata::unix_now()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let request = SaveProfileRequest {
+            candidate_root: "C:\\Palworld".into(),
+            name: " 通常プレイ ".into(),
+            entries: vec![entry("Pal\\Content\\Paks\\A.pak", "manual-pak", "enabled")],
+        };
+        let saved = save_into(&dir, &request, 7);
+        assert_eq!(saved.status, "SAVED");
+        let records = active_profiles(Some(&dir)).unwrap();
+        assert_eq!(records[0].name, "通常プレイ");
+        let delete = ProfileRequest {
+            candidate_root: "C:\\Palworld".into(),
+            profile_id: records[0].profile_id.clone(),
+        };
+        let path = dir.join(format!("{}.json", records[0].profile_id));
+        let tampered = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("\"enabled\"", "\"disabled\"");
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, tampered).unwrap();
+        assert_eq!(
+            active_profiles(Some(&dir)).unwrap_err(),
+            "PROFILE_RECORD_CORRUPT"
+        );
+        std::fs::remove_file(&path).unwrap();
+        let _ = save_into(&dir, &request, 7);
+        assert_eq!(
+            delete_from(&dir, &active_profiles(Some(&dir)).unwrap(), &delete).status,
+            "DELETED"
+        );
+        assert!(active_profiles(Some(&dir)).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

@@ -62,6 +62,7 @@ import {
   type LogicModBundlePlan
 } from './logicModBundleContract.ts'
 import { WholeModBundleListPanel, WholeModRegistration } from './components/WholeModPanel.tsx'
+import { ProfilePanel } from './components/ProfilePanel.tsx'
 import {
   parseManualPakBatchInstallResponse,
   type ManualPakBatchInstallResponse
@@ -4506,6 +4507,16 @@ function App(): JSX.Element {
                   </div>
                 )}
               </section>
+              <ProfilePanel
+                key={'profiles:' + (candidateRoot ?? '')}
+                candidateRoot={candidateRoot}
+                items={result.inventory.items}
+                onHandoffManualPakBatch={(action, itemIds) => {
+                  setManualPakBatchAction(action)
+                  setManualPakBatchSelectedIds(new Set(itemIds))
+                  setManualPakBatchState({ kind: 'idle' })
+                }}
+              />
               {result.complete && result.inventory.complete && (
                 <ManualPakBatchControls
                   action={manualPakBatchAction}

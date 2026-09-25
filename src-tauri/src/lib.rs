@@ -16,6 +16,7 @@ mod manual_pak_write;
 #[allow(dead_code)]
 mod palschema_transaction;
 mod prerequisite;
+mod profiles;
 mod transaction;
 mod ue4ss_management;
 mod whole_mod;
@@ -3243,6 +3244,10 @@ pub fn run() {
             whole_mod::register_whole_mod_bundle_command,
             whole_mod::list_whole_mod_bundles_command,
             whole_mod::unregister_whole_mod_bundle_command,
+            profiles::list_profiles_command,
+            profiles::save_profile_command,
+            profiles::delete_profile_command,
+            profiles::plan_profile_command,
             observe_ue4ss_runtime_evidence_command,
             check_prerequisite_versions_command,
             assess_ue4ss_management_command,
