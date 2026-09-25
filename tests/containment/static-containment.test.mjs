@@ -281,6 +281,15 @@ test('1.0 Whole-MOD, profile, and Workshop surfaces never mutate MOD or Steam co
   assert.match(workshop, /NONE_STEAM_MANAGED_READ_ONLY/)
   assert.match(wholeMod, /UNSUPPORTED_COMPANION_MUTATION/)
   assert.match(profiles, /UNSUPPORTED_IN_1_0/)
+  // Dedicated server: ActiveModList only, never saves, sources, or process control.
+  const server = runtime('src-tauri/src/dedicated_server.rs')
+  assert.doesNotMatch(server, /(?:fs::write|File::create|remove_file|remove_dir|fs::rename|Command::new|std::process)/)
+  assert.match(server, /config_edit::apply/)
+  assert.match(server, /SAVE_DATA/)
+  const configEdit = runtime('src-tauri/src/config_edit.rs')
+  assert.doesNotMatch(configEdit, /(?:remove_dir|Command::new|std::process)/)
+  // The only removals are this operation's own temp/next files.
+  assert.equal((configEdit.match(/remove_file/g) ?? []).length, 3)
   // Unknown bundle state must block profile plans instead of reading as "no bundles".
   assert.match(profiles, /WHOLE_MOD_STATE_UNAVAILABLE/)
   assert.doesNotMatch(wholeMod, /unwrap_or_default\(\)/)
@@ -292,6 +301,8 @@ test('1.0 renderer panels have no filesystem, shell, network, or browser-storage
     'src/renderer/src/components/ProfilePanel.tsx',
     'src/renderer/src/components/WorkshopPanel.tsx',
     'src/renderer/src/components/Ue4ssModsTxtPanel.tsx',
+    'src/renderer/src/components/DedicatedServerPanel.tsx',
+    'src/renderer/src/dedicatedServerContract.ts',
     'src/renderer/src/ue4ssModsTxtContract.ts',
     'src/renderer/src/wholeModContract.ts',
     'src/renderer/src/profileContract.ts',

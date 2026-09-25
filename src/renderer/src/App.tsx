@@ -65,6 +65,7 @@ import { WholeModBundleListPanel, WholeModRegistration } from './components/Whol
 import { ProfilePanel } from './components/ProfilePanel.tsx'
 import { WorkshopPanel } from './components/WorkshopPanel.tsx'
 import { Ue4ssModsTxtPanel } from './components/Ue4ssModsTxtPanel.tsx'
+import { DedicatedServerPanel } from './components/DedicatedServerPanel.tsx'
 import {
   parseManualPakBatchInstallResponse,
   type ManualPakBatchInstallResponse
@@ -1031,6 +1032,7 @@ function FailureState({ rawMessage }: { readonly rawMessage: string }): JSX.Elem
 
 function App(): JSX.Element {
   const [state, setState] = useState<ScanViewState>({ kind: 'idle' })
+  const [targetMode, setTargetMode] = useState<'client' | 'server'>('client')
   const [candidateRoot, setCandidateRoot] = useState<string | null>(() => {
     const storedRoot = window.localStorage.getItem(LAST_PALWORLD_ROOT_STORAGE_KEY)
     return storedRoot !== null && storedRoot.length > 0 ? storedRoot : null
@@ -2210,15 +2212,42 @@ function App(): JSX.Element {
     <main className="scan-app" aria-labelledby="scan-title">
       <header className="scan-header">
         <div>
-          <p className="scan-eyebrow">PalGuard · Read-only Diagnostic</p>
-          <h1 id="scan-title">Palworld MOD 診断</h1>
+          <p className="scan-eyebrow">PalGuard · Safe MOD Manager</p>
+          <h1 id="scan-title">Palworld MOD 診断・管理</h1>
           <p className="scan-lede">
-            PalworldのMOD候補を読み取り専用で確認します。PalGuardは対象ファイルを変更しません。
+            スキャンは読み取り専用です。変更は、Preview → 承認 → バックアップ → 実行 → 検証
+            の順でだけ行います。セーブデータは変更しません。
           </p>
         </div>
-        <span className="scan-safety-badge">読み取り専用</span>
+        <span className="scan-safety-badge">変更は承認制</span>
       </header>
 
+      <nav className="target-mode-switch" aria-label="対象の種類">
+        <button
+          className={`button ${targetMode === 'client' ? 'button-primary' : 'button-secondary'}`}
+          type="button"
+          aria-pressed={targetMode === 'client'}
+          onClick={() => setTargetMode('client')}
+        >
+          Steamクライアント（自分のPCのPalworld）
+        </button>
+        <button
+          className={`button ${targetMode === 'server' ? 'button-primary' : 'button-secondary'}`}
+          type="button"
+          aria-pressed={targetMode === 'server'}
+          onClick={() => setTargetMode('server')}
+        >
+          専用サーバー（PalServer）
+        </button>
+        <span className="target-mode-current">
+          現在の対象: {targetMode === 'client' ? 'Steamクライアント' : '専用サーバー'}
+        </span>
+      </nav>
+
+      {targetMode === 'server' ? (
+        <DedicatedServerPanel />
+      ) : (
+        <>
       <section className="target-card" aria-labelledby="target-title">
         <div className="target-card-heading">
           <div>
@@ -4612,8 +4641,10 @@ function App(): JSX.Element {
           </div>
         )}
       </section>
+        </>
+      )}
       <footer className="scan-footer">
-        読み取り専用 · PalGuardはスキャン中にゲーム・セーブ・ユーザーデータを変更しません
+        スキャンは読み取り専用 · 変更は承認した操作だけ · セーブデータは変更しません
       </footer>
     </main>
   )

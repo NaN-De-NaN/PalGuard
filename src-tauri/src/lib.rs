@@ -1,5 +1,6 @@
 mod app_metadata;
 mod config_edit;
+mod dedicated_server;
 mod inventory;
 mod logic_mod_bundle;
 mod logic_mod_install;
@@ -3255,6 +3256,9 @@ pub fn run() {
             ue4ss_mods_txt::execute_ue4ss_load_order_command,
             ue4ss_mods_txt::discover_config_edit_recovery_command,
             ue4ss_mods_txt::recover_config_edit_command,
+            dedicated_server::scan_dedicated_server_command,
+            dedicated_server::prepare_server_mod_toggle_command,
+            dedicated_server::execute_server_mod_toggle_command,
             observe_ue4ss_runtime_evidence_command,
             check_prerequisite_versions_command,
             assess_ue4ss_management_command,

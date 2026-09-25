@@ -253,3 +253,6 @@ button:disabled { cursor: not-allowed; }
 .workshop-package h4 { color: #eaf4fb; font-size: .88rem; }
 .workshop-package code { color: #b9e5f5; font-size: .7rem; overflow-wrap: anywhere; }
 .workshop-package ul, .workshop-result > ul { display: grid; gap: 4px; margin: 0; padding-left: 18px; }
+.target-mode-switch { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 16px; }
+.target-mode-current { color: #b9e5f5; font-size: .8rem; }
+.whole-mod-lifecycle { display: grid; justify-items: start; gap: 8px; width: 100%; }

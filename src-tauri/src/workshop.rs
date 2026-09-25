@@ -28,26 +28,26 @@ pub(crate) struct WorkshopRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct InfoMetadata {
-    package_name: String,
-    mod_name: Option<String>,
-    version: Option<String>,
-    rule_types: Vec<String>,
-    server_rules: usize,
+pub(crate) struct InfoMetadata {
+    pub(crate) package_name: String,
+    pub(crate) mod_name: Option<String>,
+    pub(crate) version: Option<String>,
+    pub(crate) rule_types: Vec<String>,
+    pub(crate) server_rules: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct PackageFile {
-    relative_path: String,
-    byte_size: u64,
+pub(crate) struct PackageFile {
+    pub(crate) relative_path: String,
+    pub(crate) byte_size: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct PackageEvidence {
-    workshop_id: String,
-    info: Result<InfoMetadata, String>,
-    files: Vec<PackageFile>,
-    listing_complete: bool,
+pub(crate) struct PackageEvidence {
+    pub(crate) workshop_id: String,
+    pub(crate) info: Result<InfoMetadata, String>,
+    pub(crate) files: Vec<PackageFile>,
+    pub(crate) listing_complete: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -93,7 +93,7 @@ fn clean_text(value: &str, max: usize) -> Option<String> {
     (!cleaned.trim().is_empty()).then(|| cleaned.trim().to_owned())
 }
 
-fn parse_info(bytes: &[u8]) -> Result<InfoMetadata, String> {
+pub(crate) fn parse_info(bytes: &[u8]) -> Result<InfoMetadata, String> {
     if bytes.len() as u64 > MAX_INFO_BYTES {
         return Err("INFO_JSON_TOO_LARGE".into());
     }
@@ -403,7 +403,18 @@ fn list_package(directory: &Path) -> (Vec<PackageFile>, bool) {
     (files, complete)
 }
 
+/// Client scope: Steam item-ID folder names only.
 fn observe_packages(scope: &Path) -> Result<Option<Vec<PackageEvidence>>, String> {
+    observe_package_dirs(scope, true)
+}
+
+/// Bounded read-only observation of package folders (`<folder>\Info.json`).
+/// `item_id_names` restricts folders to Steam item IDs (client layout); the
+/// dedicated-server `Mods\Workshop` layout allows any folder name.
+pub(crate) fn observe_package_dirs(
+    scope: &Path,
+    item_id_names: bool,
+) -> Result<Option<Vec<PackageEvidence>>, String> {
     match fs::symlink_metadata(scope) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err("WORKSHOP_SCOPE_UNREADABLE".into()),
@@ -421,7 +432,10 @@ fn observe_packages(scope: &Path) -> Result<Option<Vec<PackageEvidence>>, String
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        if name.is_empty() || name.len() > 32 || !name.bytes().all(|b| b.is_ascii_digit()) {
+        let item_id =
+            !name.is_empty() && name.len() <= 32 && name.bytes().all(|b| b.is_ascii_digit());
+        let safe_name = !name.is_empty() && name.len() <= 128 && !name.starts_with('.');
+        if (item_id_names && !item_id) || !safe_name {
             continue;
         }
         let Ok(metadata) = fs::symlink_metadata(entry.path()) else {
