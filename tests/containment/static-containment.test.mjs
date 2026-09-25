@@ -227,7 +227,8 @@ test('Tauri renderer exposes bounded scan and report export operations only', ()
 test('Tauri backend keeps MVP-3 filesystem authority fixed, bounded, and read-only', () => {
   const backend = readRepositoryFile('src-tauri/src/lib.rs')
   const prerequisite = readRepositoryFile('src-tauri/src/prerequisite.rs')
-  const ue4ssManagement = readRepositoryFile('src-tauri/src/ue4ss_management.rs')
+  // Test fixtures may create/remove synthetic files; only runtime code is a write surface.
+  const ue4ssManagement = readRepositoryFile('src-tauri/src/ue4ss_management.rs').split('#[cfg(test)]\nmod tests')[0]
   const inventory = readRepositoryFile('src-tauri/src/inventory.rs')
   const runtime = backend.split('#[cfg(test)]')[0]
   const cargo = readRepositoryFile('src-tauri/Cargo.toml')
@@ -261,6 +262,25 @@ test('Tauri backend keeps MVP-3 filesystem authority fixed, bounded, and read-on
   assert.doesNotMatch(runtime, /(?:Pal\\\\Saved|SaveGames)/)
   assert.doesNotMatch(inventory, /(?:Pal\\\\Saved|SaveGames|fs::|std::process|Command::new)/)
   assert.match(cargo, /tauri-plugin-dialog/)
+})
+
+test('1.0 Whole-MOD, profile, and Workshop surfaces never mutate MOD or Steam content', () => {
+  const runtime = (path) => readRepositoryFile(path).split('#[cfg(test)]')[0]
+  const wholeMod = runtime('src-tauri/src/whole_mod.rs')
+  const profiles = runtime('src-tauri/src/profiles.rs')
+  const workshop = runtime('src-tauri/src/workshop.rs')
+  const metadata = runtime('src-tauri/src/app_metadata.rs')
+  for (const source of [wholeMod, profiles, workshop, metadata]) {
+    assert.doesNotMatch(source, /(?:fs::write|File::create|remove_file|remove_dir|fs::rename|Command::new|std::process)/)
+    assert.doesNotMatch(source, /(?:Pal\\\\Saved|SaveGames)/)
+  }
+  // Only PalGuard app-data metadata is written, create-new and verified.
+  assert.match(metadata, /app_data_dir\(\)/)
+  assert.match(metadata, /create_new\(true\)/)
+  assert.doesNotMatch(workshop, /(?:write_new_record|OpenOptions|create_new)/)
+  assert.match(workshop, /NONE_STEAM_MANAGED_READ_ONLY/)
+  assert.match(wholeMod, /UNSUPPORTED_COMPANION_MUTATION/)
+  assert.match(profiles, /UNSUPPORTED_IN_1_0/)
 })
 
 test('Windows dev launcher scopes Cargo PATH to npm tauri:dev and forwards its exit code', () => {

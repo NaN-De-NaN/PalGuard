@@ -1,45 +1,9 @@
 {
   "name": "pal-guard",
-  "version": "1.2.1",
-  "description": "Palworld Mod Manager & Conflict Detector",
-  "main": "./out/main/index.js",
-  "author": "PalGuard Dev",
-  "homepage": "https://github.com/example/palguard",
-  "build": {
-    "appId": "com.palguard.app",
-    "productName": "PalGuard",
-    "directories": {
-      "output": "dist",
-      "buildResources": "build"
-    },
-    "files": [
-      "dist/**/*",
-      "out/**/*",
-      "!**/*.ts",
-      "!**/*.tsx",
-      "!tsconfig.json",
-      "!package.json",
-      "!vite.config.ts",
-      "package.json"
-    ],
-    "win": {
-      "target": [
-        {
-          "target": "nsis",
-          "arch": [
-            "x64"
-          ]
-        }
-      ],
-      "cscLink": null
-    },
-    "nsis": {
-      "oneClick": false,
-      "perMachine": false,
-      "allowToChangeInstallationDirectory": true,
-      "deleteAppDataOnUninstall": true
-    }
-  },
+  "version": "2.0.0",
+  "description": "PalGuard - safe Palworld MOD diagnostics and manager (Tauri 2)",
+  "author": "NaN-De-NaN",
+  "homepage": "https://github.com/NaN-De-NaN/PalGuard",
   "scripts": {
     "format": "prettier --write .",
     "lint": "eslint --cache .",
@@ -50,21 +14,22 @@
     "test:contracts:clean": "node -e \"require('node:fs').rmSync('tmp/stage2b-tests',{recursive:true,force:true})\"",
     "test:contracts:build": "npm run test:contracts:clean && tsc -p tsconfig.contract-tests.json",
     "test:contracts": "npm run test:contracts:build && node --test tmp/stage2b-tests/tests/contracts/all.test.js",
-    "start": "electron-vite preview",
     "version-sync": "node scripts/sync-version.js",
     "test:containment": "node --test tests/containment/*.test.mjs",
-    "dev": "npm run version-sync && electron-vite dev",
-    "build": "npm run version-sync && npm run typecheck && electron-vite build",
-    "postinstall": "electron-builder install-app-deps",
-    "build:unpack": "npm run build && electron-builder --dir",
-    "build:win": "npm run build && electron-builder --win",
-    "build:mac": "electron-vite build && electron-builder --mac",
-    "build:linux": "electron-vite build && electron-builder --linux",
+    "dev": "npm run tauri:dev",
+    "build": "npm run version-sync && npm run typecheck && npm run build:web",
     "dev:web": "vite --config vite.config.ts",
     "build:web": "vite build --config vite.config.ts",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build"
+    "tauri:build": "tauri build",
+    "build:legacy-containment": "electron-vite build",
+    "version-check": "node scripts/sync-version.js --check",
+    "test:renderer": "node --test tests/renderer/*.test.ts",
+    "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "test": "npm run test:renderer && npm run test:contracts && npm run build:legacy-containment && npm run test:containment",
+    "release:helper": "node scripts/stage-native-helper.mjs",
+    "release:win": "npm run version-check && npm run typecheck && npm run release:helper && tauri build --config src-tauri/tauri.windows-release.conf.json"
   },
   "dependencies": {
     "@electron-toolkit/preload": "^3.0.2",
@@ -86,7 +51,6 @@
     "@vitejs/plugin-react": "^5.1.1",
     "autoprefixer": "^10.4.24",
     "electron": "^39.2.6",
-    "electron-builder": "^26.0.12",
     "electron-vite": "^5.0.0",
     "eslint": "^9.39.1",
     "eslint-plugin-react": "^7.37.5",

@@ -48,8 +48,8 @@ test('B5A helper schemas add one bounded host tuple operation with strict fields
       'utf8'
     )
   )
-  assert.deepEqual(request.properties.operation.enum, ['observe-directory', 'observe-host-tuple', 'observe-windows-root', 'observe-palworld-root', 'observe-palworld-workshop'])
-  assert.equal(response.oneOf.length, 9)
+  assert.deepEqual(request.properties.operation.enum, ['observe-directory', 'observe-host-tuple', 'observe-windows-root', 'observe-palworld-root', 'observe-palworld-workshop', 'observe-palworld-ue4ss-runtime'])
+  assert.equal(response.oneOf.length, 11)
   const host = response.oneOf.find(
     (variant: { properties?: { operation?: { const?: string } } }) =>
       variant.properties?.operation?.const === NATIVE_HOST_TUPLE_OPERATION

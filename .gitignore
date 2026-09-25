@@ -50,3 +50,6 @@ src-tauri/gen/
 *.db
 .beads-credential-key
 .beads/proxieddb/
+
+# Tauri sidecar staged by scripts/stage-native-helper.mjs
+src-tauri/binaries/

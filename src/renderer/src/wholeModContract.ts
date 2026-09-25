@@ -67,7 +67,8 @@ function exactKeys(value: JsonObject, keys: readonly string[]): void {
 }
 
 function text(value: unknown): string {
-  if (typeof value !== 'string' || value.length > 2048) throw new Error('Whole-MOD DTO text is invalid.')
+  if (typeof value !== 'string' || value.length > 2048)
+    throw new Error('Whole-MOD DTO text is invalid.')
   return value
 }
 
@@ -82,7 +83,8 @@ function texts(value: unknown): readonly string[] {
 
 function oneOf<T extends string>(value: unknown, allowed: readonly T[]): T {
   const candidate = text(value)
-  if (!(allowed as readonly string[]).includes(candidate)) throw new Error('Whole-MOD DTO state is unexpected.')
+  if (!(allowed as readonly string[]).includes(candidate))
+    throw new Error('Whole-MOD DTO state is unexpected.')
   return candidate as T
 }
 
@@ -104,13 +106,22 @@ function fingerprint(value: unknown): ComponentFingerprint {
 }
 
 function fingerprints(value: unknown): readonly ComponentFingerprint[] {
-  if (!Array.isArray(value) || value.length > 16) throw new Error('Whole-MOD component list is invalid.')
+  if (!Array.isArray(value) || value.length > 16)
+    throw new Error('Whole-MOD component list is invalid.')
   return value.map(fingerprint)
 }
 
 export function parseWholeModRegistrationPreview(value: unknown): WholeModRegistrationPreview {
   const record = object(value)
-  exactKeys(record, ['status', 'blockers', 'anchor', 'companions', 'membership', 'companionMutationAuthority', 'approvalDigest'])
+  exactKeys(record, [
+    'status',
+    'blockers',
+    'anchor',
+    'companions',
+    'membership',
+    'companionMutationAuthority',
+    'approvalDigest'
+  ])
   const status = oneOf(record.status, ['READY', 'BLOCKED'] as const)
   const approvalDigest = nullableText(record.approvalDigest)
   if ((status === 'READY') !== (approvalDigest !== null)) {
@@ -149,8 +160,20 @@ function operation(value: unknown): WholeModOperation {
 
 function bundle(value: unknown): WholeModBundle {
   const record = object(value)
-  exactKeys(record, ['bundleId', 'status', 'reasons', 'anchor', 'currentAnchorPath', 'anchorState', 'companions', 'membership', 'companionMutationAuthority', 'operations'])
-  if (!Array.isArray(record.operations) || record.operations.length > 8) throw new Error('Whole-MOD operations are invalid.')
+  exactKeys(record, [
+    'bundleId',
+    'status',
+    'reasons',
+    'anchor',
+    'currentAnchorPath',
+    'anchorState',
+    'companions',
+    'membership',
+    'companionMutationAuthority',
+    'operations'
+  ])
+  if (!Array.isArray(record.operations) || record.operations.length > 8)
+    throw new Error('Whole-MOD operations are invalid.')
   const status = oneOf(record.status, ['REGISTERED', 'STALE'] as const)
   const operations = record.operations.map(operation)
   if (status === 'STALE' && operations.some((entry) => entry.availability !== 'BLOCKED')) {
@@ -173,7 +196,8 @@ function bundle(value: unknown): WholeModBundle {
 export function parseWholeModBundleList(value: unknown): WholeModBundleList {
   const record = object(value)
   exactKeys(record, ['status', 'blockers', 'bundles'])
-  if (!Array.isArray(record.bundles) || record.bundles.length > 256) throw new Error('Whole-MOD bundle list is invalid.')
+  if (!Array.isArray(record.bundles) || record.bundles.length > 256)
+    throw new Error('Whole-MOD bundle list is invalid.')
   return {
     status: oneOf(record.status, ['OK', 'BLOCKED'] as const),
     blockers: texts(record.blockers),
@@ -185,7 +209,8 @@ export function wholeModReasonLabel(code: string): string {
   const [base, detail] = code.split(':', 2)
   const labels: Readonly<Record<string, string>> = {
     ANCHOR_NOT_FOUND_OR_NOT_DIRECT_CHILD: '対象のLogicMod PAKを安全に特定できません。',
-    PAK_MANAGED_PROVENANCE_NOT_FOUND: 'このPAKはPalGuardでインストールした記録がないため、管理登録できません。',
+    PAK_MANAGED_PROVENANCE_NOT_FOUND:
+      'このPAKはPalGuardでインストールした記録がないため、管理登録できません。',
     PROVENANCE_DISCOVERY_BLOCKED: 'PalGuardの管理記録を安全に読み取れません。',
     INCOMPLETE_COMPANION_EVIDENCE: '検出が不完全なため、構成を確定できません。',
     AMBIGUOUS_UE4SS_ROOT: 'UE4SSの配置候補が複数あり、Lua/ネイティブ候補を絞れません。',
@@ -197,7 +222,8 @@ export function wholeModReasonLabel(code: string): string {
     COMPONENT_EVIDENCE_UNAVAILABLE: '構成ファイルを読み取れませんでした。',
     ANCHOR_ALREADY_REGISTERED: 'このPAKはすでに管理bundleに登録されています。',
     COMPANION_ALREADY_REGISTERED: '選択した候補は別の管理bundleに登録済みです。',
-    APPROVAL_STALE_OR_MISSING: 'Preview後に状態が変わったか、承認が一致しません。もう一度Previewしてください。',
+    APPROVAL_STALE_OR_MISSING:
+      'Preview後に状態が変わったか、承認が一致しません。もう一度Previewしてください。',
     METADATA_RECORD_EXISTS: '同じ登録記録がすでにあります。',
     METADATA_STATE_UNSAFE: 'PalGuardの記録フォルダを安全に使えません。',
     METADATA_WRITE_FAILED: '登録記録を書き込めませんでした。',
@@ -205,7 +231,8 @@ export function wholeModReasonLabel(code: string): string {
     BUNDLE_RECORD_CORRUPT: '登録記録が壊れているか改変されています。安全のため利用を停止しました。',
     BUNDLE_NOT_FOUND: '登録が見つかりません。',
     BUNDLE_NOT_VALID: '登録内容が現在の状態と一致しないため、操作できません。',
-    UNSUPPORTED_COMPANION_MUTATION: 'Lua/ネイティブcomponentの安全な変更方法は未対応です。MOD全体の操作は停止し、PAKだけの操作は個別に行えます。',
+    UNSUPPORTED_COMPANION_MUTATION:
+      'Lua/ネイティブcomponentの安全な変更方法は未対応です。MOD全体の操作は停止し、PAKだけの操作は個別に行えます。',
     ALREADY_ENABLED: 'すでに有効です。',
     ALREADY_DISABLED: 'すでに無効です。',
     ROOT_IDENTITY_MISMATCH: '登録時と異なるPalworldフォルダです。',
@@ -223,9 +250,15 @@ export function wholeModReasonLabel(code: string): string {
 }
 
 export function wholeModRoleLabel(role: ComponentFingerprint['role']): string {
-  return role === 'logic-mod-pak' ? 'LogicMod PAK' : role === 'lua' ? 'Lua script' : 'ネイティブ(DLL)'
+  return role === 'logic-mod-pak'
+    ? 'LogicMod PAK'
+    : role === 'lua'
+      ? 'Lua script'
+      : 'ネイティブ(DLL)'
 }
 
 export function wholeModOperationLabel(operation: WholeModOperation['operation']): string {
-  return { enable: '有効化', disable: '無効化', update: '更新', uninstall: 'アンインストール' }[operation]
+  return { enable: '有効化', disable: '無効化', update: '更新', uninstall: 'アンインストール' }[
+    operation
+  ]
 }

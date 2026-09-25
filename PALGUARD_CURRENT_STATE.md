@@ -2,7 +2,7 @@
 
 - Repository: `NaN-De-NaN/PalGuard`
 - State type: Dynamic repository source of truth
-- Updated: 2026-09-24 (Asia/Tokyo)
+- Updated: 2026-09-25 (Asia/Tokyo)
 - Live Git verification required: Yes
 
 > This file intentionally summarizes the current actionable state. Historical Stage detail belongs in `docs/audits/` and Git history rather than accumulating indefinitely here.
@@ -10,16 +10,60 @@
 ## 1. Current Decision
 
 ```text
-Current Track: PM38_LOGICMOD_BUNDLE_RELATIONSHIP_WHOLE_MOD_PLANNING / PASS_CLOSED
-Desktop Shell Decision: TAURI_2
-MVP Support Strategy: CURRENT_MAINTAINER_PC_FIRST
-Static Containment: ACTIVE_WITH_PM11_PM12A_PM12B_PM13_PM14_PM15_BOUNDED_WRITE / PM19_SYNTHETIC_RECOVERY / PM20_REAL_UE4SS_APPLY_PROOF / PM36_SYNTHETIC_ONLY
-Real Palworld Writes: OPERATION-SPECIFIC_ONLY
+Current Track: PALGUARD_1_0_COMPLETION / RELEASE_READY (cloud-verifiable scope)
+Product Milestone: PalGuard 1.0
+Package Version: 2.0.0 (1.1.1 / 1.2.1 are published Electron releases; semver is not lowered)
+Desktop Shell: TAURI_2 (Electron app withdrawn; legacy containment sources kept for tests only)
+Support Target: maintainer Windows x64 PC / Palworld Steam client
+Real Palworld Writes: OPERATION-SPECIFIC_ONLY (preview -> approval -> backup -> apply -> verify -> commit/rollback)
 Save/User-data Writes: PROHIBITED
-PM-12: CLOSED
+Supported scope: docs/PALGUARD_1_0_SUPPORT_MATRIX.md
+Release steps: docs/RELEASE_CHECKLIST.md
 ```
 
-PM-12B is closed on the supplied exact real proof. PM-20 is now closed on the supplied exact Real UE4SS Apply proof. Further Palworld mutation remains operation-specific, explicitly authorized, backed up, verified, and fail-closed; save/user-data writes remain prohibited, and no additional Real Palworld mutation is authorized.
+## PalGuard 1.0 Completion Run (2026-09-25)
+
+```text
+Branch: claude/palguard-1-0-completion-fh6cxl (not merged; no tag; no GitHub Release)
+Macro Phase 1 Whole-MOD Management: COMPLETE (2af4de2)
+Macro Phase 2 Supported Lifecycle: COMPLETE (2af4de2; existing lifecycle reused, whole-MOD operation contract added)
+Macro Phase 3 Profiles / Dependency / Conflict / Load Order: COMPLETE (cddecfc)
+Macro Phase 4 Workshop / Detection Coverage: COMPLETE (ac87bf6)
+Macro Phase 5 Release Readiness: COMPLETE (cloud-verifiable); Windows installer build + smoke UNVERIFIED
+Real Palworld Writes / Deletes / Renames in this run: 0 / 0 / 0
+Save/User-data Writes: 0
+```
+
+Implemented:
+
+- Whole-MOD: `prepare_whole_mod_registration` / `register_whole_mod_bundle` (approval-digest bound, exact user-declared set, size + SHA-256) / `list_whole_mod_bundles` (revalidation: root identity, content, toggle-aware anchor, managed provenance; drift -> STALE) / `unregister_whole_mod_bundle` (append-only tombstone). Records only in `%APPDATA%\com.palguard.app\palguard-metadata-v1\`. One Lua + one native candidate is not ambiguous; competing same-role candidates are.
+- Lifecycle: existing Manual PAK (install single/batch, enable/disable single/batch, provenance-only uninstall single/batch), LogicMod (install, toggle, managed update/uninstall, recovery), and UE4SS (preview, PM-20-bound real apply, recovery) are the 1.0 lifecycle. Whole-MOD operations delegate to the PAK transaction only for PAK-only bundles; bundles with Lua/native members block whole operations (`UNSUPPORTED_COMPANION_MUTATION`). Manual PAK update = uninstall + install.
+- Profiles: `save_profile` / `list_profiles` / `delete_profile` / `plan_profile` (fresh scan -> difference -> operations mapped to existing approval-bound transactions -> backup targets; collisions, protected/unsupported locations, missing items, companion bundles blocked; conflict/REQUIRES warnings; load-order mutation `UNSUPPORTED_IN_1_0`). UI hands Manual PAK changes to the existing batch Preview.
+- Workshop: `correlate_workshop` reads only `<library>\steamapps\workshop\content\1623730` of the selected root's library; bounded no-follow Info.json parsing (duplicate keys rejected, InstallRule never executed); PAK name+size and PackageName-directory correlation; duplicate PackageName -> ambiguous; ownership never granted.
+- Release: version 2.0.0 synced by `npm run version-check`; `npm run release:win` (helper staging + `tauri build --config src-tauri/tauri.windows-release.conf.json`, NSIS per-user, `b1_helper` sidecar); electron-builder path removed; READMEs rewritten for the Tauri app; containment and contract baseline failures fixed.
+- Host portability: non-Windows fail-closed stub for handle-relative rename so the crate and tests compile on Linux.
+
+Validation (Linux cloud host):
+
+```text
+npm run typecheck: PASS
+renderer tests: 85/85 PASS
+contract tests: 64/64 PASS (PM-20 fixture fixed)
+containment: 18/18 PASS (after build:legacy-containment)
+top-level TS/MJS tests: PASS (native-helper cases skip on Linux)
+cargo test: all new-module tests PASS; 35 failures are Windows-path/NTFS-only tests (C:\ parsing, NTFS identity) that cannot pass on Linux
+tauri build --no-bundle (Linux release compile): PASS
+```
+
+Unverified (Windows / real environment only):
+
+- NSIS installer build, native helper sidecar staging, installed-app smoke
+- Full Rust suite on Windows (Windows-only tests)
+- Whole-MOD registration against a real managed LogicMod (requires Windows NTFS root identity)
+- Workshop correlation against a real Steam library
+- Human UI review of the new Whole-MOD, Profile, and Workshop panels
+
+Resume entry point: none required for 1.0 scope. Next: Windows release build + smoke per `docs/RELEASE_CHECKLIST.md`, then maintainer tag/release.
 
 ## PM-36 — PalGuard-Managed LogicMod PAK Component Update / Replace
 

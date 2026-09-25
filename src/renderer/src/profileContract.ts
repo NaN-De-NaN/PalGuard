@@ -32,7 +32,12 @@ export interface PlannedChange {
   readonly itemId: string | null
   readonly currentState: 'enabled' | 'disabled' | 'not-installed' | 'collision'
   readonly desiredState: 'enabled' | 'disabled'
-  readonly operation: 'MANUAL_PAK_ENABLE' | 'MANUAL_PAK_DISABLE' | 'LOGIC_MOD_PAK_ENABLE' | 'LOGIC_MOD_PAK_DISABLE' | 'UNSUPPORTED'
+  readonly operation:
+    | 'MANUAL_PAK_ENABLE'
+    | 'MANUAL_PAK_DISABLE'
+    | 'LOGIC_MOD_PAK_ENABLE'
+    | 'LOGIC_MOD_PAK_DISABLE'
+    | 'UNSUPPORTED'
   readonly currentRef: string | null
   readonly resultRef: string | null
   readonly backupTarget: string | null
@@ -55,7 +60,11 @@ export interface ProfilePlan {
     readonly conflictCandidates: readonly string[]
     readonly unresolvedRelations: readonly string[]
   }
-  readonly loadOrder: { readonly currentOrder: 'NOT_OBSERVED'; readonly mutation: 'UNSUPPORTED_IN_1_0'; readonly recommendation: 'HARD_CONSTRAINTS_ONLY' }
+  readonly loadOrder: {
+    readonly currentOrder: 'NOT_OBSERVED'
+    readonly mutation: 'UNSUPPORTED_IN_1_0'
+    readonly recommendation: 'HARD_CONSTRAINTS_ONLY'
+  }
   readonly handoff: {
     readonly manualPakBatchEnable: readonly string[]
     readonly manualPakBatchDisable: readonly string[]
@@ -67,7 +76,8 @@ export interface ProfilePlan {
 type JsonObject = Readonly<Record<string, unknown>>
 
 function object(value: unknown): JsonObject {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('Profile DTO is not an object.')
+  if (typeof value !== 'object' || value === null || Array.isArray(value))
+    throw new Error('Profile DTO is not an object.')
   return value as JsonObject
 }
 
@@ -80,7 +90,8 @@ function exactKeys(value: JsonObject, keys: readonly string[]): void {
 }
 
 function text(value: unknown): string {
-  if (typeof value !== 'string' || value.length > 2048) throw new Error('Profile DTO text is invalid.')
+  if (typeof value !== 'string' || value.length > 2048)
+    throw new Error('Profile DTO text is invalid.')
   return value
 }
 
@@ -94,20 +105,23 @@ function texts(value: unknown, max = 1024): readonly string[] {
 }
 
 function count(value: unknown): number {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw new Error('Profile DTO number is invalid.')
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0)
+    throw new Error('Profile DTO number is invalid.')
   return value
 }
 
 function oneOf<T extends string>(value: unknown, allowed: readonly T[]): T {
   const candidate = text(value)
-  if (!(allowed as readonly string[]).includes(candidate)) throw new Error('Profile DTO state is unexpected.')
+  if (!(allowed as readonly string[]).includes(candidate))
+    throw new Error('Profile DTO state is unexpected.')
   return candidate as T
 }
 
 export function parseProfileList(value: unknown): ProfileList {
   const record = object(value)
   exactKeys(record, ['status', 'blockers', 'profiles'])
-  if (!Array.isArray(record.profiles) || record.profiles.length > 256) throw new Error('Profile list is invalid.')
+  if (!Array.isArray(record.profiles) || record.profiles.length > 256)
+    throw new Error('Profile list is invalid.')
   return {
     status: oneOf(record.status, ['OK', 'BLOCKED'] as const),
     blockers: texts(record.blockers),
@@ -136,21 +150,47 @@ export function parseProfileWriteResult(value: unknown): ProfileWriteResult {
 
 function change(value: unknown): PlannedChange {
   const record = object(value)
-  exactKeys(record, ['slotRef', 'technology', 'itemId', 'currentState', 'desiredState', 'operation', 'currentRef', 'resultRef', 'backupTarget', 'blockers', 'warnings'])
+  exactKeys(record, [
+    'slotRef',
+    'technology',
+    'itemId',
+    'currentState',
+    'desiredState',
+    'operation',
+    'currentRef',
+    'resultRef',
+    'backupTarget',
+    'blockers',
+    'warnings'
+  ])
   const parsed: PlannedChange = {
     slotRef: text(record.slotRef),
     technology: text(record.technology),
     itemId: nullableText(record.itemId),
-    currentState: oneOf(record.currentState, ['enabled', 'disabled', 'not-installed', 'collision'] as const),
+    currentState: oneOf(record.currentState, [
+      'enabled',
+      'disabled',
+      'not-installed',
+      'collision'
+    ] as const),
     desiredState: oneOf(record.desiredState, ['enabled', 'disabled'] as const),
-    operation: oneOf(record.operation, ['MANUAL_PAK_ENABLE', 'MANUAL_PAK_DISABLE', 'LOGIC_MOD_PAK_ENABLE', 'LOGIC_MOD_PAK_DISABLE', 'UNSUPPORTED'] as const),
+    operation: oneOf(record.operation, [
+      'MANUAL_PAK_ENABLE',
+      'MANUAL_PAK_DISABLE',
+      'LOGIC_MOD_PAK_ENABLE',
+      'LOGIC_MOD_PAK_DISABLE',
+      'UNSUPPORTED'
+    ] as const),
     currentRef: nullableText(record.currentRef),
     resultRef: nullableText(record.resultRef),
     backupTarget: nullableText(record.backupTarget),
     blockers: texts(record.blockers),
     warnings: texts(record.warnings)
   }
-  if (parsed.blockers.length > 0 && (parsed.operation !== 'UNSUPPORTED' || parsed.backupTarget !== null)) {
+  if (
+    parsed.blockers.length > 0 &&
+    (parsed.operation !== 'UNSUPPORTED' || parsed.backupTarget !== null)
+  ) {
     throw new Error('A blocked profile change cannot carry an operation.')
   }
   return parsed
@@ -158,10 +198,29 @@ function change(value: unknown): PlannedChange {
 
 export function parseProfilePlan(value: unknown): ProfilePlan {
   const record = object(value)
-  exactKeys(record, ['status', 'profileId', 'profileName', 'blockers', 'changes', 'unchangedCount', 'unlistedRefs', 'backupTargets', 'diagnostics', 'loadOrder', 'handoff', 'applyAuthority'])
-  if (!Array.isArray(record.changes) || record.changes.length > 512) throw new Error('Profile changes are invalid.')
+  exactKeys(record, [
+    'status',
+    'profileId',
+    'profileName',
+    'blockers',
+    'changes',
+    'unchangedCount',
+    'unlistedRefs',
+    'backupTargets',
+    'diagnostics',
+    'loadOrder',
+    'handoff',
+    'applyAuthority'
+  ])
+  if (!Array.isArray(record.changes) || record.changes.length > 512)
+    throw new Error('Profile changes are invalid.')
   const diagnostics = object(record.diagnostics)
-  exactKeys(diagnostics, ['dependencyObserved', 'missingPrerequisites', 'conflictCandidates', 'unresolvedRelations'])
+  exactKeys(diagnostics, [
+    'dependencyObserved',
+    'missingPrerequisites',
+    'conflictCandidates',
+    'unresolvedRelations'
+  ])
   const loadOrder = object(record.loadOrder)
   exactKeys(loadOrder, ['currentOrder', 'mutation', 'recommendation'])
   const handoff = object(record.handoff)
@@ -191,18 +250,27 @@ export function parseProfilePlan(value: unknown): ProfilePlan {
       manualPakBatchDisable: texts(handoff.manualPakBatchDisable),
       logicModToggles: texts(handoff.logicModToggles)
     },
-    applyAuthority: oneOf(record.applyAuthority, ['NONE_USE_EXISTING_PREVIEW_AND_APPROVAL'] as const)
+    applyAuthority: oneOf(record.applyAuthority, [
+      'NONE_USE_EXISTING_PREVIEW_AND_APPROVAL'
+    ] as const)
   }
 }
 
 /** Current PAK slots derived from scan items (enabled-form slot reference). */
 export function currentProfileEntries(
-  items: readonly { readonly technologyCandidate: string; readonly relativePath: string; readonly kind: string }[]
+  items: readonly {
+    readonly technologyCandidate: string
+    readonly relativePath: string
+    readonly kind: string
+  }[]
 ): readonly ProfileEntry[] {
   const entries = new Map<string, ProfileEntry>()
   for (const item of items) {
-    if ((item.technologyCandidate !== 'manual-pak' && item.technologyCandidate !== 'logic-mod') ||
-        item.kind.toLocaleLowerCase() === 'directory') continue
+    if (
+      (item.technologyCandidate !== 'manual-pak' && item.technologyCandidate !== 'logic-mod') ||
+      item.kind.toLocaleLowerCase() === 'directory'
+    )
+      continue
     const path = item.relativePath.replaceAll('/', '\\')
     const lower = path.toLocaleLowerCase()
     const disabled = lower.endsWith('.pak.disabled')
@@ -213,7 +281,11 @@ export function currentProfileEntries(
       entries.delete(key) // collision: never guess a desired state
       continue
     }
-    entries.set(key, { slotRef, technology: item.technologyCandidate === 'logic-mod' ? 'logic-mod' : 'manual-pak', desired: disabled ? 'disabled' : 'enabled' })
+    entries.set(key, {
+      slotRef,
+      technology: item.technologyCandidate === 'logic-mod' ? 'logic-mod' : 'manual-pak',
+      desired: disabled ? 'disabled' : 'enabled'
+    })
   }
   return [...entries.values()].sort((a, b) => a.slotRef.localeCompare(b.slotRef))
 }
@@ -226,14 +298,16 @@ export function profileReasonLabel(code: string): string {
     STATE_COLLISION: '有効版と無効版が両方あり、どちらが正しいか判断できません。',
     UNSUPPORTED_LOCATION: 'この場所のPAKはPalGuardの有効化/無効化の対象外です。',
     TECHNOLOGY_MISMATCH: '保存時と種類が異なります。',
-    WHOLE_MOD_COMPANION_UNSUPPORTED: 'Lua/ネイティブを含む管理bundleのPAKです。PAKだけを切り替えるとMODが分断されるため停止しました。',
+    WHOLE_MOD_COMPANION_UNSUPPORTED:
+      'Lua/ネイティブを含む管理bundleのPAKです。PAKだけを切り替えるとMODが分断されるため停止しました。',
     CONFLICT_CANDIDATE_UNRESOLVED: '競合候補があります。どちらを優先するかはPalGuardは決めません。',
     REQUIRED_BY: 'ほかの項目がこれを必要としている可能性があります。',
     PROFILE_NAME_INVALID: 'プロファイル名を1〜64文字で入力してください。',
     PROFILE_ENTRY_COUNT_INVALID: '保存できる項目がありません。',
     PROFILE_ENTRY_INVALID: '保存できない項目が含まれています。',
     PROFILE_ENTRY_DUPLICATE: '同じPAKが重複しています。',
-    PROFILE_RECORD_CORRUPT: 'プロファイル記録が壊れているか改変されています。安全のため利用を停止しました。',
+    PROFILE_RECORD_CORRUPT:
+      'プロファイル記録が壊れているか改変されています。安全のため利用を停止しました。',
     PROFILE_NOT_FOUND: 'プロファイルが見つかりません。',
     METADATA_STATE_UNSAFE: 'PalGuardの記録フォルダを安全に使えません。',
     METADATA_RECORD_EXISTS: '同じ記録がすでにあります。',

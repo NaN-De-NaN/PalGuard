@@ -1,47 +1,44 @@
-# PalGuard
+# PalGuard (English)
 
-A lightweight, high-performance tool for managing Palworld patch mods (.pak) and UE4SS scripts.
+PalGuard is a Windows desktop tool that **safely** diagnoses and manages Palworld (Steam, Windows) MOD environments.
+Every change goes through Preview → your approval → backup → apply → verify, and rolls back automatically on failure.
+**Save data is never modified.**
 
-## Key Features
+> PalGuard 1.0 is the new Tauri application. The previous Electron releases (v1.1.1 / v1.2.1) were withdrawn for safety reasons. Do not use them.
 
-- **Toggle Mods**: Enable or disable mods with a single click.
-- **Priority (Load Order) Management**: Adjust mod priority using intuitive Up/Down buttons to handle asset conflicts.
-- **Lightweight Conflict Detection**: Directly parses `.pak` file indexes to identify specific asset conflicts (e.g., two mods modifying the same Pal) without external tools.
-- **Conflict Visualization**: Easily identify which mods are overwriting specific assets and see the "Winner" mod based on load order.
-- **Enhanced External Tool Monitoring**: Added release dates and direct links to official download pages.
-- **Improved UI Visibility**: Fixed layout issues where notification banners were partially hidden.
-- **UI Stabilization**: Fixed layout jitters during tab switching for a smoother experience.
-- **Multi-language Support**: Supports both Japanese and English.
+## What 1.0 does
 
-## Installation
+- **Scan and diagnose** Manual PAK, LogicMod, UE4SS, Lua, PalSchema, and Workshop artifacts read-only.
+- **Manual PAK**: install (single / batch), enable / disable (single / batch), uninstall of PAKs PalGuard installed.
+- **LogicMod PAK**: install, enable / disable, update and uninstall of PalGuard-managed PAKs.
+- **Whole-MOD bundles**: register a managed LogicMod PAK together with the Lua / native candidates *you* select. Membership is revalidated on every check; any drift marks the bundle STALE and blocks operations.
+- **Profiles**: save a desired enabled/disabled state and preview the difference, required operations, and backup targets.
+- **Dependency / conflict / load-order diagnostics** without automatic winners.
+- **Steam Workshop correlation** between Info.json packages and installed files (Workshop is never modified).
+- **UE4SS / PalSchema** version evidence, official releases, update plan preview, and recovery of interrupted transactions.
+- **Diagnostic report export** (Markdown / JSON).
 
-1. Download `PalGuard_v1.2.1.zip` from the [Releases] page.
-2. Extract to your preferred location.
-3. Run `PalGuard.exe`.
-4. Go to Settings and select your Palworld installation folder.
-   - Example: `C:\Program Files (x86)\Steam\steamapps\common\Palworld`
+## What 1.0 does not do (shown as unsupported)
 
-## Usage
+Lua / native DLL mutation, load-order or `PalModSettings.ini` changes, Workshop subscription or file changes, deleting or updating MODs not installed by PalGuard, automatic cleanup of unknown files, dedicated servers, non-Steam builds, and non-Windows hosts. See the [support matrix](docs/PALGUARD_1_0_SUPPORT_MATRIX.md).
 
-### Mod Management
-- Use the toggle switch to enable/disable mods.
-- Move mods up or down in the list to determine load order. Mods lower in the list (higher priority) will overwrite those above them when they modify the same assets.
-- **Conflict Check**: PalGuard automatically scans the contents of `.pak` files. If multiple mods modify the same internal file (e.g., `Character/Pals/BP_PalStatus.uasset`), a warning will be displayed.
+## Install
 
-### Log Analysis
-- If the game crashes or mods aren't working, check the "Log Analysis" tab.
-- It identifies known error patterns and suggests actionable steps.
+Download `PalGuard_2.0.0_x64-setup.exe` from [Releases](https://github.com/NaN-De-NaN/PalGuard/releases) and run it (no administrator rights required).
 
-## Important: Disclaimer and Backup
+## Use
 
-> [!WARNING]
-> **Use at your own risk.**
-> While PalGuard does not delete your game files, it performs filename manipulation to manage mods.
-> We strongly recommend backing up the following folder before using any mod manager:
-> `.../Pal/Content/Paks`
+1. Quit Palworld and make sure Steam is not updating it.
+2. Select `...\steamapps\common\Palworld` and press Scan.
+3. For any change, open its Preview, check targets and backups, then approve.
+4. Rescan afterwards. If a change was interrupted, PalGuard shows a recovery entry on the next start and blocks other writes until recovery completes.
+
+Versioning: "PalGuard 1.0" is the product milestone; the package version is `2.0.0` because `1.1.1` and `1.2.1` were already published.
+
+## Development
+
+`npm ci`, `npm run dev`, `npm test`, `npm run test:rust`, `npm run typecheck`. Release steps: [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md).
 
 ## License
-MIT License
 
-## Author
-Zanto
+MIT License

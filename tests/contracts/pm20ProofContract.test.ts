@@ -62,12 +62,24 @@ function preparedResponse(): Ue4ssApplyResponse {
       members: [],
       error: null
     },
+    packageIdentity: {
+      status: 'MATCH' as const,
+      members: [],
+      manifestIssues: [],
+      evidenceIssues: [],
+      placementQualification: null
+    },
     managementSource: 'EXTERNAL_OR_UNKNOWN' as const,
     files: [],
     ambiguousCandidates: [],
     compositeLayoutCorrelation: {
       status: 'NOT_APPLICABLE' as const,
       releaseTag: null,
+      legacyCoreQualification: {
+        relativePath: 'UE4SS.dll',
+        status: 'UNVERIFIABLE' as const,
+        comparisonTargetTag: null
+      },
       evidence: []
     },
     protectedContentCount: 0,
