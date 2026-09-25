@@ -61,6 +61,7 @@ import {
   parseLogicModBundlePlan,
   type LogicModBundlePlan
 } from './logicModBundleContract.ts'
+import { WholeModBundleListPanel, WholeModRegistration } from './components/WholeModPanel.tsx'
 import {
   parseManualPakBatchInstallResponse,
   type ManualPakBatchInstallResponse
@@ -1095,6 +1096,7 @@ function App(): JSX.Element {
   >(new Map())
   const [logicModBundleStates, setLogicModBundleStates] = useState<ReadonlyMap<string, LogicModBundleUiState>>(new Map())
   const logicModBundleGeneration = useRef(0)
+  const [wholeModRefreshKey, setWholeModRefreshKey] = useState(0)
   const invalidateLogicModBundleAssessments = (): void => {
     logicModBundleGeneration.current += 1
     setLogicModBundleStates(new Map())
@@ -3866,6 +3868,7 @@ function App(): JSX.Element {
                     <p>Status: {logicModUpdateRecoveryState.response.status}</p>
                   </section>
                 )}
+              <WholeModBundleListPanel key={'whole-mod-' + String(wholeModRefreshKey) + ':' + (candidateRoot ?? '')} candidateRoot={candidateRoot} />
               <section className="logic-mod-operations" aria-labelledby="logic-mod-operations-title">
                 <h3 id="logic-mod-operations-title">LogicMod PAK componentごとの操作</h3>
                 <p className="section-description">componentごとに状態と操作をまとめています。管理状態はPreviewで確認できます。</p>
@@ -3935,10 +3938,12 @@ function App(): JSX.Element {
                               {bundleState.plan.luaCandidates.length === 0 ? <p>未観測（存在しないことの証明ではありません）</p> : <ul>{bundleState.plan.luaCandidates.map((candidate) => <li key={candidate.component.itemId}><code>{candidate.component.relativePath}</code> · 関係: {candidate.relationship === 'SAME_NAME_BUNDLE_CANDIDATE' ? '名前と配置から同一MOD候補' : '要確認'} · PalGuard管理: いいえ<p>{candidate.evidence}</p></li>)}</ul>}
                               <p>ネイティブコンポーネント候補:</p>
 {bundleState.plan.nativeCandidates.length === 0 ? <p>未確認の候補なし（存在しないことの証明ではありません）</p> : <ul>{bundleState.plan.nativeCandidates.map((candidate) => <li key={candidate.component.itemId}><code>{candidate.component.relativePath}</code> · 関係: 同じMODの候補です。所有関係とruntime loadingは未確認です。 · PalGuard管理: いいえ<p>{candidate.evidence}</p></li>)}</ul>}
-                              <p>MOD全体の管理: 現在は利用できません</p>
+                              <p>MOD全体の自動判定: しません（名前・配置は候補の根拠にすぎません）</p>
                               {bundleState.plan.unresolvedReasons.length > 0 && <><p>理由:</p><ul>{bundleState.plan.unresolvedReasons.map((reason) => <li key={reason}>{logicModBundleBlockerLabel(reason)} <details><summary>技術詳細</summary><code>{reason}</code></details></li>)}</ul></>}
                               <p>将来の影響候補: {bundleState.plan.affectedCandidateRefs.map((path) => <code key={path}>{path} </code>)}</p>
                               <p>Apply: unavailable</p>
+                              <WholeModRegistration candidateRoot={candidateRoot} anchorItemId={item.id} plan={bundleState.plan}
+                                onRegistered={() => setWholeModRefreshKey((value) => value + 1)} />
                             </div>}
                           </section>
                           <div className="logic-mod-action-groups">

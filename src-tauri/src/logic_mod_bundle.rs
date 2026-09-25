@@ -15,36 +15,36 @@ pub(crate) struct AssessLogicModBundleRequest {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct BundleComponent {
-    item_id: String,
-    relative_path: String,
-    component_kind: String,
-    enabled_state: String,
-    managed_authority: String,
-    mutation_authority: String,
+pub(crate) struct BundleComponent {
+    pub(crate) item_id: String,
+    pub(crate) relative_path: String,
+    pub(crate) component_kind: String,
+    pub(crate) enabled_state: String,
+    pub(crate) managed_authority: String,
+    pub(crate) mutation_authority: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct BundleCandidate {
-    component: BundleComponent,
-    relationship: String,
-    evidence: String,
+pub(crate) struct BundleCandidate {
+    pub(crate) component: BundleComponent,
+    pub(crate) relationship: String,
+    pub(crate) evidence: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct WholeModPlan {
-    status: String,
-    anchor: Option<BundleComponent>,
-    lua_candidates: Vec<BundleCandidate>,
-    native_candidates: Vec<BundleCandidate>,
-    unresolved_reasons: Vec<String>,
-    affected_candidate_refs: Vec<String>,
-    apply_available: bool,
+pub(crate) struct WholeModPlan {
+    pub(crate) status: String,
+    pub(crate) anchor: Option<BundleComponent>,
+    pub(crate) lua_candidates: Vec<BundleCandidate>,
+    pub(crate) native_candidates: Vec<BundleCandidate>,
+    pub(crate) unresolved_reasons: Vec<String>,
+    pub(crate) affected_candidate_refs: Vec<String>,
+    pub(crate) apply_available: bool,
 }
 
-fn logical_key(path: &str) -> Option<String> {
+pub(crate) fn logical_key(path: &str) -> Option<String> {
     let filename = path.rsplit(['\\', '/']).next()?;
     let lower = filename.to_ascii_lowercase();
     let stem = lower
@@ -142,7 +142,7 @@ fn known_mods_tree_for_path<'a>(
     })
 }
 
-fn managed_target_refs_for_root(
+pub(crate) fn managed_target_refs_for_root(
     managed: &[logic_mod_update::ManagedLogicModProvenance],
     candidate_root: &str,
     root_identity: &str,
@@ -160,7 +160,7 @@ fn managed_target_refs_for_root(
         .collect()
 }
 
-fn build_plan(
+pub(crate) fn build_plan(
     inventory: &InventoryResult,
     selected_item_id: &str,
     managed_target_refs: &[String],
@@ -291,7 +291,9 @@ fn build_plan(
     if ue4ss_roots.len() > 1 {
         unresolved.push("AMBIGUOUS_UE4SS_ROOT".into());
     }
-    if lua_candidates.len() + native_candidates.len() > 1 {
+    // Only competing candidates for the same role are ambiguous. One Lua and
+    // one native candidate are two distinct roles, not a competing pair.
+    if lua_candidates.len() > 1 || native_candidates.len() > 1 {
         unresolved.push("AMBIGUOUS_COMPANION_CANDIDATE".into());
     }
     if lua_candidates
@@ -334,31 +336,34 @@ fn build_plan(
     }
 }
 
-#[tauri::command(rename = "assess_logic_mod_bundle")]
-pub(crate) fn assess_logic_mod_bundle_command<R: Runtime>(
-    app: AppHandle<R>,
-    request: AssessLogicModBundleRequest,
-) -> Result<impl Serialize, String> {
-    let scan = scan_steam_client(ScanRequest {
-        candidate_root: request.candidate_root.clone(),
-    })?;
+/// Managed PAK provenance bound to the current root identity. Shared by the
+/// PM-38 assessment and Whole-MOD registration so both use one authority path.
+pub(crate) struct ManagedAnchorEvidence {
+    pub(crate) managed_refs: Vec<String>,
+    pub(crate) provenance_complete: bool,
+    pub(crate) root_identity: Option<String>,
+}
+
+pub(crate) fn managed_anchor_evidence<R: Runtime>(
+    app: &AppHandle<R>,
+    candidate_root: &str,
+) -> ManagedAnchorEvidence {
     // PM-33/PM-36 journals bind roots with transaction::NtfsFileIdentity.
     // Reacquire that exact identity through the same helper; B5's FILE_ID_INFO
     // scan identity is separate evidence and is not interchangeable here.
-    let current_root_identity =
-        transaction::open_verified_directory(Path::new(&request.candidate_root))
-            .ok()
-            .map(|(_, identity)| transaction::identity_string(&identity));
+    let root_identity = transaction::open_verified_directory(Path::new(candidate_root))
+        .ok()
+        .map(|(_, identity)| transaction::identity_string(&identity));
     let mut managed_refs = Vec::new();
-    let provenance_complete = match manual_pak_write::existing_transaction_state_directory(&app) {
+    let provenance_complete = match manual_pak_write::existing_transaction_state_directory(app) {
         Ok(Some(state_dir)) => {
             match logic_mod_update::committed_managed_logic_mod_installs(&state_dir) {
                 Ok(managed) => {
-                    if let Some(root_identity) = current_root_identity.as_deref() {
+                    if let Some(identity) = root_identity.as_deref() {
                         managed_refs.extend(managed_target_refs_for_root(
                             &managed,
-                            &request.candidate_root,
-                            root_identity,
+                            candidate_root,
+                            identity,
                         ));
                         true
                     } else {
@@ -368,15 +373,31 @@ pub(crate) fn assess_logic_mod_bundle_command<R: Runtime>(
                 Err(_) => false,
             }
         }
-        Ok(None) => current_root_identity.is_some(),
+        Ok(None) => root_identity.is_some(),
         Err(_) => false,
     };
+    ManagedAnchorEvidence {
+        managed_refs,
+        provenance_complete,
+        root_identity,
+    }
+}
+
+#[tauri::command(rename = "assess_logic_mod_bundle")]
+pub(crate) fn assess_logic_mod_bundle_command<R: Runtime>(
+    app: AppHandle<R>,
+    request: AssessLogicModBundleRequest,
+) -> Result<impl Serialize, String> {
+    let scan = scan_steam_client(ScanRequest {
+        candidate_root: request.candidate_root.clone(),
+    })?;
+    let evidence = managed_anchor_evidence(&app, &request.candidate_root);
     Ok(build_plan(
         &scan.inventory,
         &request.selected_item_id,
-        &managed_refs,
+        &evidence.managed_refs,
         scan.complete,
-        provenance_complete,
+        evidence.provenance_complete,
     ))
 }
 

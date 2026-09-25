@@ -458,11 +458,10 @@ fn legacy_artifact(path: &Path, record: LegacyBatchRecordV1) -> Result<LegacyArt
         record,
         path: path.to_path_buf(),
         sha256: hex_digest(&digest),
-        filesystem_identity: if cfg!(windows) {
-            transaction::identity_string(&identity)
-        } else {
-            String::new()
-        },
+        #[cfg(windows)]
+        filesystem_identity: transaction::identity_string(&identity),
+        #[cfg(not(windows))]
+        filesystem_identity: identity,
         size: metadata.len(),
     })
 }

@@ -1235,6 +1235,21 @@ pub(crate) fn open_relative_regular(
     ))
 }
 
+#[cfg(not(windows))]
+pub(crate) fn rename_held_source_no_replace(
+    source: &File,
+    paks_directory: &File,
+    destination_name: &str,
+) -> io::Result<()> {
+    // Handle-relative no-replace rename is a Windows-only primitive. Other
+    // hosts fail closed so no path-based fallback can be used by accident.
+    let _ = (source, paks_directory, destination_name);
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "handle-relative rename is Windows-only",
+    ))
+}
+
 #[cfg(windows)]
 pub(crate) fn rename_held_source_no_replace(
     source: &File,

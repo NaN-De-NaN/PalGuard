@@ -1,3 +1,4 @@
+mod app_metadata;
 mod inventory;
 mod logic_mod_bundle;
 mod logic_mod_install;
@@ -17,6 +18,7 @@ mod palschema_transaction;
 mod prerequisite;
 mod transaction;
 mod ue4ss_management;
+mod whole_mod;
 
 #[cfg(windows)]
 use serde::de::{MapAccess, SeqAccess, Visitor};
@@ -3237,6 +3239,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             scan_steam_client_command,
             logic_mod_bundle::assess_logic_mod_bundle_command,
+            whole_mod::prepare_whole_mod_registration_command,
+            whole_mod::register_whole_mod_bundle_command,
+            whole_mod::list_whole_mod_bundles_command,
+            whole_mod::unregister_whole_mod_bundle_command,
             observe_ue4ss_runtime_evidence_command,
             check_prerequisite_versions_command,
             assess_ue4ss_management_command,

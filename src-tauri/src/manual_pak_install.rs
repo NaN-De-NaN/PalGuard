@@ -1693,6 +1693,7 @@ mod tests {
         assert!(valid_record_shape(&record));
     }
 
+    #[cfg(windows)]
     #[test]
     fn recovery_requires_persisted_identity_and_expected_leaf() {
         let record = InstallRecord {
