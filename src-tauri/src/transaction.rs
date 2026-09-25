@@ -1819,6 +1819,25 @@ fn sha256_open_file(file: &mut File) -> io::Result<[u8; 32]> {
 /// Read and hash one already-authorized regular file without following a
 /// reparse link.  This is intentionally a small read-only adapter around the
 /// transaction file primitive; callers do not receive write authority.
+/// Read at most `max_bytes` from one regular file opened without following a
+/// final reparse point. Oversized files are rejected rather than truncated.
+pub(crate) fn read_only_bounded(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
+    let leaf = fs::symlink_metadata(path)?;
+    if metadata_reparse(&leaf) || !leaf.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "unsafe file"));
+    }
+    let file = open_locked_regular(path, false)?;
+    if file.metadata()?.len() > max_bytes {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "file too large"));
+    }
+    let mut bytes = Vec::new();
+    file.take(max_bytes + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "file too large"));
+    }
+    Ok(bytes)
+}
+
 pub(crate) fn read_only_file_digest(path: &Path) -> io::Result<(u64, String)> {
     let mut file = open_locked_regular(path, false)?;
     let size = file.metadata()?.len();

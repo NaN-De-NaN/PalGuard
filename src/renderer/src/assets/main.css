@@ -247,3 +247,9 @@ button:disabled { cursor: not-allowed; }
 .profile-draft code, .profile-plan code { color: #b9e5f5; font-size: .7rem; overflow-wrap: anywhere; }
 .profile-changes { width: 100%; border-collapse: collapse; font-size: .75rem; }
 .profile-changes th, .profile-changes td { border-bottom: 1px solid #29445d; padding: 5px 6px; text-align: left; vertical-align: top; }
+.workshop-panel { display: grid; gap: 10px; margin: 18px 0; color: #d3e0eb; font-size: .8rem; line-height: 1.5; }
+.workshop-result { display: grid; gap: 8px; }
+.workshop-package { display: grid; gap: 5px; border-left: 3px solid #6bbfd8; padding: 10px 13px; background: rgba(13, 28, 45, .75); }
+.workshop-package h4 { color: #eaf4fb; font-size: .88rem; }
+.workshop-package code { color: #b9e5f5; font-size: .7rem; overflow-wrap: anywhere; }
+.workshop-package ul, .workshop-result > ul { display: grid; gap: 4px; margin: 0; padding-left: 18px; }

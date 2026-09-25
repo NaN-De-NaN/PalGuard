@@ -63,6 +63,7 @@ import {
 } from './logicModBundleContract.ts'
 import { WholeModBundleListPanel, WholeModRegistration } from './components/WholeModPanel.tsx'
 import { ProfilePanel } from './components/ProfilePanel.tsx'
+import { WorkshopPanel } from './components/WorkshopPanel.tsx'
 import {
   parseManualPakBatchInstallResponse,
   type ManualPakBatchInstallResponse
@@ -4507,6 +4508,7 @@ function App(): JSX.Element {
                   </div>
                 )}
               </section>
+              <WorkshopPanel key={'workshop:' + (candidateRoot ?? '')} candidateRoot={candidateRoot} />
               <ProfilePanel
                 key={'profiles:' + (candidateRoot ?? '')}
                 candidateRoot={candidateRoot}

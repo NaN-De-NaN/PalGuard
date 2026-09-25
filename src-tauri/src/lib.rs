@@ -20,12 +20,11 @@ mod profiles;
 mod transaction;
 mod ue4ss_management;
 mod whole_mod;
+mod workshop;
 
-#[cfg(windows)]
 use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
-#[cfg(windows)]
 use std::collections::HashSet;
 use std::fs;
 use std::fs::OpenOptions;
@@ -546,10 +545,8 @@ struct NativeErrorBody {
     code: String,
 }
 
-#[cfg(windows)]
-struct NoDuplicateJsonKeys;
+pub(crate) struct NoDuplicateJsonKeys;
 
-#[cfg(windows)]
 impl<'de> Deserialize<'de> for NoDuplicateJsonKeys {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -559,10 +556,8 @@ impl<'de> Deserialize<'de> for NoDuplicateJsonKeys {
     }
 }
 
-#[cfg(windows)]
 struct NoDuplicateJsonKeysVisitor;
 
-#[cfg(windows)]
 impl<'de> Visitor<'de> for NoDuplicateJsonKeysVisitor {
     type Value = NoDuplicateJsonKeys;
 
@@ -3248,6 +3243,7 @@ pub fn run() {
             profiles::save_profile_command,
             profiles::delete_profile_command,
             profiles::plan_profile_command,
+            workshop::correlate_workshop_command,
             observe_ue4ss_runtime_evidence_command,
             check_prerequisite_versions_command,
             assess_ue4ss_management_command,
