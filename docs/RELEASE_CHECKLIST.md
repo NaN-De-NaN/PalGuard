@@ -128,6 +128,7 @@ Human Review:
 
 Press "mods.txtを確認".
 Human Review:
+- Launch Palworld once, then quit it before checking, so `UE4SS.log` records the mods.txt that UE4SS actually used. Without that evidence the status stays 読み取りのみ (for example 「UE4SS.logがありません」 or 「使われたmods.txtを特定できません」); that is the expected fail-closed result.
 - The status is 管理できます only if exactly one mods.txt is authoritative. Otherwise it is 読み取りのみ, with a reason (ControllingModsTxt, multiple Mods folders, official-loader UE4SS, duplicates, etc.).
 - Built-ins and Keybinds are labeled fixed. Mods with enabled.txt are labeled as bypassing mods.txt.
 - Reorder two mods and press "読み込み順をPreview": before/after order and the backup target are shown. **Do not press 承認して…** on the real client.

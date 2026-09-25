@@ -350,11 +350,145 @@ pub(crate) fn settings_blockers(settings: &str) -> Vec<String> {
         if key == "modsfolderpaths" {
             blockers.push("MULTIPLE_MODS_DIRECTORIES".to_owned());
         }
+        // Upstream `Overrides.ModsFolderPath` replaces the default Mods folder.
+        if key == "modsfolderpath" && !value.trim().is_empty() {
+            blockers.push("MODS_FOLDER_PATH_REDIRECT".to_owned());
+        }
         let _ = &section;
     }
     blockers.sort();
     blockers.dedup();
     blockers
+}
+
+const MAX_LOG_BYTES: u64 = 16 * 1024 * 1024;
+
+fn normalize_logged_path(path: &str) -> String {
+    let trimmed = path.trim();
+    let without_prefix = trimmed.strip_prefix("\\\\?\\").unwrap_or(trimmed);
+    let mut normalized = without_prefix.replace('/', "\\").to_ascii_lowercase();
+    while normalized.contains("\\\\") {
+        normalized = normalized.replace("\\\\", "\\");
+    }
+    normalized.trim_end_matches('\\').to_owned()
+}
+
+/// Strip an optional leading `[timestamp] ` that UE4SS output devices add.
+fn strip_timestamp(line: &str) -> &str {
+    let trimmed = line.trim_start();
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        if let Some((stamp, tail)) = rest.split_once("] ") {
+            if !stamp.is_empty()
+                && stamp.bytes().all(|b| {
+                    b.is_ascii_digit() || matches!(b, b':' | b'.' | b'-' | b' ' | b'/' | b'T')
+                })
+                && stamp.contains(':')
+            {
+                return tail;
+            }
+        }
+    }
+    trimmed
+}
+
+/// Positive runtime evidence from the most recent UE4SS run (UE4SS.log is
+/// recreated on every launch). Upstream logs the `UE4SS_MODS_PATHS` override
+/// (read with getenv inside the game process), every configured mods
+/// directory, a controlling mods.txt, and each parsed mods.txt path. PalGuard
+/// only treats a mods.txt as authoritative when that run used exactly it.
+pub(crate) fn runtime_log_blockers(
+    log: &str,
+    expected_mods_dir: &str,
+    expected_mods_txt: &str,
+) -> Vec<String> {
+    let expected_dir = normalize_logged_path(expected_mods_dir);
+    let expected_txt = normalize_logged_path(expected_mods_txt);
+    let mut blockers = Vec::new();
+    let mut directories = Vec::new();
+    let mut parsed = Vec::new();
+    let mut saw_directory_header = false;
+    let mut in_directories = false;
+    for raw in log.lines() {
+        let line = strip_timestamp(raw);
+        if line.contains("Environment variable 'UE4SS_MODS_PATHS' present") {
+            blockers.push("UE4SS_MODS_PATHS_ACTIVE_IN_LAST_RUN".to_owned());
+        }
+        if line.contains("Using controlling mods.txt from:") {
+            blockers.push("CONTROLLING_MODS_TXT_REDIRECT".to_owned());
+        }
+        if line.trim() == "mods directories:" {
+            saw_directory_header = true;
+            in_directories = true;
+            continue;
+        }
+        if in_directories {
+            let entry = line.trim();
+            match entry
+                .strip_prefix('[')
+                .and_then(|rest| rest.split_once("] "))
+            {
+                Some((index, path))
+                    if !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()) =>
+                {
+                    directories.push(normalize_logged_path(path));
+                    continue;
+                }
+                _ => in_directories = false,
+            }
+        }
+        if let Some(rest) = line
+            .split_once("Starting mods (from mods.txt (")
+            .map(|(_, rest)| rest)
+        {
+            match rest.rsplit_once(") load order)") {
+                Some((path, _)) => parsed.push(normalize_logged_path(path)),
+                None => blockers.push("UE4SS_LOG_EVIDENCE_INCOMPLETE".to_owned()),
+            }
+        }
+    }
+    if !saw_directory_header || parsed.is_empty() {
+        blockers.push("UE4SS_LOG_EVIDENCE_INCOMPLETE".to_owned());
+    }
+    if saw_directory_header && directories.len() != 1 {
+        blockers.push("MULTIPLE_MODS_DIRECTORIES_IN_LAST_RUN".to_owned());
+    } else if directories.first().is_some_and(|dir| dir != &expected_dir) {
+        blockers.push("LAST_RUN_MODS_DIRECTORY_MISMATCH".to_owned());
+    }
+    if parsed.iter().any(|path| path != &expected_txt) {
+        blockers.push("LAST_RUN_MODS_TXT_MISMATCH".to_owned());
+    }
+    blockers.sort();
+    blockers.dedup();
+    blockers
+}
+
+fn read_log_text(path: &Path) -> Result<String, String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| "UE4SS_LOG_UNREADABLE".to_string())?;
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() && !is_link(&metadata) => {}
+        Ok(_) => return Err("UE4SS_LOG_UNREADABLE".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err("UE4SS_LOG_MISSING".into())
+        }
+        Err(_) => return Err("UE4SS_LOG_UNREADABLE".into()),
+    }
+    let _lock = crate::transaction::lock_directories(&[parent])
+        .map_err(|_| "UE4SS_LOG_UNREADABLE".to_string())?;
+    let bytes = crate::transaction::read_only_bounded(path, MAX_LOG_BYTES)
+        .map_err(|_| "UE4SS_LOG_UNREADABLE".to_string())?;
+    Ok(match bytes.strip_prefix(b"\xFF\xFE") {
+        Some(utf16) => {
+            let units = utf16
+                .chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .collect::<Vec<_>>();
+            String::from_utf16_lossy(&units)
+        }
+        None => String::from_utf8_lossy(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes))
+            .into_owned(),
+    })
 }
 
 fn list_mod_dirs(mods_dir: &Path) -> Result<BTreeMap<String, ModDirectory>, String> {
@@ -458,16 +592,43 @@ pub(crate) fn resolve(
     }
     let ue4ss_root =
         root.join(crate::app_metadata::safe_relative(&ue4ss_root_ref).map_err(|e| vec![e])?);
-    match crate::config_edit::read_config(&ue4ss_root.join("UE4SS-settings.ini")) {
-        Ok(bytes) => {
-            let text = String::from_utf8_lossy(&bytes);
-            blockers.extend(settings_blockers(&text));
+    // Upstream may load settings from the root or the legacy game-executable
+    // directory; every candidate that exists must be free of redirects.
+    let legacy_root = root.join("Pal").join("Binaries").join("Win64");
+    let mut settings_candidates = vec![ue4ss_root.join("UE4SS-settings.ini")];
+    if legacy_root != ue4ss_root {
+        settings_candidates.push(legacy_root.join("UE4SS-settings.ini"));
+    }
+    for settings in settings_candidates {
+        match crate::config_edit::read_config(&settings) {
+            Ok(bytes) => {
+                let text = String::from_utf8_lossy(&bytes);
+                blockers.extend(settings_blockers(&text));
+            }
+            Err(code) if code == "CONFIG_MISSING" => {}
+            Err(code) => blockers.push(format!("UE4SS_SETTINGS_{code}")),
         }
-        Err(code) if code == "CONFIG_MISSING" => {}
-        Err(code) => blockers.push(format!("UE4SS_SETTINGS_{code}")),
+    }
+    // A `<UE4SS root>\<game root folder name>` directory becomes the upstream
+    // working directory (and therefore the Mods and log location).
+    if let Some(game_folder) = root.file_name() {
+        if exists_no_follow(&ue4ss_root.join(game_folder)) {
+            blockers.push("UE4SS_WORKING_DIRECTORY_REDIRECT".to_owned());
+        }
     }
     let mods_txt_ref = format!("{ue4ss_root_ref}\\Mods\\mods.txt");
     let mods_dir: PathBuf = ue4ss_root.join("Mods");
+    // The game's own environment (UE4SS_MODS_PATHS) and launch setup cannot be
+    // observed from PalGuard's process, so authority requires positive evidence
+    // that the most recent actual run parsed exactly this mods.txt.
+    match read_log_text(&ue4ss_root.join("UE4SS.log")) {
+        Ok(log) => blockers.extend(runtime_log_blockers(
+            &log,
+            &mods_dir.display().to_string(),
+            &mods_dir.join("mods.txt").display().to_string(),
+        )),
+        Err(code) => blockers.push(code),
+    }
     let bytes = match crate::config_edit::read_config(&mods_dir.join("mods.txt")) {
         Ok(bytes) => Some(bytes),
         Err(code) => {
@@ -1175,7 +1336,48 @@ mod tests {
     }
 
     #[test]
+    fn runtime_log_is_required_positive_evidence() {
+        let dir = "C:\\P\\Pal\\Binaries\\Win64\\ue4ss\\Mods";
+        let txt = "C:\\P\\Pal\\Binaries\\Win64\\ue4ss\\Mods\\mods.txt";
+        let good = format!("mods directories: \n[0] {dir}\n\nStarting mods (from mods.txt ({txt}) load order)...\n");
+        assert!(runtime_log_blockers(&good, dir, txt).is_empty());
+        // Case, separators, and the long-path prefix are normalized.
+        let variant = "[09:00:00] mods directories: \n[09:00:00] [0] \\\\?\\c:/p/pal/binaries/win64/ue4ss/mods/\n[09:00:01] Starting mods (from mods.txt (c:/P/Pal/Binaries/Win64/ue4ss/Mods/mods.txt) load order)...\n";
+        assert!(
+            runtime_log_blockers(variant, dir, txt).is_empty(),
+            "{:?}",
+            runtime_log_blockers(variant, dir, txt)
+        );
+        let env = format!("Environment variable 'UE4SS_MODS_PATHS' present, adding 'Mods' path overrides: D:\\X\n{good}");
+        assert!(runtime_log_blockers(&env, dir, txt)
+            .contains(&"UE4SS_MODS_PATHS_ACTIVE_IN_LAST_RUN".to_owned()));
+        let two = format!("mods directories: \n[0] {dir}\n[1] D:\\Shared\\Mods\n\nStarting mods (from mods.txt ({txt}) load order)...\n");
+        assert!(runtime_log_blockers(&two, dir, txt)
+            .contains(&"MULTIPLE_MODS_DIRECTORIES_IN_LAST_RUN".to_owned()));
+        let other = "mods directories: \n[0] D:\\Other\\Mods\n\nStarting mods (from mods.txt (D:\\Other\\Mods\\mods.txt) load order)...\n";
+        let blockers = runtime_log_blockers(other, dir, txt);
+        assert!(blockers.contains(&"LAST_RUN_MODS_DIRECTORY_MISMATCH".to_owned()));
+        assert!(blockers.contains(&"LAST_RUN_MODS_TXT_MISMATCH".to_owned()));
+        let controlling = format!("{good}Using controlling mods.txt from: D:\\List\\mods.txt\n");
+        assert!(runtime_log_blockers(&controlling, dir, txt)
+            .contains(&"CONTROLLING_MODS_TXT_REDIRECT".to_owned()));
+        // Builds that do not log the parsed path give no proof.
+        let old_format = format!(
+            "mods directories: \n[0] {dir}\n\nStarting mods (from mods.txt load order)...\n"
+        );
+        assert!(runtime_log_blockers(&old_format, dir, txt)
+            .contains(&"UE4SS_LOG_EVIDENCE_INCOMPLETE".to_owned()));
+        assert!(runtime_log_blockers("", dir, txt)
+            .contains(&"UE4SS_LOG_EVIDENCE_INCOMPLETE".to_owned()));
+    }
+
+    #[test]
     fn settings_redirects_block_single_file_authority() {
+        assert_eq!(
+            settings_blockers("[Overrides]\nModsFolderPath = D:/Elsewhere\n"),
+            vec!["MODS_FOLDER_PATH_REDIRECT"]
+        );
+        assert!(settings_blockers("[Overrides]\nModsFolderPath =\n").is_empty());
         assert!(settings_blockers("[Overrides]\nControllingModsTxt =\n").is_empty());
         assert_eq!(
             settings_blockers("[Overrides]\nControllingModsTxt = ../x/mods.txt\n"),
@@ -1201,7 +1403,22 @@ mod tests {
         .unwrap();
         fs::create_dir_all(base.join("Pal/Binaries/Win64/ue4ss/Mods/Beta/dlls")).unwrap();
         fs::write(base.join("Pal/Binaries/Win64/ue4ss/Mods/mods.txt"), DEFAULT).unwrap();
+        fs::write(
+            base.join("Pal/Binaries/Win64/ue4ss/UE4SS.log"),
+            last_run_log(&base),
+        )
+        .unwrap();
         base
+    }
+
+    fn last_run_log(base: &Path) -> String {
+        let mods = base.join("Pal/Binaries/Win64/ue4ss/Mods");
+        format!(
+            "[12:00:00.001] mods directories: \n[12:00:00.002] [0] {}\n\n[12:00:01.000] Starting mods (from mods.txt ({}) load order)...\n[12:00:02.000] Starting mods (from mods.txt ({}) load order)...\n",
+            mods.display(),
+            mods.join("mods.txt").display(),
+            mods.join("mods.txt").display()
+        )
     }
 
     fn ue4ss_inventory() -> InventoryResult {
@@ -1254,6 +1471,34 @@ mod tests {
         )
         .is_err());
 
+        let log = root.join("Pal/Binaries/Win64/ue4ss/UE4SS.log");
+        fs::remove_file(&log).unwrap();
+        assert!(resolve(&root, &ue4ss_inventory(), false)
+            .unwrap_err()
+            .contains(&"UE4SS_LOG_MISSING".to_owned()));
+        fs::write(&log, "mods directories: \n[0] D:\\Other\\Mods\n\nStarting mods (from mods.txt (D:\\Other\\Mods\\mods.txt) load order)...\n").unwrap();
+        assert!(resolve(&root, &ue4ss_inventory(), false)
+            .unwrap_err()
+            .contains(&"LAST_RUN_MODS_TXT_MISMATCH".to_owned()));
+        fs::write(&log, last_run_log(&root)).unwrap();
+        let game_dir = root
+            .join("Pal/Binaries/Win64/ue4ss")
+            .join(root.file_name().unwrap());
+        fs::create_dir_all(&game_dir).unwrap();
+        assert!(resolve(&root, &ue4ss_inventory(), false)
+            .unwrap_err()
+            .contains(&"UE4SS_WORKING_DIRECTORY_REDIRECT".to_owned()));
+        fs::remove_dir_all(&game_dir).unwrap();
+        fs::write(
+            root.join("Pal/Binaries/Win64/UE4SS-settings.ini"),
+            "[Overrides]\nModsFolderPath = D:/X\n",
+        )
+        .unwrap();
+        assert!(resolve(&root, &ue4ss_inventory(), false)
+            .unwrap_err()
+            .contains(&"MODS_FOLDER_PATH_REDIRECT".to_owned()));
+        fs::remove_file(root.join("Pal/Binaries/Win64/UE4SS-settings.ini")).unwrap();
+        assert!(resolve(&root, &ue4ss_inventory(), false).is_ok());
         assert!(resolve(&root, &ue4ss_inventory(), true)
             .unwrap_err()
             .contains(&"UE4SS_MODS_PATHS_ENVIRONMENT_SET".to_owned()));

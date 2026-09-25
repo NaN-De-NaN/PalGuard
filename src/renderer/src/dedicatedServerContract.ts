@@ -26,7 +26,11 @@ export interface ServerReport {
     readonly issues: readonly string[]
   } | null
   readonly workshopSource: string | null
-  readonly workshopSourceKind: 'DEFAULT_MODS_WORKSHOP' | 'CONFIGURED_WORKSHOP_ROOT_DIR' | null
+  readonly workshopSourceKind:
+    | 'DEFAULT_MODS_WORKSHOP'
+    | 'CONFIGURED_WORKSHOP_ROOT_DIR_IN_SERVER_ROOT'
+    | 'CONFIGURED_WORKSHOP_ROOT_DIR_STEAM_LIBRARY'
+    | null
   readonly packages: readonly ServerPackage[]
   readonly activeWithoutPackage: readonly string[]
   readonly officialUe4ssPresent: boolean
@@ -169,7 +173,8 @@ export function parseServerReport(value: unknown): ServerReport {
         ? null
         : oneOf(record.workshopSourceKind, [
             'DEFAULT_MODS_WORKSHOP',
-            'CONFIGURED_WORKSHOP_ROOT_DIR'
+            'CONFIGURED_WORKSHOP_ROOT_DIR_IN_SERVER_ROOT',
+            'CONFIGURED_WORKSHOP_ROOT_DIR_STEAM_LIBRARY'
           ] as const),
     packages: record.packages.map(serverPackage),
     activeWithoutPackage: texts(record.activeWithoutPackage),
@@ -232,6 +237,8 @@ export function serverLabel(code: string): string {
     SETTINGS_SECTION_DUPLICATE: '[PalModSettings]セクションが複数あります。',
     SETTING_DUPLICATE: '同じ設定が複数行あり、どちらが使われるか判断できません。',
     ACTIVE_MOD_LIST_DUPLICATE: 'ActiveModListに同じMODが複数あります。',
+    EXTERNAL_WORKSHOP_ROOT_REQUIRES_EXPLICIT_APPROVAL:
+      'WorkshopRootDirがサーバーフォルダ（または同じSteamライブラリのWorkshop）の外を指しています。設定値だけを根拠に外部フォルダは読みません。',
     WORKSHOP_ROOT_DIR_UNSUPPORTED: 'WorkshopRootDirの値を安全に扱えません。',
     WORKSHOP_SOURCE_NOT_FOUND: 'Workshopフォルダが見つかりません。',
     LAUNCH_OPTIONS_NOT_OBSERVED:

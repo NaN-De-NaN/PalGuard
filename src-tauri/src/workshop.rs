@@ -365,7 +365,7 @@ fn is_link_or_reparse(metadata: &fs::Metadata) -> bool {
 }
 
 /// `<library>\steamapps\common\Palworld` -> `<library>\steamapps\workshop\content\1623730`.
-fn workshop_scope(candidate_root: &Path) -> Option<PathBuf> {
+pub(crate) fn workshop_scope(candidate_root: &Path) -> Option<PathBuf> {
     let common = candidate_root.parent()?;
     let steamapps = common.parent()?;
     let named = |path: &Path, expected: &str| {

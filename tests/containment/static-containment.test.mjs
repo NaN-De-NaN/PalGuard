@@ -295,6 +295,13 @@ test('1.0 Whole-MOD, profile, and Workshop surfaces never mutate MOD or Steam co
   assert.doesNotMatch(server, /(?:fs::write|File::create|remove_file|remove_dir|fs::rename|Command::new|std::process)/)
   assert.match(server, /config_edit::apply/)
   assert.match(server, /SAVE_DATA/)
+  // A WorkshopRootDir string is never read authority outside approved roots.
+  assert.match(server, /EXTERNAL_WORKSHOP_ROOT_REQUIRES_EXPLICIT_APPROVAL/)
+  // mods.txt authority needs last-run UE4SS.log evidence, not PalGuard's env.
+  const modsTxt = runtime('src-tauri/src/ue4ss_mods_txt.rs')
+  assert.match(modsTxt, /runtime_log_blockers\(/)
+  assert.match(modsTxt, /UE4SS_LOG_EVIDENCE_INCOMPLETE/)
+  assert.match(modsTxt, /MODS_FOLDER_PATH_REDIRECT/)
   const configEdit = runtime('src-tauri/src/config_edit.rs')
   assert.doesNotMatch(configEdit, /(?:remove_dir|Command::new|std::process)/)
   // The only removals are this operation's own temp/next files.

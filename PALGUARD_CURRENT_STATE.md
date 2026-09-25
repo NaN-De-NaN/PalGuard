@@ -52,10 +52,10 @@ Audit (extended scope):
 - HIGH 0
 - MEDIUM 3 fixed: parent-directory hold during config replace; whitespace-only mods.txt lines treated as ignored (upstream parity); drive-root `WorkshopRootDir` rejected.
 - Also fixed during implementation: the DLL companion shape match; lifecycle defaults replaced with explicit blockers.
-- LOW deferred:
-  - a linked PAK recovery in an unexpected state stays blocked until manual review (no in-app acknowledge);
-  - a configured absolute `WorkshopRootDir` is read (bounded, read-only);
-  - the `UE4SS_MODS_PATHS` check uses PalGuard's own environment.
+- LOW deferred: a linked PAK recovery in an unexpected state stays blocked until manual review (no in-app acknowledge).
+- Follow-up safety-boundary review (2026-09-25), both fixed:
+  - `WorkshopRootDir` (untrusted config) is read only inside the selected server root or at the Workshop scope of its own Steam library; otherwise `EXTERNAL_WORKSHOP_ROOT_REQUIRES_EXPLICIT_APPROVAL`, and nothing is read.
+  - mods.txt authority requires last-run `UE4SS.log` evidence: exactly one mods directory equal to this `Mods`, no `UE4SS_MODS_PATHS` line, no controlling mods.txt, only this mods.txt parsed. `ModsFolderPath` and game-specific working-directory redirects also block. PalGuard's own environment is no longer treated as proof. Residual: a launch environment changed after the last run is undetectable locally.
 
 Windows remaining: docs/RELEASE_CHECKLIST.md (steps 1–12 plus 11a–11g; the synthetic dedicated-server fixture Apply is the only write).
 

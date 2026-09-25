@@ -326,36 +326,57 @@ fn list_names(dir: &Path, limit: usize) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
+fn normal_components(path: &Path) -> Option<Vec<String>> {
+    let mut parts = Vec::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::Prefix(prefix) => {
+                parts.push(prefix.as_os_str().to_string_lossy().to_ascii_lowercase())
+            }
+            std::path::Component::RootDir => {}
+            std::path::Component::Normal(part) => {
+                parts.push(part.to_string_lossy().to_ascii_lowercase())
+            }
+            std::path::Component::CurDir | std::path::Component::ParentDir => return None,
+        }
+    }
+    Some(parts)
+}
+
+/// The config string is untrusted and never an authority by itself. A
+/// configured `WorkshopRootDir` is readable only when it is inside the
+/// explicitly selected server root, or exactly the Workshop scope of the Steam
+/// library that contains that root (`steamapps\workshop\content\1623730`).
+/// Anything else needs a separately approved root and is blocked here.
 fn workshop_source(
     root: &Path,
     summary: &SettingsSummary,
 ) -> Result<(PathBuf, &'static str), String> {
-    match summary
+    let Some(configured) = summary
         .workshop_root_dir
         .as_deref()
+        .map(str::trim)
         .filter(|value| !value.is_empty())
-    {
-        None => Ok((root.join("Mods").join("Workshop"), "DEFAULT_MODS_WORKSHOP")),
-        Some(configured) => {
-            let path = PathBuf::from(configured);
-            let saved = configured.to_ascii_lowercase().replace('/', "\\");
-            // A drive root (or near-root) is never treated as a Workshop folder.
-            let normal_components = path
-                .components()
-                .filter(|c| matches!(c, std::path::Component::Normal(_)))
-                .count();
-            if !path.is_absolute()
-                || normal_components < 2
-                || path
-                    .components()
-                    .any(|c| matches!(c, std::path::Component::ParentDir))
-                || saved.contains("\\pal\\saved")
-            {
-                return Err("WORKSHOP_ROOT_DIR_UNSUPPORTED".into());
-            }
-            Ok((path, "CONFIGURED_WORKSHOP_ROOT_DIR"))
-        }
+    else {
+        return Ok((root.join("Mods").join("Workshop"), "DEFAULT_MODS_WORKSHOP"));
+    };
+    let path = PathBuf::from(configured);
+    let lowered = configured.to_ascii_lowercase().replace('/', "\\");
+    if !path.is_absolute() || lowered.contains("\\pal\\saved") {
+        return Err("WORKSHOP_ROOT_DIR_UNSUPPORTED".into());
     }
+    let (Some(target), Some(server)) = (normal_components(&path), normal_components(root)) else {
+        return Err("WORKSHOP_ROOT_DIR_UNSUPPORTED".into());
+    };
+    if target.len() > server.len() && target.starts_with(&server) {
+        return Ok((path, "CONFIGURED_WORKSHOP_ROOT_DIR_IN_SERVER_ROOT"));
+    }
+    let library_scope =
+        crate::workshop::workshop_scope(root).and_then(|scope| normal_components(&scope));
+    if library_scope.as_ref() == Some(&target) {
+        return Ok((path, "CONFIGURED_WORKSHOP_ROOT_DIR_STEAM_LIBRARY"));
+    }
+    Err("EXTERNAL_WORKSHOP_ROOT_REQUIRES_EXPLICIT_APPROVAL".into())
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -985,7 +1006,7 @@ mod tests {
         };
         assert_eq!(
             workshop_source(&root, &drive_root).unwrap_err(),
-            "WORKSHOP_ROOT_DIR_UNSUPPORTED"
+            "EXTERNAL_WORKSHOP_ROOT_REQUIRES_EXPLICIT_APPROVAL"
         );
         let saved = SettingsSummary {
             workshop_root_dir: Some(if cfg!(windows) {
@@ -997,6 +1018,90 @@ mod tests {
         };
         assert!(workshop_source(&root, &saved).is_err());
         let _ = fs::remove_dir_all(root);
+    }
+
+    fn with_dir(value: &str) -> SettingsSummary {
+        SettingsSummary {
+            global_enable: None,
+            workshop_root_dir: Some(value.into()),
+            active_mod_list: Vec::new(),
+            issues: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn workshop_root_dir_is_limited_to_approved_roots() {
+        let base = std::env::temp_dir().join(format!(
+            "palguard-server-wsroot-{}",
+            crate::config_edit::new_operation_id("t")
+        ));
+        let root = base.join("steamapps").join("common").join("PalServer");
+        fs::create_dir_all(root.join("Mods").join("Custom")).unwrap();
+        fs::write(root.join("PalServer.exe"), b"exe").unwrap();
+        // Inside the selected server root.
+        let inside = root.join("Mods").join("Custom");
+        assert_eq!(
+            workshop_source(&root, &with_dir(&inside.display().to_string()))
+                .unwrap()
+                .1,
+            "CONFIGURED_WORKSHOP_ROOT_DIR_IN_SERVER_ROOT"
+        );
+        // Exactly the Workshop scope of the containing Steam library.
+        let library = base
+            .join("steamapps")
+            .join("workshop")
+            .join("content")
+            .join("1623730");
+        assert_eq!(
+            workshop_source(&root, &with_dir(&library.display().to_string()))
+                .unwrap()
+                .1,
+            "CONFIGURED_WORKSHOP_ROOT_DIR_STEAM_LIBRARY"
+        );
+        // Anything else is not readable from a config string alone.
+        for outside in [
+            base.join("steamapps").join("workshop").join("content"),
+            base.join("steamapps")
+                .join("common")
+                .join("PalServer2")
+                .join("x"),
+            base.join("elsewhere"),
+            root.clone(),
+        ] {
+            assert_eq!(
+                workshop_source(&root, &with_dir(&outside.display().to_string())).unwrap_err(),
+                "EXTERNAL_WORKSHOP_ROOT_REQUIRES_EXPLICIT_APPROVAL",
+                "{}",
+                outside.display()
+            );
+        }
+        let traversal = format!("{}/Mods/../../../elsewhere", root.display());
+        assert!(workshop_source(&root, &with_dir(&traversal)).is_err());
+        assert!(workshop_source(&root, &with_dir("relative/dir")).is_err());
+        // A link inside the server root that escapes it is not followed.
+        #[cfg(unix)]
+        {
+            let outside = base.join("outside");
+            fs::create_dir_all(outside.join("Pkg")).unwrap();
+            fs::write(
+                outside.join("Pkg").join("Info.json"),
+                br#"{"PackageName":"Leak","InstallRule":[{"Type":"Lua","IsServer":true}]}"#,
+            )
+            .unwrap();
+            std::os::unix::fs::symlink(&outside, root.join("Mods").join("Linked")).unwrap();
+            fs::write(
+                root.join("Mods").join("PalModSettings.ini"),
+                format!(
+                    "[PalModSettings]\nWorkshopRootDir={}\n",
+                    root.join("Mods").join("Linked").display()
+                ),
+            )
+            .unwrap();
+            let report = report(&root);
+            assert_eq!(report.status, "BLOCKED", "{:?}", report.blockers);
+            assert!(report.packages.is_empty(), "nothing read through the link");
+        }
+        let _ = fs::remove_dir_all(base);
     }
 
     #[test]

@@ -356,6 +356,20 @@ export function wholeModReasonLabel(code: string): string {
     CONTROLLING_MODS_TXT_REDIRECT:
       'UE4SS-settings.iniのControllingModsTxtで別のmods.txtが指定されています。',
     MULTIPLE_MODS_DIRECTORIES: 'UE4SS-settings.iniで複数のModsフォルダが設定されています。',
+    UE4SS_LOG_MISSING:
+      'UE4SS.logがありません。Palworldを一度起動してUE4SSが実際に使ったmods.txtを記録してから確認してください。',
+    UE4SS_LOG_UNREADABLE: 'UE4SS.logを安全に読み取れません。',
+    UE4SS_LOG_EVIDENCE_INCOMPLETE:
+      '前回の起動記録（UE4SS.log）から、使われたmods.txtを特定できません。',
+    UE4SS_MODS_PATHS_ACTIVE_IN_LAST_RUN: '前回の起動でUE4SS_MODS_PATHSが使われていました。',
+    MULTIPLE_MODS_DIRECTORIES_IN_LAST_RUN: '前回の起動で複数のModsフォルダが使われていました。',
+    LAST_RUN_MODS_DIRECTORY_MISMATCH:
+      '前回の起動で使われたModsフォルダが、このmods.txtのフォルダと一致しません。',
+    LAST_RUN_MODS_TXT_MISMATCH: '前回の起動で使われたmods.txtが、このmods.txtと一致しません。',
+    MODS_FOLDER_PATH_REDIRECT:
+      'UE4SS-settings.iniのModsFolderPathで別のModsフォルダが指定されています。',
+    UE4SS_WORKING_DIRECTORY_REDIRECT:
+      'UE4SSのゲーム別設定フォルダがあり、使われるModsフォルダが変わります。',
     UE4SS_MODS_PATHS_ENVIRONMENT_SET:
       '環境変数UE4SS_MODS_PATHSが設定されており、Modsフォルダを確定できません。',
     MODS_TXT_MISSING: 'mods.txtがありません（PalGuardは新規作成しません）。',
