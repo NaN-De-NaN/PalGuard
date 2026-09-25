@@ -291,6 +291,8 @@ test('1.0 renderer panels have no filesystem, shell, network, or browser-storage
     'src/renderer/src/components/WholeModPanel.tsx',
     'src/renderer/src/components/ProfilePanel.tsx',
     'src/renderer/src/components/WorkshopPanel.tsx',
+    'src/renderer/src/components/Ue4ssModsTxtPanel.tsx',
+    'src/renderer/src/ue4ssModsTxtContract.ts',
     'src/renderer/src/wholeModContract.ts',
     'src/renderer/src/profileContract.ts',
     'src/renderer/src/workshopContract.ts'

@@ -382,6 +382,15 @@ pub(crate) fn real_recovery_blocks_new_operation(state: &Path) -> bool {
             crate::logic_mod_update::has_unfinished_logic_mod_update(state),
             Ok(true) | Err(_)
         )
+        || crate::config_edit::blocks_new_operation(state)
+}
+
+/// Drop a LogicMod toggle that was prepared as part of a Whole-MOD lifecycle
+/// operation but will not be executed (no filesystem change was made).
+pub(crate) fn clear_logic_mod_toggle_pending(state: &ManualPakWriteState) {
+    if let Ok(mut pending) = state.logic_mod_toggle_pending.lock() {
+        *pending = None;
+    }
 }
 
 pub(crate) fn has_pending_operation(state: &ManualPakWriteState) -> Result<bool, String> {

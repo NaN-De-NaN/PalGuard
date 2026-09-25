@@ -655,10 +655,12 @@ pub(crate) fn has_unfinished_logic_mod_toggle(rename_state: &Path) -> Result<boo
 }
 
 fn cross_operation_blocked(rename_state: &Path) -> Result<bool, String> {
-    Ok(matches!(
-        transaction::discover_real_recovery_for_logic_mod_toggle(rename_state),
-        Ok(Some(_)) | Err(_)
-    ) || crate::ue4ss_transaction::has_unfinished_recovery(rename_state)
+    Ok(crate::config_edit::blocks_new_operation(rename_state)
+        || matches!(
+            transaction::discover_real_recovery_for_logic_mod_toggle(rename_state),
+            Ok(Some(_)) | Err(_)
+        )
+        || crate::ue4ss_transaction::has_unfinished_recovery(rename_state)
         || crate::manual_pak_batch::has_unfinished_batch(rename_state)?
         || crate::manual_pak_install::has_unfinished_install(rename_state)?
         || crate::manual_pak_uninstall::has_unfinished_uninstall(rename_state)?

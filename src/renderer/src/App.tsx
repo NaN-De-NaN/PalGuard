@@ -64,6 +64,7 @@ import {
 import { WholeModBundleListPanel, WholeModRegistration } from './components/WholeModPanel.tsx'
 import { ProfilePanel } from './components/ProfilePanel.tsx'
 import { WorkshopPanel } from './components/WorkshopPanel.tsx'
+import { Ue4ssModsTxtPanel } from './components/Ue4ssModsTxtPanel.tsx'
 import {
   parseManualPakBatchInstallResponse,
   type ManualPakBatchInstallResponse
@@ -3870,6 +3871,7 @@ function App(): JSX.Element {
                     <p>Status: {logicModUpdateRecoveryState.response.status}</p>
                   </section>
                 )}
+              <Ue4ssModsTxtPanel key={'mods-txt:' + (candidateRoot ?? '')} candidateRoot={candidateRoot} />
               <WholeModBundleListPanel key={'whole-mod-' + String(wholeModRefreshKey) + ':' + (candidateRoot ?? '')} candidateRoot={candidateRoot} />
               <section className="logic-mod-operations" aria-labelledby="logic-mod-operations-title">
                 <h3 id="logic-mod-operations-title">LogicMod PAK componentごとの操作</h3>

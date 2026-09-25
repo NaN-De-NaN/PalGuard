@@ -14,6 +14,13 @@ import {
   type WholeModRegistrationPreview,
   type WholeModRegistrationResult
 } from '../wholeModContract.ts'
+import {
+  parseWholeModLifecyclePreview,
+  parseWholeModLifecycleResult,
+  type WholeModBundle,
+  type WholeModLifecyclePreview,
+  type WholeModLifecycleResult
+} from '../wholeModContract.ts'
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -250,15 +257,16 @@ export function WholeModBundleListPanel({
                 {bundle.operations.map((operation) => (
                   <li key={operation.operation}>
                     {wholeModOperationLabel(operation.operation)}:{' '}
-                    {operation.availability === 'USE_PAK_COMPONENT_TRANSACTION'
-                      ? '利用可能（下の「LogicMod PAK componentごとの操作」でPreview → 承認して実行）'
-                      : '停止中'}
-                    <Reasons
-                      reasons={operation.reasons.filter((reason) => !reason.startsWith('ALREADY_'))}
-                    />
+                    {operation.availability === 'WHOLE_MOD_LIFECYCLE_PREVIEW'
+                      ? 'Previewで内容を確認できます'
+                      : operation.availability === 'USE_PAK_COMPONENT_TRANSACTION'
+                        ? '利用可能（下の「LogicMod PAK componentごとの操作」でPreview → 承認して実行）'
+                        : '停止中'}
+                    <Reasons reasons={operation.reasons} />
                   </li>
                 ))}
               </ul>
+              <WholeModLifecycle candidateRoot={candidateRoot} bundle={bundle} onChanged={load} />
               {confirming === bundle.bundleId ? (
                 <p>
                   管理登録を解除します。ゲームフォルダのファイルは変更されません。{' '}
@@ -310,5 +318,146 @@ export function WholeModBundleListPanel({
         </>
       )}
     </section>
+  )
+}
+
+type LifecycleState =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'busy' }
+  | { readonly kind: 'preview'; readonly preview: WholeModLifecyclePreview }
+  | { readonly kind: 'result'; readonly result: WholeModLifecycleResult }
+  | { readonly kind: 'failure'; readonly message: string }
+
+const ENTRY_STATE_LABEL: Readonly<Record<'enabled' | 'disabled' | 'absent', string>> = {
+  enabled: '有効',
+  disabled: '無効',
+  absent: '記載なし'
+}
+
+/**
+ * MOD全体の有効化/無効化: PAK切替とUE4SS mods.txtの対象行だけを1つの操作として
+ * Preview → 承認 → バックアップ → 実行 → 検証します。Lua/ネイティブのファイルは
+ * 移動・削除しません。
+ */
+function WholeModLifecycle({
+  candidateRoot,
+  bundle,
+  onChanged
+}: {
+  readonly candidateRoot: string | null
+  readonly bundle: WholeModBundle
+  readonly onChanged: () => void
+}): JSX.Element | null {
+  const [state, setState] = useState<LifecycleState>({ kind: 'idle' })
+  if (bundle.status !== 'REGISTERED') return null
+  const preview = (action: 'enable' | 'disable'): void => {
+    if (candidateRoot === null) return
+    setState({ kind: 'busy' })
+    void invoke<unknown>('prepare_whole_mod_lifecycle', {
+      request: { candidateRoot, bundleId: bundle.bundleId, action }
+    })
+      .then((raw) => setState({ kind: 'preview', preview: parseWholeModLifecyclePreview(raw) }))
+      .catch((error: unknown) => setState({ kind: 'failure', message: message(error) }))
+  }
+  return (
+    <div className="whole-mod-lifecycle">
+      <button
+        className="button button-secondary"
+        type="button"
+        disabled={state.kind === 'busy'}
+        onClick={() => preview('enable')}
+      >
+        MOD全体を有効化 Preview
+      </button>{' '}
+      <button
+        className="button button-secondary"
+        type="button"
+        disabled={state.kind === 'busy'}
+        onClick={() => preview('disable')}
+      >
+        MOD全体を無効化 Preview
+      </button>
+      {state.kind === 'busy' && <p>最新の状態を確認しています…</p>}
+      {state.kind === 'failure' && <p>確認できません: {state.message}</p>}
+      {state.kind === 'preview' && (
+        <div className="whole-mod-preview" aria-live="polite">
+          <p>
+            判定:{' '}
+            {state.preview.status === 'READY'
+              ? '実行できます'
+              : state.preview.status === 'NO_CHANGE'
+                ? '変更はありません（すでにその状態です）'
+                : '実行できません'}
+          </p>
+          {state.preview.pakAction !== null && (
+            <p>
+              PAK: <code>{state.preview.pakAction.sourceRef}</code> →{' '}
+              <code>{state.preview.pakAction.destinationRef}</code>
+            </p>
+          )}
+          {state.preview.companionActions.length > 0 && (
+            <>
+              <p>UE4SS mods.txt（{state.preview.modsTxtRef ?? '変更なし'}）:</p>
+              <ul>
+                {state.preview.companionActions.map((action) => (
+                  <li key={action.relativePath}>
+                    <code>{action.modName}</code>: {ENTRY_STATE_LABEL[action.before]} →{' '}
+                    {ENTRY_STATE_LABEL[action.after]}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          {state.preview.backupTargets.length > 0 && (
+            <p>
+              バックアップ対象:{' '}
+              {state.preview.backupTargets.map((target) => (
+                <code key={target}>{target} </code>
+              ))}
+            </p>
+          )}
+          <p>Lua/ネイティブのファイル: 移動・削除しません（mods.txtの行だけを変更）</p>
+          <Reasons reasons={state.preview.blockers} />
+          {state.preview.status === 'READY' && state.preview.approvalDigest !== null && (
+            <button
+              className="button button-primary"
+              type="button"
+              onClick={() => {
+                const approvalDigest = state.preview.approvalDigest
+                const action = state.preview.action
+                setState({ kind: 'busy' })
+                void invoke<unknown>('execute_whole_mod_lifecycle', {
+                  request: { candidateRoot, bundleId: bundle.bundleId, action, approvalDigest }
+                })
+                  .then((raw) => {
+                    setState({ kind: 'result', result: parseWholeModLifecycleResult(raw) })
+                    onChanged()
+                  })
+                  .catch((error: unknown) => setState({ kind: 'failure', message: message(error) }))
+              }}
+            >
+              承認して実行する（Palworldは終了しておいてください）
+            </button>
+          )}
+        </div>
+      )}
+      {state.kind === 'result' && (
+        <div className="whole-mod-preview" aria-live="polite">
+          <p>
+            結果:{' '}
+            {
+              {
+                COMMITTED: '完了しました。Palworldの次回起動から反映されます。',
+                ROLLED_BACK: '失敗したため元に戻しました。',
+                RECOVERY_REQUIRED:
+                  '状態を確定できません。「未完了の設定変更」から復旧してください。',
+                BLOCKED: '実行できませんでした。'
+              }[state.result.status]
+            }
+          </p>
+          <Reasons reasons={state.result.blockers} />
+        </div>
+      )}
+    </div>
   )
 }

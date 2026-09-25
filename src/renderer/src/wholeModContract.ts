@@ -26,7 +26,7 @@ export interface WholeModRegistrationResult {
 
 export interface WholeModOperation {
   readonly operation: 'enable' | 'disable' | 'update' | 'uninstall'
-  readonly availability: 'USE_PAK_COMPONENT_TRANSACTION' | 'BLOCKED'
+  readonly availability: 'USE_PAK_COMPONENT_TRANSACTION' | 'WHOLE_MOD_LIFECYCLE_PREVIEW' | 'BLOCKED'
   readonly reasons: readonly string[]
 }
 
@@ -153,7 +153,11 @@ function operation(value: unknown): WholeModOperation {
   exactKeys(record, ['operation', 'availability', 'reasons'])
   return {
     operation: oneOf(record.operation, ['enable', 'disable', 'update', 'uninstall'] as const),
-    availability: oneOf(record.availability, ['USE_PAK_COMPONENT_TRANSACTION', 'BLOCKED'] as const),
+    availability: oneOf(record.availability, [
+      'USE_PAK_COMPONENT_TRANSACTION',
+      'WHOLE_MOD_LIFECYCLE_PREVIEW',
+      'BLOCKED'
+    ] as const),
     reasons: texts(record.reasons)
   }
 }
@@ -205,6 +209,114 @@ export function parseWholeModBundleList(value: unknown): WholeModBundleList {
   }
 }
 
+export interface WholeModLifecyclePreview {
+  readonly status: 'READY' | 'NO_CHANGE' | 'BLOCKED'
+  readonly blockers: readonly string[]
+  readonly action: 'enable' | 'disable'
+  readonly pakAction: {
+    readonly kind: 'LOGIC_MOD_PAK_ENABLE' | 'LOGIC_MOD_PAK_DISABLE'
+    readonly sourceRef: string
+    readonly destinationRef: string
+  } | null
+  readonly companionActions: readonly {
+    readonly relativePath: string
+    readonly role: string
+    readonly modName: string
+    readonly before: 'enabled' | 'disabled' | 'absent'
+    readonly after: 'enabled' | 'disabled' | 'absent'
+  }[]
+  readonly modsTxtRef: string | null
+  readonly backupTargets: readonly string[]
+  readonly fileDeletion: 'NEVER'
+  readonly approvalDigest: string | null
+  readonly restartRequired: boolean
+}
+
+export interface WholeModLifecycleResult {
+  readonly status: 'COMMITTED' | 'ROLLED_BACK' | 'RECOVERY_REQUIRED' | 'BLOCKED'
+  readonly blockers: readonly string[]
+  readonly configOperationId: string | null
+  readonly pakStatus: string | null
+  readonly restartRequired: boolean
+}
+
+function bool(value: unknown): boolean {
+  if (typeof value !== 'boolean') throw new Error('Whole-MOD DTO flag is invalid.')
+  return value
+}
+
+export function parseWholeModLifecyclePreview(value: unknown): WholeModLifecyclePreview {
+  const record = object(value)
+  exactKeys(record, [
+    'status',
+    'blockers',
+    'action',
+    'pakAction',
+    'companionActions',
+    'modsTxtRef',
+    'backupTargets',
+    'fileDeletion',
+    'approvalDigest',
+    'restartRequired'
+  ])
+  const status = oneOf(record.status, ['READY', 'NO_CHANGE', 'BLOCKED'] as const)
+  const approvalDigest = nullableText(record.approvalDigest)
+  if ((status === 'READY') !== (approvalDigest !== null))
+    throw new Error('Whole-MOD lifecycle approval binding is inconsistent.')
+  let pakAction: WholeModLifecyclePreview['pakAction'] = null
+  if (record.pakAction !== null) {
+    const pak = object(record.pakAction)
+    exactKeys(pak, ['kind', 'sourceRef', 'destinationRef'])
+    pakAction = {
+      kind: oneOf(pak.kind, ['LOGIC_MOD_PAK_ENABLE', 'LOGIC_MOD_PAK_DISABLE'] as const),
+      sourceRef: text(pak.sourceRef),
+      destinationRef: text(pak.destinationRef)
+    }
+  }
+  if (!Array.isArray(record.companionActions) || record.companionActions.length > 16)
+    throw new Error('Whole-MOD companion actions are invalid.')
+  const states = ['enabled', 'disabled', 'absent'] as const
+  return {
+    status,
+    blockers: texts(record.blockers),
+    action: oneOf(record.action, ['enable', 'disable'] as const),
+    pakAction,
+    companionActions: record.companionActions.map((entry) => {
+      const action = object(entry)
+      exactKeys(action, ['relativePath', 'role', 'modName', 'before', 'after'])
+      return {
+        relativePath: text(action.relativePath),
+        role: text(action.role),
+        modName: text(action.modName),
+        before: oneOf(action.before, states),
+        after: oneOf(action.after, states)
+      }
+    }),
+    modsTxtRef: nullableText(record.modsTxtRef),
+    backupTargets: texts(record.backupTargets),
+    fileDeletion: oneOf(record.fileDeletion, ['NEVER'] as const),
+    approvalDigest,
+    restartRequired: bool(record.restartRequired)
+  }
+}
+
+export function parseWholeModLifecycleResult(value: unknown): WholeModLifecycleResult {
+  const record = object(value)
+  exactKeys(record, ['status', 'blockers', 'configOperationId', 'pakStatus', 'restartRequired'])
+  return {
+    status: oneOf(record.status, [
+      'COMMITTED',
+      'ROLLED_BACK',
+      'RECOVERY_REQUIRED',
+      'BLOCKED'
+    ] as const),
+    blockers: texts(record.blockers),
+    configOperationId: nullableText(record.configOperationId),
+    pakStatus: nullableText(record.pakStatus),
+    restartRequired: bool(record.restartRequired)
+  }
+}
+
 export function wholeModReasonLabel(code: string): string {
   const [base, detail] = code.split(':', 2)
   const labels: Readonly<Record<string, string>> = {
@@ -231,8 +343,35 @@ export function wholeModReasonLabel(code: string): string {
     BUNDLE_RECORD_CORRUPT: '登録記録が壊れているか改変されています。安全のため利用を停止しました。',
     BUNDLE_NOT_FOUND: '登録が見つかりません。',
     BUNDLE_NOT_VALID: '登録内容が現在の状態と一致しないため、操作できません。',
+    ENABLED_TXT_BYPASSES_MODS_TXT:
+      'このMODフォルダにenabled.txtがあり、mods.txtの設定が無視されるため変更できません。',
+    COMPANION_OUTSIDE_AUTHORITY_ROOT:
+      'Lua/ネイティブが、管理対象のUE4SS Modsフォルダの外にあります。',
+    COMPANION_LAYOUT_UNSUPPORTED:
+      'Lua/ネイティブの配置が公式の形（Scripts/main.lua または dlls/*.dll）ではありません。',
+    COMPANION_MOD_FOLDER_NOT_OBSERVED: 'MODフォルダを確認できません。',
+    UE4SS_ROOT_NOT_UNIQUE: 'UE4SSの配置が1つに定まりません。',
+    OFFICIAL_LOADER_UE4SS_PRESENT:
+      '公式MODローダーのUE4SSも存在し、どのmods.txtが使われるか確定できません。',
+    CONTROLLING_MODS_TXT_REDIRECT:
+      'UE4SS-settings.iniのControllingModsTxtで別のmods.txtが指定されています。',
+    MULTIPLE_MODS_DIRECTORIES: 'UE4SS-settings.iniで複数のModsフォルダが設定されています。',
+    UE4SS_MODS_PATHS_ENVIRONMENT_SET:
+      '環境変数UE4SS_MODS_PATHSが設定されており、Modsフォルダを確定できません。',
+    MODS_TXT_MISSING: 'mods.txtがありません（PalGuardは新規作成しません）。',
+    MODS_TXT_DUPLICATE_ENTRY: 'mods.txtに同じMODの行が複数あります。',
+    MODS_TXT_MALFORMED_LINE: 'mods.txtに解釈できない行があります。',
+    MODS_TXT_ENCODING_UNSUPPORTED: 'mods.txtの文字コードに対応していません（UTF-8のみ）。',
+    PAK_STEP_NOT_PREPARED: 'PAKの切り替えを準備できませんでした。',
+    CONFIG_CHANGED_SINCE_PREVIEW:
+      'Preview後に設定ファイルが変更されました。もう一度Previewしてください。',
+    UNFINISHED_TRANSACTION_RECOVERY_REQUIRED: '未完了の変更があります。先に復旧してください。',
+    WRITE_BLOCKED_GAME_RUNNING:
+      'Palworld（またはサーバー）が起動中です。終了してから実行してください。',
+    WRITE_BLOCKED_PROCESS_STATE_UNVERIFIED: 'Palworldが停止しているか確認できません。',
+    INVALID_ACTION: '操作が不正です。',
     UNSUPPORTED_COMPANION_MUTATION:
-      'Lua/ネイティブcomponentの安全な変更方法は未対応です。MOD全体の操作は停止し、PAKだけの操作は個別に行えます。',
+      'Lua/ネイティブのファイル自体の更新・削除は未対応です（有効化/無効化はmods.txtで行えます）。',
     ALREADY_ENABLED: 'すでに有効です。',
     ALREADY_DISABLED: 'すでに無効です。',
     ROOT_IDENTITY_MISMATCH: '登録時と異なるPalworldフォルダです。',

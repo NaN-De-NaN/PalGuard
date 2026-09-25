@@ -35,6 +35,7 @@ const NON_RENAME_STATE_DIRECTORIES: &[&str] = &[
     LOGIC_MOD_UNINSTALL_STATE_DIRECTORY,
     LOGIC_MOD_UPDATE_STATE_DIRECTORY,
     "ue4ss-update-v1",
+    crate::config_edit::STATE_NAMESPACE,
 ];
 
 /// The live authority used by PM-13.  FileId64 is intentionally the

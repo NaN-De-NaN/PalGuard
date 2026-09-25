@@ -1,4 +1,5 @@
 mod app_metadata;
+mod config_edit;
 mod inventory;
 mod logic_mod_bundle;
 mod logic_mod_install;
@@ -19,6 +20,7 @@ mod prerequisite;
 mod profiles;
 mod transaction;
 mod ue4ss_management;
+mod ue4ss_mods_txt;
 mod whole_mod;
 mod workshop;
 
@@ -3241,11 +3243,18 @@ pub fn run() {
             whole_mod::register_whole_mod_bundle_command,
             whole_mod::list_whole_mod_bundles_command,
             whole_mod::unregister_whole_mod_bundle_command,
+            whole_mod::prepare_whole_mod_lifecycle_command,
+            whole_mod::execute_whole_mod_lifecycle_command,
             profiles::list_profiles_command,
             profiles::save_profile_command,
             profiles::delete_profile_command,
             profiles::plan_profile_command,
             workshop::correlate_workshop_command,
+            ue4ss_mods_txt::read_ue4ss_mods_txt_command,
+            ue4ss_mods_txt::prepare_ue4ss_load_order_command,
+            ue4ss_mods_txt::execute_ue4ss_load_order_command,
+            ue4ss_mods_txt::discover_config_edit_recovery_command,
+            ue4ss_mods_txt::recover_config_edit_command,
             observe_ue4ss_runtime_evidence_command,
             check_prerequisite_versions_command,
             assess_ue4ss_management_command,

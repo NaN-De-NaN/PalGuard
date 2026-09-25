@@ -316,7 +316,7 @@ export function profileReasonLabel(code: string): string {
     WHOLE_MOD_STATE_UNAVAILABLE:
       'MOD全体（bundle）の登録状態を安全に確認できないため、プロファイルの操作を停止しました。',
     WHOLE_MOD_COMPANION_UNSUPPORTED:
-      'Lua/ネイティブを含む管理bundleのPAKです。PAKだけを切り替えるとMODが分断されるため停止しました。',
+      'Lua/ネイティブを含む管理bundleのPAKです。分断を防ぐため、「MOD全体を有効化/無効化」から操作してください。',
     CONFLICT_CANDIDATE_UNRESOLVED: '競合候補があります。どちらを優先するかはPalGuardは決めません。',
     REQUIRED_BY: 'ほかの項目がこれを必要としている可能性があります。',
     PROFILE_NAME_INVALID: 'プロファイル名を1〜64文字で入力してください。',

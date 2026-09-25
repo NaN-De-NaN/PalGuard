@@ -14,7 +14,7 @@ use crate::logic_mod_bundle::{self, BundleComponent, WholeModPlan};
 use crate::{scan_steam_client, ScanRequest};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use tauri::{AppHandle, Runtime};
+use tauri::{AppHandle, Runtime, State};
 
 const BUNDLE_DIRECTORY: &str = "whole-mod-bundles-v1";
 const RECORD_VERSION: &str = "palguard-whole-mod-bundle-v1";
@@ -376,24 +376,23 @@ fn operations(
         if status != "REGISTERED" {
             reasons.push("BUNDLE_NOT_VALID".into());
         }
-        if !companions.is_empty() {
-            // Lua/native companions have no established safe enable, disable,
-            // update, or uninstall semantics. A whole operation that could only
-            // change the PAK would leave the rest running, so it is blocked.
+        let toggle = matches!(operation, "enable" | "disable");
+        if !toggle && !companions.is_empty() {
+            // Lua/native files have no established safe update or uninstall
+            // semantics; only their UE4SS mods.txt enable state is managed.
             reasons.push("UNSUPPORTED_COMPANION_MUTATION".into());
         }
-        if operation == "enable" && anchor_state != "disabled" {
-            reasons.push("ALREADY_ENABLED".into());
-        }
-        if operation == "disable" && anchor_state != "enabled" {
-            reasons.push("ALREADY_DISABLED".into());
-        }
+        let _ = anchor_state;
         result.push(OperationAvailability {
             operation,
-            availability: if reasons.is_empty() {
-                "USE_PAK_COMPONENT_TRANSACTION"
-            } else {
+            availability: if !reasons.is_empty() {
                 "BLOCKED"
+            } else if toggle {
+                // PAK + UE4SS mods.txt as one logical operation; the preview
+                // decides per component whether anything changes.
+                "WHOLE_MOD_LIFECYCLE_PREVIEW"
+            } else {
+                "USE_PAK_COMPONENT_TRANSACTION"
             },
             reasons,
         });
@@ -762,6 +761,466 @@ impl BundleView {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Whole-MOD enable/disable lifecycle: PAK toggle + UE4SS mods.txt entries.
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct LifecycleRequest {
+    candidate_root: String,
+    bundle_id: String,
+    action: String,
+    #[serde(default)]
+    approval_digest: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PakAction {
+    kind: &'static str,
+    source_ref: String,
+    destination_ref: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CompanionAction {
+    relative_path: String,
+    role: String,
+    mod_name: String,
+    before: &'static str,
+    after: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LifecyclePreview {
+    status: String,
+    blockers: Vec<String>,
+    action: String,
+    pak_action: Option<PakAction>,
+    companion_actions: Vec<CompanionAction>,
+    mods_txt_ref: Option<String>,
+    backup_targets: Vec<String>,
+    file_deletion: &'static str,
+    approval_digest: Option<String>,
+    restart_required: bool,
+}
+
+struct LifecyclePlan {
+    preview: LifecyclePreview,
+    anchor_sha256: String,
+    mods_before: Vec<u8>,
+    mods_after: Vec<u8>,
+}
+
+fn entry_state(value: Option<bool>) -> &'static str {
+    match value {
+        Some(true) => "enabled",
+        Some(false) => "disabled",
+        None => "absent",
+    }
+}
+
+/// Pure planner: the bundle must be REGISTERED; Lua/native members change only
+/// their UE4SS mods.txt entry; no file is renamed or deleted for them.
+fn plan_lifecycle(
+    bundle: &BundleView,
+    action: &str,
+    authority: Option<&Result<crate::ue4ss_mods_txt::Authority, Vec<String>>>,
+    candidate_root: &str,
+    root_identity: Option<&str>,
+) -> LifecyclePlan {
+    let enable = action == "enable";
+    let mut preview = LifecyclePreview {
+        status: "BLOCKED".into(),
+        blockers: Vec::new(),
+        action: action.into(),
+        pak_action: None,
+        companion_actions: Vec::new(),
+        mods_txt_ref: None,
+        backup_targets: Vec::new(),
+        file_deletion: "NEVER",
+        approval_digest: None,
+        restart_required: false,
+    };
+    let mut plan = LifecyclePlan {
+        preview: preview.clone(),
+        anchor_sha256: bundle.anchor.sha256.clone(),
+        mods_before: Vec::new(),
+        mods_after: Vec::new(),
+    };
+    if !matches!(action, "enable" | "disable") {
+        plan.preview.blockers.push("INVALID_ACTION".into());
+        return plan;
+    }
+    if bundle.status != "REGISTERED" {
+        plan.preview.blockers.push("BUNDLE_NOT_VALID".into());
+        plan.preview.blockers.extend(bundle.reasons.clone());
+        return plan;
+    }
+    let Some(root_identity) = root_identity else {
+        plan.preview
+            .blockers
+            .push("ROOT_IDENTITY_UNVERIFIED".into());
+        return plan;
+    };
+    if let Some(current) = &bundle.current_anchor_path {
+        let pak_change = (enable && bundle.anchor_state == "disabled")
+            || (!enable && bundle.anchor_state == "enabled");
+        if pak_change {
+            match toggled_counterpart(current) {
+                Some(destination) => {
+                    preview.backup_targets.push(current.clone());
+                    preview.pak_action = Some(PakAction {
+                        kind: if enable {
+                            "LOGIC_MOD_PAK_ENABLE"
+                        } else {
+                            "LOGIC_MOD_PAK_DISABLE"
+                        },
+                        source_ref: current.clone(),
+                        destination_ref: destination,
+                    });
+                }
+                None => preview.blockers.push("ANCHOR_STATE_UNSUPPORTED".into()),
+            }
+        }
+    } else {
+        preview.blockers.push("ANCHOR_MISSING".into());
+    }
+    if !bundle.companions.is_empty() {
+        match authority {
+            Some(Ok(authority)) => {
+                let mut next = authority.parsed.clone();
+                let mut names = std::collections::BTreeSet::new();
+                for companion in &bundle.companions {
+                    match crate::ue4ss_mods_txt::companion_mod_name(
+                        authority,
+                        &companion.relative_path,
+                    ) {
+                        Ok(name) => {
+                            let before = authority.parsed.enabled(&name);
+                            if names.insert(name.to_ascii_lowercase()) {
+                                if let Err(code) = next.set_enabled(&name, enable) {
+                                    preview.blockers.push(code);
+                                }
+                            }
+                            preview.companion_actions.push(CompanionAction {
+                                relative_path: companion.relative_path.clone(),
+                                role: companion.role.clone(),
+                                mod_name: name,
+                                before: entry_state(before),
+                                after: if enable {
+                                    "enabled"
+                                } else if before.is_none() {
+                                    "absent"
+                                } else {
+                                    "disabled"
+                                },
+                            });
+                        }
+                        Err(code) => preview.blockers.push(code),
+                    }
+                }
+                let after = next.serialize();
+                if after != authority.bytes {
+                    preview.mods_txt_ref = Some(authority.mods_txt_ref.clone());
+                    preview.backup_targets.push(authority.mods_txt_ref.clone());
+                    plan.mods_before = authority.bytes.clone();
+                    plan.mods_after = after;
+                }
+            }
+            Some(Err(blockers)) => preview.blockers.extend(blockers.iter().cloned()),
+            None => preview.blockers.push("UE4SS_AUTHORITY_UNAVAILABLE".into()),
+        }
+    }
+    preview.blockers.sort();
+    preview.blockers.dedup();
+    if preview.blockers.is_empty() {
+        if preview.pak_action.is_none() && plan.mods_after.is_empty() {
+            preview.status = "NO_CHANGE".into();
+        } else {
+            preview.status = "READY".into();
+            preview.restart_required = true;
+            let pak = preview.pak_action.as_ref().map_or_else(String::new, |pak| {
+                format!("{}>{}", pak.source_ref, pak.destination_ref)
+            });
+            preview.approval_digest = Some(crate::ue4ss_mods_txt::digest(&[
+                "whole-mod-lifecycle",
+                candidate_root,
+                root_identity,
+                &bundle.bundle_id,
+                action,
+                &pak,
+                &bundle.anchor.sha256,
+                preview.mods_txt_ref.as_deref().unwrap_or(""),
+                &app_metadata::sha256_hex(&plan.mods_before),
+                &app_metadata::sha256_hex(&plan.mods_after),
+            ]));
+        }
+    }
+    plan.preview = preview;
+    plan
+}
+
+fn fresh_lifecycle<R: Runtime>(
+    app: &AppHandle<R>,
+    request: &LifecycleRequest,
+) -> Result<(LifecyclePlan, Option<String>), String> {
+    let list = list_for_root(app, &request.candidate_root)?;
+    if list.status != "OK" {
+        let mut plan = plan_lifecycle_missing(&request.action);
+        plan.preview.blockers = list.blockers;
+        return Ok((plan, None));
+    }
+    let Some(bundle) = list
+        .bundles
+        .iter()
+        .find(|b| b.bundle_id == request.bundle_id)
+    else {
+        let mut plan = plan_lifecycle_missing(&request.action);
+        plan.preview.blockers = vec!["BUNDLE_NOT_FOUND".into()];
+        return Ok((plan, None));
+    };
+    let (authority, identity) = if bundle.companions.is_empty() {
+        let identity =
+            crate::transaction::open_verified_directory(Path::new(&request.candidate_root))
+                .ok()
+                .map(|(_, identity)| crate::transaction::identity_string(&identity));
+        (None, identity)
+    } else {
+        let (authority, identity) =
+            crate::ue4ss_mods_txt::fresh_authority(&request.candidate_root)?;
+        (Some(authority), identity)
+    };
+    let plan = plan_lifecycle(
+        bundle,
+        &request.action,
+        authority.as_ref(),
+        &request.candidate_root,
+        identity.as_deref(),
+    );
+    let anchor_item = bundle
+        .current_anchor_path
+        .as_ref()
+        .map(|path| format!("logic-mod:{}", path.replace('/', "\\").to_ascii_lowercase()));
+    Ok((plan, anchor_item))
+}
+
+fn plan_lifecycle_missing(action: &str) -> LifecyclePlan {
+    LifecyclePlan {
+        preview: LifecyclePreview {
+            status: "BLOCKED".into(),
+            blockers: Vec::new(),
+            action: action.into(),
+            pak_action: None,
+            companion_actions: Vec::new(),
+            mods_txt_ref: None,
+            backup_targets: Vec::new(),
+            file_deletion: "NEVER",
+            approval_digest: None,
+            restart_required: false,
+        },
+        anchor_sha256: String::new(),
+        mods_before: Vec::new(),
+        mods_after: Vec::new(),
+    }
+}
+
+#[tauri::command(rename = "prepare_whole_mod_lifecycle")]
+pub(crate) fn prepare_whole_mod_lifecycle_command<R: Runtime>(
+    app: AppHandle<R>,
+    request: LifecycleRequest,
+) -> Result<LifecyclePreview, String> {
+    Ok(fresh_lifecycle(&app, &request)?.0.preview)
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LifecycleResult {
+    status: String,
+    blockers: Vec<String>,
+    config_operation_id: Option<String>,
+    pak_status: Option<String>,
+    restart_required: bool,
+}
+
+fn lifecycle_blocked(blockers: Vec<String>) -> LifecycleResult {
+    LifecycleResult {
+        status: "BLOCKED".into(),
+        blockers,
+        config_operation_id: None,
+        pak_status: None,
+        restart_required: false,
+    }
+}
+
+/// One logical operation: mods.txt edit (journaled, linked to the PAK step)
+/// then the existing LogicMod PAK toggle transaction. A failed PAK step rolls
+/// the mods.txt edit back; an unprovable state stays `RECOVERY_REQUIRED`.
+#[tauri::command(rename = "execute_whole_mod_lifecycle")]
+pub(crate) fn execute_whole_mod_lifecycle_command<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, crate::manual_pak_write::ManualPakWriteState>,
+    request: LifecycleRequest,
+) -> Result<LifecycleResult, String> {
+    let (plan, anchor_item) = fresh_lifecycle(&app, &request)?;
+    if plan.preview.status != "READY" {
+        return Ok(lifecycle_blocked(plan.preview.blockers));
+    }
+    if request.approval_digest.is_none() || request.approval_digest != plan.preview.approval_digest
+    {
+        return Ok(lifecycle_blocked(vec!["APPROVAL_STALE_OR_MISSING".into()]));
+    }
+    let transaction_state = crate::manual_pak_write::transaction_state_directory(&app)?;
+    let gates = crate::ue4ss_mods_txt::write_gates(&transaction_state);
+    if !gates.is_empty() {
+        return Ok(lifecycle_blocked(gates));
+    }
+    // 1. Prepare the PAK step first (no write) so its own gates see a clean state.
+    let pak_operation = match (&plan.preview.pak_action, anchor_item) {
+        (Some(pak), Some(item)) => {
+            let prepared = crate::logic_mod_toggle::prepare_logic_mod_toggle(
+                &app,
+                &state,
+                crate::logic_mod_toggle::PrepareLogicModToggleRequest {
+                    candidate_root: request.candidate_root.clone(),
+                    selected_item_id: item,
+                    requested_action: if pak.kind == "LOGIC_MOD_PAK_ENABLE" {
+                        crate::logic_mod_toggle::LogicModToggleAction::Enable
+                    } else {
+                        crate::logic_mod_toggle::LogicModToggleAction::Disable
+                    },
+                },
+            )?;
+            if prepared.status != "prepared"
+                || prepared.source_ref.as_deref() != Some(pak.source_ref.as_str())
+                || !prepared
+                    .source_sha256
+                    .as_deref()
+                    .is_some_and(|digest| digest.eq_ignore_ascii_case(&plan.anchor_sha256))
+            {
+                crate::manual_pak_write::clear_logic_mod_toggle_pending(&state);
+                let mut blockers = vec!["PAK_STEP_NOT_PREPARED".to_owned()];
+                blockers.extend(prepared.blockers);
+                return Ok(lifecycle_blocked(blockers));
+            }
+            let Some(operation_id) = prepared.operation_id else {
+                crate::manual_pak_write::clear_logic_mod_toggle_pending(&state);
+                return Ok(lifecycle_blocked(vec!["PAK_STEP_NOT_PREPARED".into()]));
+            };
+            Some((pak.clone(), operation_id))
+        }
+        (Some(_), None) => return Ok(lifecycle_blocked(vec!["ANCHOR_MISSING".into()])),
+        _ => None,
+    };
+    // 2. mods.txt edit, journaled and linked to the PAK step.
+    let mut config_operation = None;
+    if !plan.mods_after.is_empty() {
+        let linked = pak_operation
+            .as_ref()
+            .map(|(pak, _)| crate::config_edit::LinkedPak {
+                source_ref: pak.source_ref.clone(),
+                destination_ref: pak.destination_ref.clone(),
+                sha256: plan.anchor_sha256.clone(),
+            });
+        match crate::config_edit::apply(
+            &transaction_state,
+            "whole-mod-mods-txt",
+            &request.candidate_root,
+            match plan.preview.mods_txt_ref.as_deref() {
+                Some(reference) => reference,
+                None => {
+                    return Ok(lifecycle_blocked(
+                        vec!["UE4SS_AUTHORITY_UNAVAILABLE".into()],
+                    ))
+                }
+            },
+            &plan.mods_before,
+            &plan.mods_after,
+            linked,
+        ) {
+            Ok(record) => config_operation = Some(record.operation_id),
+            Err(code) => {
+                crate::manual_pak_write::clear_logic_mod_toggle_pending(&state);
+                return Ok(lifecycle_blocked(vec![code]));
+            }
+        }
+    }
+    // 3. PAK step through the existing transaction.
+    let mut pak_status = None;
+    if let Some((_, operation_id)) = pak_operation {
+        let outcome = crate::logic_mod_toggle::execute_logic_mod_toggle(
+            &state,
+            crate::logic_mod_toggle::ExecuteLogicModToggleRequest {
+                operation_id,
+                approved: true,
+            },
+        );
+        let status = outcome
+            .as_ref()
+            .map(|r| r.status.clone())
+            .unwrap_or_else(|e| e.clone());
+        pak_status = Some(status.clone());
+        if status != "committed" {
+            if let Some(config) = &config_operation {
+                return Ok(
+                    match crate::config_edit::recover(&transaction_state, config) {
+                        Ok(_) => LifecycleResult {
+                            status: "ROLLED_BACK".into(),
+                            blockers: vec![format!(
+                                "PAK_STEP_{}",
+                                status.to_ascii_uppercase().replace('-', "_")
+                            )],
+                            config_operation_id: config_operation,
+                            pak_status,
+                            restart_required: false,
+                        },
+                        Err(code) => {
+                            let _ = crate::config_edit::mark_recovery_required(
+                                &transaction_state,
+                                config,
+                            );
+                            LifecycleResult {
+                                status: "RECOVERY_REQUIRED".into(),
+                                blockers: vec![code],
+                                config_operation_id: config_operation,
+                                pak_status,
+                                restart_required: false,
+                            }
+                        }
+                    },
+                );
+            }
+            return Ok(LifecycleResult {
+                status: if status == "rolled-back" {
+                    "ROLLED_BACK"
+                } else {
+                    "RECOVERY_REQUIRED"
+                }
+                .into(),
+                blockers: vec![format!(
+                    "PAK_STEP_{}",
+                    status.to_ascii_uppercase().replace('-', "_")
+                )],
+                config_operation_id: None,
+                pak_status,
+                restart_required: false,
+            });
+        }
+    }
+    if let Some(config) = &config_operation {
+        crate::config_edit::commit(&transaction_state, config)?;
+    }
+    Ok(LifecycleResult {
+        status: "COMMITTED".into(),
+        blockers: Vec::new(),
+        config_operation_id: config_operation,
+        pak_status,
+        restart_required: true,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -979,14 +1438,105 @@ mod tests {
         let valid = revalidate(&records[0], Some("root-1"), &refs, true, &fs);
         assert_eq!(valid.status, "REGISTERED", "{:?}", valid.reasons);
         assert_eq!(valid.anchor_state, "enabled");
-        // A Lua companion blocks whole-MOD mutation.
-        assert!(valid
-            .operations
-            .iter()
-            .all(|op| op.availability == "BLOCKED"
-                && op
+        // A Lua companion allows only the mods.txt-backed enable/disable
+        // lifecycle; update/uninstall of Lua/native files stays blocked.
+        for op in &valid.operations {
+            if matches!(op.operation, "enable" | "disable") {
+                assert_eq!(op.availability, "WHOLE_MOD_LIFECYCLE_PREVIEW");
+            } else {
+                assert_eq!(op.availability, "BLOCKED");
+                assert!(op
                     .reasons
-                    .contains(&"UNSUPPORTED_COMPANION_MUTATION".into())));
+                    .contains(&"UNSUPPORTED_COMPANION_MUTATION".into()));
+            }
+        }
+        // Lifecycle planning: Lua member changes only its mods.txt entry.
+        let text = "Example : 1\r\nOther : 1\r\n; do not move up!\r\nKeybinds : 1\r\n";
+        let authority = crate::ue4ss_mods_txt::Authority {
+            ue4ss_root_ref: "Pal\\Binaries\\Win64\\ue4ss".into(),
+            mods_txt_ref: "Pal\\Binaries\\Win64\\ue4ss\\Mods\\mods.txt".into(),
+            mod_dirs: [(
+                "example".to_owned(),
+                crate::ue4ss_mods_txt::ModDirectory {
+                    name: "Example".into(),
+                    enabled_txt: false,
+                    lua: true,
+                    dlls: false,
+                },
+            )]
+            .into_iter()
+            .collect(),
+            bytes: text.as_bytes().to_vec(),
+            parsed: crate::ue4ss_mods_txt::parse(text.as_bytes()).unwrap(),
+        };
+        let lifecycle = plan_lifecycle(
+            &valid,
+            "disable",
+            Some(&Ok(authority.clone())),
+            "C:\\Games\\Palworld",
+            Some("root-1"),
+        );
+        assert_eq!(
+            lifecycle.preview.status, "READY",
+            "{:?}",
+            lifecycle.preview.blockers
+        );
+        assert_eq!(
+            lifecycle.preview.pak_action.as_ref().unwrap().kind,
+            "LOGIC_MOD_PAK_DISABLE"
+        );
+        assert_eq!(lifecycle.preview.companion_actions[0].mod_name, "Example");
+        assert_eq!(lifecycle.preview.companion_actions[0].after, "disabled");
+        assert_eq!(lifecycle.preview.file_deletion, "NEVER");
+        let after = String::from_utf8(lifecycle.mods_after.clone()).unwrap();
+        assert_eq!(
+            after,
+            "Example : 0\r\nOther : 1\r\n; do not move up!\r\nKeybinds : 1\r\n"
+        );
+        assert_eq!(lifecycle.preview.backup_targets.len(), 2);
+        // Authority blockers, missing identity, and bypass are fail-closed.
+        let blocked = plan_lifecycle(
+            &valid,
+            "disable",
+            Some(&Err(vec!["CONTROLLING_MODS_TXT_REDIRECT".into()])),
+            "C:\\Games\\Palworld",
+            Some("root-1"),
+        );
+        assert_eq!(blocked.preview.status, "BLOCKED");
+        assert!(plan_lifecycle(
+            &valid,
+            "disable",
+            Some(&Ok(authority.clone())),
+            "C:\\Games\\Palworld",
+            None
+        )
+        .preview
+        .blockers
+        .contains(&"ROOT_IDENTITY_UNVERIFIED".to_owned()));
+        let mut bypass = authority.clone();
+        bypass.mod_dirs.get_mut("example").unwrap().enabled_txt = true;
+        let bypassed = plan_lifecycle(
+            &valid,
+            "disable",
+            Some(&Ok(bypass)),
+            "C:\\Games\\Palworld",
+            Some("root-1"),
+        );
+        assert!(bypassed
+            .preview
+            .blockers
+            .iter()
+            .any(|b| b.starts_with("ENABLED_TXT_BYPASSES_MODS_TXT")));
+        assert!(bypassed.preview.approval_digest.is_none());
+        // Already-disabled members and enabled PAK: enable is a no-op for the PAK.
+        let enable = plan_lifecycle(
+            &valid,
+            "enable",
+            Some(&Ok(authority)),
+            "C:\\Games\\Palworld",
+            Some("root-1"),
+        );
+        assert_eq!(enable.preview.status, "NO_CHANGE");
 
         // Toggled PAK with identical content is still the same member.
         let disabled = format!("{ANCHOR}.disabled");
@@ -1065,10 +1615,41 @@ mod tests {
         let available = view
             .operations
             .iter()
-            .filter(|op| op.availability == "USE_PAK_COMPONENT_TRANSACTION")
-            .map(|op| op.operation)
+            .map(|op| (op.operation, op.availability))
             .collect::<Vec<_>>();
-        assert_eq!(available, vec!["disable", "update", "uninstall"]);
+        assert_eq!(
+            available,
+            vec![
+                ("enable", "WHOLE_MOD_LIFECYCLE_PREVIEW"),
+                ("disable", "WHOLE_MOD_LIFECYCLE_PREVIEW"),
+                ("update", "USE_PAK_COMPONENT_TRANSACTION"),
+                ("uninstall", "USE_PAK_COMPONENT_TRANSACTION")
+            ]
+        );
+        let stale = revalidate(&records[0], Some("root-2"), &[ANCHOR.to_owned()], true, &fs);
+        let blocked = plan_lifecycle(
+            &stale,
+            "disable",
+            None,
+            "C:\\Games\\Palworld",
+            Some("root-2"),
+        );
+        assert!(blocked
+            .preview
+            .blockers
+            .contains(&"BUNDLE_NOT_VALID".to_owned()));
+        let pak_only = plan_lifecycle(
+            &view,
+            "disable",
+            None,
+            "C:\\Games\\Palworld",
+            Some("root-1"),
+        );
+        assert_eq!(pak_only.preview.status, "READY");
+        assert!(
+            pak_only.mods_after.is_empty(),
+            "PAK-only bundles never touch mods.txt"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
