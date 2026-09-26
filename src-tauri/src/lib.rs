@@ -37,6 +37,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::process::{Command, Stdio};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 #[cfg(windows)]
@@ -67,6 +69,8 @@ static REPORT_FILENAME_COUNTER: AtomicU64 = AtomicU64::new(0);
 static UE4SS_OPERATION_COUNTER: AtomicU64 = AtomicU64::new(0);
 #[cfg(windows)]
 const HELPER_TIMEOUT: Duration = Duration::from_secs(15);
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
 #[cfg(windows)]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
@@ -676,6 +680,7 @@ fn run_native_helper(
         message: format!("cannot encode bounded helper request: {error}"),
     })?;
     let mut child = Command::new(&helper)
+        .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -3455,20 +3460,31 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn real_root_helper_round_trip_is_bounded_and_strict() {
-        let root = temporary_fixture();
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock before epoch")
+            .as_nanos();
+        let library = std::env::temp_dir().join(format!("palguard-mvp3-{suffix}-SteamLibrary"));
+        let root = library.join("steamapps").join("common").join("Palworld");
+        fs::create_dir_all(root.join("Pal/Content/Paks")).expect("create paks");
+        fs::create_dir_all(root.join("Pal/Binaries/Win64")).expect("create binaries");
         File::create(root.join("Pal/Content/Paks/actual.pak")).expect("pak");
         File::create(root.join("Pal/Binaries/Win64/loader.dll")).expect("dll");
         let result =
             scan_real_root(root.to_str().expect("ASCII test root")).expect("real-root scan");
         assert!(result.complete);
         let root_identity = adoption_root_identity_from_scan(&result).expect("B5 root identity");
-        assert_eq!(root_identity, result.root_identity.as_deref().unwrap());
+        let observed_root_identity: serde_json::Value =
+            serde_json::from_str(result.root_identity.as_deref().unwrap()).expect("observed B5 identity");
+        let canonical_root_identity: serde_json::Value =
+            serde_json::from_str(&root_identity).expect("canonical B5 identity");
+        assert_eq!(canonical_root_identity, observed_root_identity);
         assert_eq!(result.observations.len(), 2);
         assert!(result
             .observations
             .iter()
             .any(|item| item.relative_path.ends_with("actual.pak")));
-        fs::remove_dir_all(root).expect("remove temporary fixture");
+        fs::remove_dir_all(library).expect("remove temporary Steam library");
     }
 
     #[cfg(windows)]

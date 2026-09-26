@@ -278,6 +278,19 @@ enum ProcessState {
     Unknown,
 }
 
+const BLOCKED_PROCESS_NAMES: [&str; 4] = [
+    "palworld-win64-shipping.exe",
+    "palworld.exe",
+    "palserver-win64-shipping.exe",
+    "palserver.exe",
+];
+
+fn is_blocked_process_name(process_name: &str) -> bool {
+    BLOCKED_PROCESS_NAMES
+        .iter()
+        .any(|name| process_name.eq_ignore_ascii_case(name))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RuntimeSafetyState {
     Stopped,
@@ -288,64 +301,56 @@ pub(crate) enum RuntimeSafetyState {
 fn process_state() -> ProcessState {
     #[cfg(windows)]
     {
-        use std::io::Read;
-        use std::process::Command;
-        use std::thread;
-        use std::time::{Duration, Instant};
-        let child = Command::new("tasklist")
-            .args(["/FO", "CSV", "/NH"])
-            .stdout(std::process::Stdio::piped())
-            .spawn();
-        let Ok(mut child) = child else {
-            return ProcessState::Unknown;
+        use std::mem::size_of;
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::Foundation::{
+            GetLastError, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE,
         };
-        let deadline = Instant::now() + Duration::from_secs(2);
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+            TH32CS_SNAPPROCESS,
+        };
+
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if snapshot.is_null() || snapshot == INVALID_HANDLE_VALUE {
+            return ProcessState::Unknown;
+        }
+        // OwnedHandle closes the snapshot on every return path below.
+        let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
+        let snapshot_handle = snapshot.as_raw_handle();
+
+        let mut entry = PROCESSENTRY32W::default();
+        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        if unsafe { Process32FirstW(snapshot_handle, &mut entry) } == 0 {
+            return ProcessState::Unknown;
+        }
+
+        let mut found_blocked_process = false;
         loop {
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    if !status.success() {
-                        return ProcessState::Unknown;
-                    }
-                    break;
-                }
-                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
-                Ok(None) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return ProcessState::Unknown;
-                }
-                Err(_) => return ProcessState::Unknown,
-            }
-        }
-        let Some(mut stdout) = child.stdout.take() else {
-            return ProcessState::Unknown;
-        };
-        let mut bytes = Vec::new();
-        if stdout
-            .by_ref()
-            .take(256 * 1024 + 1)
-            .read_to_end(&mut bytes)
-            .is_err()
-            || bytes.len() > 256 * 1024
-        {
-            return ProcessState::Unknown;
-        }
-        let listing = String::from_utf8_lossy(&bytes);
-        let names = [
-            "palworld-win64-shipping.exe",
-            "palworld.exe",
-            "palserver-win64-shipping.exe",
-            "palserver.exe",
-        ];
-        if listing.lines().any(|line| {
-            let image_name = line.split(',').next().unwrap_or_default().trim_matches('"');
-            names
+            let Some(name_length) = entry
+                .szExeFile
                 .iter()
-                .any(|name| image_name.eq_ignore_ascii_case(name))
-        }) {
-            ProcessState::Running
-        } else {
-            ProcessState::Stopped
+                .position(|unit| *unit == 0)
+                .filter(|length| *length > 0)
+            else {
+                return ProcessState::Unknown;
+            };
+            let Ok(process_name) = String::from_utf16(&entry.szExeFile[..name_length]) else {
+                return ProcessState::Unknown;
+            };
+            found_blocked_process |= is_blocked_process_name(&process_name);
+
+            if unsafe { Process32NextW(snapshot_handle, &mut entry) } == 0 {
+                return if unsafe { GetLastError() } == ERROR_NO_MORE_FILES {
+                    if found_blocked_process {
+                        ProcessState::Running
+                    } else {
+                        ProcessState::Stopped
+                    }
+                } else {
+                    ProcessState::Unknown
+                };
+            }
         }
     }
     #[cfg(not(windows))]
@@ -1216,5 +1221,30 @@ mod tests {
             Some("WRITE_BLOCKED_PROCESS_STATE_UNVERIFIED")
         );
         assert!(process_blocker_for_state(ProcessState::Stopped).is_none());
+    }
+
+    #[test]
+    fn process_name_match_is_case_insensitive_and_exact() {
+        for name in [
+            "palworld-win64-shipping.exe",
+            "PALWORLD-WIN64-SHIPPING.EXE",
+            "palworld.exe",
+            "PALWORLD.EXE",
+            "palserver-win64-shipping.exe",
+            "PALSERVER-WIN64-SHIPPING.EXE",
+            "palserver.exe",
+            "PALSERVER.EXE",
+        ] {
+            assert!(is_blocked_process_name(name), "expected match: {name}");
+        }
+
+        for name in [
+            "xpalworld.exe",
+            "palworld.exe.bak",
+            "palserver",
+            "some-palserver.exe",
+        ] {
+            assert!(!is_blocked_process_name(name), "unexpected match: {name}");
+        }
     }
 }

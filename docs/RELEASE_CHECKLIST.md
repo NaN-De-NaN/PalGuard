@@ -45,7 +45,15 @@ Expected: `True`.
 ## 4. Windows Rust tests
 
 ```powershell
-cargo test --manifest-path src-tauri\Cargo.toml 2>&1 | Tee-Object -FilePath tmp\rust-test.log
+npm run build:web
+```
+
+Tauri's `generate_context!()` reads `frontendDist = "../dist-tauri"`, so build the frontend before running Rust tests from a fresh clone.
+
+Windows transaction tests use the production process-state gate. Under default parallel execution, concurrent `tasklist` probes can encounter environment-dependent `Access denied`; PalGuard correctly fails closed when process state is unknown. Run the Windows final suite single-threaded for a stable result without changing that safety behavior.
+
+```powershell
+cargo test --manifest-path src-tauri\Cargo.toml -- --test-threads=1 2>&1 | Tee-Object -FilePath tmp\rust-test.log
 Select-String -Path tmp\rust-test.log -Pattern '^test result'
 ```
 
