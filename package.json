@@ -32,11 +32,8 @@
     "release:win": "npm run version-check && npm run typecheck && npm run release:helper && tauri build --config src-tauri/tauri.windows-release.conf.json"
   },
   "dependencies": {
-    "@electron-toolkit/preload": "^3.0.2",
-    "@electron-toolkit/utils": "^4.0.0",
     "@tauri-apps/api": "2.11.1",
     "@tauri-apps/plugin-dialog": "^2.4.2",
-    "electron-store": "^8.1.0",
     "zustand": "^5.0.11"
   },
   "devDependencies": {
@@ -50,7 +47,9 @@
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^5.1.1",
     "autoprefixer": "^10.4.24",
+    "@electron-toolkit/utils": "^4.0.0",
     "electron": "^39.2.6",
+    "electron-store": "^8.1.0",
     "electron-vite": "^5.0.0",
     "eslint": "^9.39.1",
     "eslint-plugin-react": "^7.37.5",
