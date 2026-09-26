@@ -1,0 +1,634 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PalGuard 利用マニュアル</title>
+<meta name="description" content="PalGuard（Palworld MOD 診断・管理ツール）を初めて使う人のための日本語マニュアル">
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #f4f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef3f8;
+  --ink: #16212d;
+  --ink-2: #3a4a5c;
+  --line: #c9d5e1;
+  --link: #0b5fa5;
+  --link-hover: #073f6f;
+  --accent: #0d6f9c;
+  --code-bg: #e9eff5;
+  --code-ink: #13283d;
+  --note-bg: #e7f2fb; --note-line: #2f7fbf; --note-ink: #0f3553;
+  --safe-bg: #e6f5ec; --safe-line: #2e8b57; --safe-ink: #123d26;
+  --warn-bg: #fdf3dc; --warn-line: #b7791f; --warn-ink: #4a3208;
+  --block-bg: #fbe9e3; --block-line: #b5543a; --block-ink: #4d1c10;
+  --focus: #c47f00;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b1420;
+    --surface: #111d2c;
+    --surface-2: #162536;
+    --ink: #e8eff6;
+    --ink-2: #bccad8;
+    --line: #2f4660;
+    --link: #8fd3f5;
+    --link-hover: #ffffff;
+    --accent: #8fd3f5;
+    --code-bg: #0a1622;
+    --code-ink: #d6e8f5;
+    --note-bg: #10283d; --note-line: #6bb8e6; --note-ink: #d8ecfa;
+    --safe-bg: #102d20; --safe-line: #5fc48e; --safe-ink: #d3f3e2;
+    --warn-bg: #33280f; --warn-line: #e3b04b; --warn-ink: #fbe8c0;
+    --block-bg: #3a1f19; --block-line: #e08a6f; --block-ink: #fbdcd1;
+    --focus: #ffd479;
+  }
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 16px; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink);
+  font-family: "Yu Gothic UI", "Meiryo", "Hiragino Sans", "Noto Sans JP", system-ui, sans-serif;
+  font-size: 16px; line-height: 1.8; overflow-wrap: anywhere;
+}
+a { color: var(--link); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+a:hover { color: var(--link-hover); }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; border-radius: 3px; }
+code, kbd {
+  font-family: Consolas, "Cascadia Mono", ui-monospace, monospace; font-size: .92em;
+  background: var(--code-bg); color: var(--code-ink); border: 1px solid var(--line);
+  border-radius: 5px; padding: 1px 5px;
+}
+.skip { position: absolute; left: -999px; top: 8px; background: var(--surface); padding: 8px 12px; z-index: 10; }
+.skip:focus { left: 8px; }
+.layout { display: grid; grid-template-columns: 290px minmax(0, 1fr); gap: 32px; max-width: 1240px; margin: 0 auto; padding: 24px 20px 80px; }
+header.hero { grid-column: 1 / -1; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 26px 28px; }
+.hero .eyebrow { margin: 0; color: var(--accent); font-size: .8rem; font-weight: 800; letter-spacing: .12em; }
+.hero h1 { margin: 6px 0 8px; font-size: clamp(1.7rem, 3.4vw, 2.4rem); line-height: 1.25; }
+.hero p { margin: 6px 0; color: var(--ink-2); }
+.hero .meta { font-size: .88rem; }
+nav.toc { position: sticky; top: 16px; align-self: start; max-height: calc(100vh - 32px); overflow: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+nav.toc h2 { margin: 0 0 6px; font-size: 1rem; }
+nav.toc ol { margin: 0; padding-left: 0; list-style: none; }
+nav.toc li { margin: 2px 0; }
+nav.toc a { display: block; padding: 3px 8px; border-radius: 6px; font-size: .92rem; font-weight: 600; text-decoration: none; color: var(--ink); }
+nav.toc a:hover { background: var(--surface-2); color: var(--link); text-decoration: underline; }
+nav.toc .num { display: inline-block; min-width: 2em; color: var(--accent); font-weight: 800; }
+details.toc-mobile { display: none; }
+main { min-width: 0; }
+section.card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 22px 26px; margin-bottom: 22px; }
+section.card > h2 { margin: 0 0 10px; font-size: 1.45rem; line-height: 1.4; border-bottom: 2px solid var(--line); padding-bottom: 8px; }
+section.card > h2 .n { color: var(--accent); margin-right: .4em; }
+h3 { margin: 22px 0 6px; font-size: 1.12rem; }
+p, ul, ol { margin: 8px 0; }
+li { margin: 4px 0; }
+.callout { border: 1px solid; border-left-width: 5px; border-radius: 10px; padding: 12px 16px; margin: 14px 0; }
+.callout > strong:first-child { display: block; margin-bottom: 2px; letter-spacing: .04em; }
+.callout p { margin: 4px 0; }
+.note { background: var(--note-bg); border-color: var(--note-line); color: var(--note-ink); }
+.safe { background: var(--safe-bg); border-color: var(--safe-line); color: var(--safe-ink); }
+.warn { background: var(--warn-bg); border-color: var(--warn-line); color: var(--warn-ink); }
+.blocked { background: var(--block-bg); border-color: var(--block-line); color: var(--block-ink); }
+.callout code { background: transparent; color: inherit; border-color: currentColor; }
+.callout a { color: inherit; }
+ol.steps { counter-reset: s; list-style: none; padding: 0; }
+ol.steps > li { counter-increment: s; position: relative; margin: 12px 0; padding: 12px 14px 12px 58px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px; }
+ol.steps > li::before { content: counter(s); position: absolute; left: 14px; top: 12px; width: 30px; height: 30px; border-radius: 50%; background: var(--accent); color: var(--surface); display: grid; place-items: center; font-weight: 800; }
+ol.steps > li > strong:first-child { display: block; font-size: 1.02rem; }
+.table-wrap { overflow-x: auto; margin: 12px 0; border: 1px solid var(--line); border-radius: 10px; }
+table { width: 100%; border-collapse: collapse; min-width: 520px; font-size: .95rem; }
+th, td { padding: 9px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { background: var(--surface-2); font-weight: 800; }
+tr:last-child td { border-bottom: 0; }
+table.types { min-width: 760px; }
+table.types td:nth-child(2) { min-width: 15em; }
+table.types td:first-child { min-width: 8em; }
+.chip { display: inline-block; border: 1px solid; border-radius: 999px; padding: 0 10px; font-size: .88rem; font-weight: 800; white-space: nowrap; }
+.chip.ok { background: var(--safe-bg); border-color: var(--safe-line); color: var(--safe-ink); }
+.chip.info { background: var(--note-bg); border-color: var(--note-line); color: var(--note-ink); }
+.chip.warn { background: var(--warn-bg); border-color: var(--warn-line); color: var(--warn-ink); }
+.chip.block { background: var(--block-bg); border-color: var(--block-line); color: var(--block-ink); }
+.chip.action { background: var(--surface-2); border-color: var(--accent); color: var(--ink); }
+.chip.unknown { background: var(--surface-2); border-color: var(--ink-2); color: var(--ink); border-style: dashed; }
+dl.gloss { display: grid; grid-template-columns: minmax(9em, max-content) 1fr; gap: 6px 16px; }
+dl.gloss dt { font-weight: 800; }
+dl.gloss dd { margin: 0; }
+details.faq { border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; margin: 10px 0; background: var(--surface-2); }
+details.faq summary { cursor: pointer; font-weight: 800; color: var(--ink); }
+details.faq summary:hover { color: var(--link); }
+.back { display: inline-block; margin-top: 10px; font-size: .9rem; }
+footer { color: var(--ink-2); font-size: .88rem; }
+@media (max-width: 900px) {
+  .layout { grid-template-columns: 1fr; gap: 16px; padding: 14px 14px 60px; }
+  nav.toc { display: none; }
+  details.toc-mobile { display: block; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; }
+  details.toc-mobile summary { cursor: pointer; font-weight: 800; }
+  details.toc-mobile ol { padding-left: 1.4em; }
+  section.card { padding: 16px 16px; }
+  header.hero { padding: 18px; }
+  dl.gloss { grid-template-columns: 1fr; }
+  .table-wrap::before { content: '← 表は横にスクロールできます'; position: sticky; left: 0; display: block; padding: 4px 10px; background: var(--surface-2); color: var(--ink-2); font-size: .82rem; }
+  dl.gloss dd { margin-bottom: 8px; }
+}
+@media print { nav.toc, details.toc-mobile, .back { display: none; } .layout { display: block; } }
+</style>
+</head>
+<body>
+<a class="skip" href="#s0">本文へ移動</a>
+<div class="layout" id="top">
+  <header class="hero">
+    <p class="eyebrow">PALGUARD · USER MANUAL</p>
+    <h1>PalGuard 利用マニュアル（はじめての人向け）</h1>
+    <p>PalGuard は、Palworld に入れた MOD の状態を<strong>安全に確認</strong>し、必要なときだけ<strong>確認と承認のうえで</strong>変更するための Windows アプリです。</p>
+    <p class="meta">対象: PalGuard 1.0（インストーラー版 2.0.0） / Windows 10・11（x64） / Palworld Steam 版と Windows 版専用サーバー</p>
+  </header>
+
+  <nav class="toc" aria-label="目次">
+    <h2>目次</h2>
+    <ol>
+      <li><a href="#s0"><span class="num">0</span>PalGuardとは</a></li>
+      <li><a href="#s1"><span class="num">1</span>最初の使い方</a></li>
+      <li><a href="#s2"><span class="num">2</span>画面の見方</a></li>
+      <li><a href="#s3"><span class="num">3</span>MODの種類</a></li>
+      <li><a href="#s4"><span class="num">4</span>状態表示の意味</a></li>
+      <li><a href="#s5"><span class="num">5</span>Previewとは</a></li>
+      <li><a href="#s6"><span class="num">6</span>承認と実行</a></li>
+      <li><a href="#s7"><span class="num">7</span>バックアップ・元に戻す・復旧</a></li>
+      <li><a href="#s8"><span class="num">8</span>MOD全体（Whole-MOD）</a></li>
+      <li><a href="#s9"><span class="num">9</span>プロファイル</a></li>
+      <li><a href="#s10"><span class="num">10</span>Steam Workshop</a></li>
+      <li><a href="#s11"><span class="num">11</span>UE4SSと読み込み順</a></li>
+      <li><a href="#s12"><span class="num">12</span>専用サーバー</a></li>
+      <li><a href="#s13"><span class="num">13</span>よくあるメッセージ</a></li>
+      <li><a href="#s14"><span class="num">14</span>トラブルシューティング</a></li>
+      <li><a href="#s15"><span class="num">15</span>対応していないこと</a></li>
+      <li><a href="#s16"><span class="num">16</span>安全設計</a></li>
+      <li><a href="#glossary"><span class="num">＋</span>用語集</a></li>
+      <li><a href="#faq"><span class="num">＋</span>よくある質問</a></li>
+    </ol>
+  </nav>
+
+  <main id="main">
+    <details class="toc-mobile">
+      <summary>目次を開く</summary>
+      <ol>
+        <li><a href="#s0">PalGuardとは</a></li>
+        <li><a href="#s1">最初の使い方</a></li>
+        <li><a href="#s2">画面の見方</a></li>
+        <li><a href="#s3">MODの種類</a></li>
+        <li><a href="#s4">状態表示の意味</a></li>
+        <li><a href="#s5">Previewとは</a></li>
+        <li><a href="#s6">承認と実行</a></li>
+        <li><a href="#s7">バックアップ・元に戻す・復旧</a></li>
+        <li><a href="#s8">MOD全体（Whole-MOD）</a></li>
+        <li><a href="#s9">プロファイル</a></li>
+        <li><a href="#s10">Steam Workshop</a></li>
+        <li><a href="#s11">UE4SSと読み込み順</a></li>
+        <li><a href="#s12">専用サーバー</a></li>
+        <li><a href="#s13">よくあるメッセージ</a></li>
+        <li><a href="#s14">トラブルシューティング</a></li>
+        <li><a href="#s15">対応していないこと</a></li>
+        <li><a href="#s16">安全設計</a></li>
+        <li><a href="#glossary">用語集</a> / <a href="#faq">よくある質問</a></li>
+      </ol>
+    </details>
+
+    <section class="card" id="s0" aria-labelledby="h0">
+      <h2 id="h0"><span class="n">0.</span>PalGuardとは</h2>
+      <p>PalGuard は「MOD を入れたら Palworld が起動しない」「何が入っているか分からない」といったときに、<strong>まず現在の状態を読み取って見える化する</strong>ためのツールです。そのうえで、PalGuard が安全だと確認できる操作に限り、MOD の有効化・無効化・インストールなどを手伝います。</p>
+      <h3>できること</h3>
+      <ul>
+        <li>Palworld フォルダーを<strong>読み取り専用で</strong>スキャンし、MOD の候補・前提ツール（UE4SS など）・確認が必要な点を一覧にする</li>
+        <li>診断結果を Markdown / JSON のレポートとして保存する</li>
+        <li>PAK MOD（Manual PAK / LogicMod）のインストール・有効化・無効化・PalGuard で入れたものの更新やアンインストール</li>
+        <li>PAK と Lua / ネイティブ MOD をまとめた「MOD全体」の有効化・無効化（登録した場合）</li>
+        <li>UE4SS の <code>mods.txt</code> の読み込み順の変更（条件を満たす場合のみ）</li>
+        <li>プロファイル（望む有効/無効の組み合わせ）の保存と差分の確認</li>
+        <li>Steam Workshop の MOD がどのファイルと対応していそうかの確認（読み取りのみ）</li>
+        <li>Windows 版専用サーバーの MOD 有効/無効（<code>ActiveModList</code>）の変更</li>
+      </ul>
+      <h3>勝手にしないこと</h3>
+      <div class="callout safe">
+        <strong>SAFE — PalGuard が絶対にしないこと</strong>
+        <ul>
+          <li>セーブデータを読み書きしない</li>
+          <li>PalGuard が入れた記録のないファイル（管理外・不明なファイル）を勝手に削除・移動・名前変更しない</li>
+          <li>確認画面（Preview）と承認なしに何かを変更しない</li>
+          <li>Steam の購読・購読解除をしない。Palworld・Steam・サーバーを起動/終了しない</li>
+          <li>「どちらの MOD を優先するか」などの判断を推測で自動決定しない</li>
+        </ul>
+      </div>
+      <a class="back" href="#top">↑ ページの先頭へ</a>
+    </section>
+
+    <section class="card" id="s1" aria-labelledby="h1">
+      <h2 id="h1"><span class="n">1.</span>最初の使い方</h2>
+      <p>最初はスキャン（読み取り）だけで構いません。スキャンではファイルは一切変更されません。</p>
+      <ol class="steps">
+        <li><strong>PalGuard を起動する</strong>画面上部に「Palworld MOD 診断・管理」と表示されます。すぐ下の 4 つの手順カードのうち、今やるべき手順が「今ここ」と強調されます。</li>
+        <li><strong>Palworld 環境を選ぶ</strong>自分の PC で遊ぶ場合は「Steamクライアント（自分のPCのPalworld）」のまま、「フォルダーを選択」を押して Palworld のフォルダー（<code>Palworld.exe</code> があるフォルダー）を選びます。<br>例: <code>C:\Program Files (x86)\Steam\steamapps\common\Palworld</code><br>専用サーバーを運用している人だけ「専用サーバー（PalServer）」を選びます（<a href="#s12">12章</a>）。</li>
+        <li><strong>スキャン前の確認をしてスキャンする</strong>Palworld を終了し、Steam が Palworld を更新・インストールしていないことを確かめて、2 つのチェックを入れます。「スキャン」ボタンが押せるようになります。押せない場合はボタンの下に理由が表示されます。</li>
+        <li><strong>結果を見る</strong>「スキャン結果と次にやること」に、要確認の点と見るべき場所へのリンクが出ます。「表示の見方」を開くと記号とラベルの意味を確認できます（<a href="#s4">4章</a>）。</li>
+        <li><strong>必要なら Preview を作る</strong>変えたい MOD があれば、その操作の「Preview」ボタン（ボタン内に「まだ変更しません」と表示）を押します。</li>
+        <li><strong>内容を確認する</strong>Preview に表示された「対象」「変更内容」「バックアップ対象」を読みます。停止理由が出ている場合は実行できません（<a href="#s13">13章</a>）。</li>
+        <li><strong>承認する</strong>内容に同意できたら、確認のチェックを入れる／承認ボタンを押します。Palworld（サーバーの場合はサーバー）は終了しておきます。</li>
+        <li><strong>実行（Apply）</strong>「実際に変更します」と書かれたボタンで実行します。PalGuard はバックアップ → 変更 → 検証の順に進め、失敗したら元に戻します。</li>
+        <li><strong>結果を確認する</strong>結果（完了・元に戻した・復旧が必要 など）を読み、「再スキャン」で最新の状態を確認します。</li>
+      </ol>
+      <div class="callout note">
+        <strong>NOTE</strong>
+        <p>前回選んだ Palworld フォルダーは次回起動時にも表示されます（この PC の PalGuard 内にだけ記録されます）。</p>
+      </div>
+      <a class="back" href="#top">↑ ページの先頭へ</a>
+    </section>
+
+    <section class="card" id="s2" aria-labelledby="h2">
+      <h2 id="h2"><span class="n">2.</span>画面の見方</h2>
+      <p>PalGuard は 1 画面を上から順に読む作りです。見出しの横の <span class="chip info">? ヘルプ</span> を押すと、その機能の短い説明（これは何？ / いつ使う？ / PalGuard がすること / しないこと）がその場で開きます。</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>場所</th><th>役割</th></tr></thead>
+        <tbody>
+          <tr><td>対象の切り替え</td><td>「Steamクライアント」か「専用サーバー（PalServer）」かを選びます。選択中のボタンには ✓ が付き、右に「現在の対象」が表示されます。</td></tr>
+          <tr><td>使い方の流れ（4 つのカード）</td><td>フォルダー選択 → スキャン前の確認 → スキャン → 結果確認。完了は ✓、今の手順は「今ここ」。</td></tr>
+          <tr><td>対象カード</td><td>選んだフォルダー、「フォルダーを選択」「スキャン」ボタン、スキャン前の確認。</td></tr>
+          <tr><td>スキャン結果と次にやること</td><td>要確認の点・表示の見方・次に見る場所へのリンク。</td></tr>
+          <tr><td>診断結果を保存</td><td>Markdown / JSON のレポートを PalGuard のアプリ用フォルダーに保存します。</td></tr>
+          <tr><td>スキャン結果の概要</td><td>見つかった候補の数（種類別）。</td></tr>
+          <tr><td>前提ツール</td><td>UE4SS / PalSchema の状態とバージョン確認、更新の Preview。</td></tr>
+          <tr><td>確認ポイント</td><td>注意が必要な点の一覧。</td></tr>
+          <tr><td>依存・競合の根拠</td><td>MOD 同士の関係について、確認できた根拠。</td></tr>
+          <tr><td>ロード順診断</td><td>読み込み順について根拠から言えること（変更はしません）。</td></tr>
+          <tr><td>MOD候補一覧</td><td>見つかった MOD と状態。検索・絞り込み。ここから各種操作（Preview）へ進みます。</td></tr>
+          <tr><td>UE4SS mods.txt / MOD全体 / Workshop / プロファイル</td><td>各章で説明する機能。どれもボタンを押すまで何も読み込みません。</td></tr>
+          <tr><td>Manual PAK / LogicMod の操作</td><td>インストール・有効化/無効化・更新・アンインストール。すべて Preview → 承認 → 実行。</td></tr>
+        </tbody>
+      </table></div>
+      <div class="callout note">
+        <strong>NOTE — ボタンの見分け方</strong>
+        <ul>
+          <li>ボタン内に <strong>「まだ変更しません」</strong>… Preview（確認のみ）</li>
+          <li>ボタン内に <strong>「実際に変更します」</strong>… 承認して実行（ファイルが変わります）</li>
+          <li>ボタン内に <strong>「PalGuardの記録だけを保存」</strong>… PalGuard 内部の記録だけを変更（ゲームフォルダーは変わりません）</li>
+          <li>点線の枠で薄い背景のボタン… 今は押せません。近くに理由が表示されます。</li>
+        </ul>
+      </div>
+      <a class="back" href="#top">↑ ページの先頭へ</a>
+    </section>
+
+    <section class="card" id="s3" aria-labelledby="h3">
+      <h2 id="h3"><span class="n">3.</span>MODの種類</h2>
+      <p>Palworld の MOD は、置き場所と動き方によっていくつかの種類があります。ユーザーから見た違いは次のとおりです。</p>
+      <div class="table-wrap"><table class="types">
+        <thead><tr><th>種類</th><th>置き場所の例</th><th>ユーザーから見た特徴</th><th>PalGuardでできること</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Manual PAK</strong></td><td><code>Pal\Content\Paks\</code> 直下の <code>.pak</code></td><td>ファイルを置くだけで読み込まれる PAK。無効にするとファイル名の末尾が <code>.pak.disabled</code> になります。</td><td>インストール（1件 / 2〜64件まとめて）、有効化・無効化（1件 / まとめて）、PalGuard で入れたものだけアンインストール。更新は「アンインストール → インストール」。</td></tr>
+          <tr><td><strong>LogicMod PAK</strong></td><td><code>Pal\Content\Paks\LogicMods\</code> 直下の <code>.pak</code></td><td>ゲームの動きを変える PAK。UE4SS などと組み合わせることが多い。</td><td>インストール（1件）、有効化・無効化、PalGuard で入れたものだけ更新・アンインストール、復旧。</td></tr>
+          <tr><td><strong>Lua MOD（UE4SS）</strong></td><td><code>…\ue4ss\Mods\&lt;名前&gt;\Scripts\main.lua</code></td><td>UE4SS が読み込むスクリプト MOD。</td><td>検出。有効/無効は「MOD全体」に登録したメンバーとしてのみ、<code>mods.txt</code> の行で切り替え。インストール・更新・削除は非対応。</td></tr>
+          <tr><td><strong>ネイティブ MOD（UE4SS C++）</strong></td><td><code>…\ue4ss\Mods\&lt;名前&gt;\dlls\*.dll</code></td><td>UE4SS が読み込む DLL の MOD。</td><td>Lua MOD と同じ条件。</td></tr>
+          <tr><td><strong>UE4SS 本体</strong></td><td><code>Pal\Binaries\Win64\</code> 付近</td><td>Lua / ネイティブ MOD を動かすためのローダー。</td><td>配置・バージョンの確認、更新の Preview。本体の更新の実行は厳密な確認条件をすべて満たした場合のみ。</td></tr>
+          <tr><td><strong>PalSchema</strong></td><td>UE4SS の Mods 内</td><td>一部の MOD が必要とする前提ツール。</td><td>検出と公式リリースとの比較（確認のみ）。</td></tr>
+          <tr><td><strong>Steam Workshop</strong></td><td><code>steamapps\workshop\content\1623730</code></td><td>Steam で購読すると Steam が自動で入れる MOD。</td><td>対応候補の表示と公式ページを開くことだけ（<a href="#s10">10章</a>）。</td></tr>
+        </tbody>
+      </table></div>
+      <div class="callout note">
+        <strong>NOTE</strong>
+        <p>ゲーム本体の PAK（<code>Pal-Windows.pak</code>）は操作対象になりません。</p>
+      </div>
+      <a class="back" href="#top">↑ ページの先頭へ</a>
+    </section>
+
+    <section class="card" id="s4" aria-labelledby="h4">
+      <h2 id="h4"><span class="n">4.</span>状態表示の意味</h2>
+      <p>PalGuard の表示は色だけでなく、記号と言葉で意味を伝えます。</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>表示</th><th>意味</th></tr></thead>
+        <tbody>
+          <tr><td><span class="chip ok">✓ 確認済み</span></td><td>根拠を確認できました。</td></tr>
+          <tr><td><span class="chip info">i 情報・読み取りのみ（read-only）</span></td><td>表示するだけで、PalGuard は変更しません。</td></tr>
+          <tr><td><span class="chip warn">! 要確認</span></td><td>問題の可能性があります。説明を読んでください。</td></tr>
+          <tr><td><span class="chip action">▶ 操作できる</span></td><td>Preview を作れます。Preview 自体は何も変更しません。</td></tr>
+          <tr><td><span class="chip block">⛔ 停止中（blocked）</span></td><td>安全に判断できないため PalGuard が止めています。故障とは限りません。</td></tr>
+          <tr><td><span class="chip unknown">? 未確認（unknown）</span></td><td>確かめられていません。「問題なし」という意味ではありません。</td></tr>
+        </tbody>
+      </table></div>
+      <h3>よく出てくる状態の言葉</h3>
+      <dl class="gloss">
+        <dt>管理済み（managed）</dt><dd>PalGuard 自身がインストールした記録があるファイル。更新・アンインストールは管理済みのものだけが対象です。</dd>
+        <dt>管理外（unmanaged）</dt><dd>PalGuard の記録がないファイル（自分で置いた MOD など）。表示・有効化/無効化の対象にはなりますが、アンインストールや更新はしません。ファイル名が似ているだけで管理済みにはなりません。</dd>
+        <dt>有効（enabled）</dt><dd>ゲームに読み込まれる状態。PAK なら <code>.pak</code>、<code>mods.txt</code> なら <code>: 1</code>。</dd>
+        <dt>無効（disabled）</dt><dd>読み込まれない状態。PAK なら <code>.pak.disabled</code>、<code>mods.txt</code> なら <code>: 0</code>。</dd>
+        <dt>未確認・不明（unknown）</dt><dd>種類や状態を確かめられなかったもの。PalGuard は操作を提案しません。</dd>
+        <dt>判定保留（ambiguous）</dt><dd>複数の解釈ができて 1 つに決められない状態。例: 同じ PAK の有効版と無効版が両方ある、UE4SS の候補が複数ある。</dd>
+        <dt>停止中（blocked）</dt><dd>安全に進める根拠がそろっていない状態。停止理由が表示されます（<a href="#s13">13章</a>）。</dd>
+        <dt>読み取りのみ（read-only）</dt><dd>その機能では表示だけ行い、変更はしない状態。</dd>
+      </dl>
+      <a class="back" href="#top">↑ ページの先頭へ</a>
+    </section>
+
+    <section class="card" id="s5" aria-labelledby="h5">
+      <h2 id="h5"><span class="n">5.</span>Previewとは</h2>
+      <p>Preview は「実行したら何が変わるか」を実行前に見せる確認画面です。</p>
+      <div class="callout safe">
+        <strong>SAFE</strong>
+        <p>Preview の時点では、まだ何も変更されません。何度作っても大丈夫です。</p>
+      </div>
+      <p>Preview には主に次の内容が表示されます。</p>
+      <ul>
+        <li><strong>対象</strong> … 変更されるファイルや設定の行</li>
+        <li><strong>変更内容</strong> … 例: <code>A.pak</code> → <code>A.pak.disabled</code>、<code>mods.txt</code> の順番の前後</li>
+        <li><strong>バックアップ対象</strong> … 実行前に控えを取るファイル</li>
+        <li><strong>停止理由</strong> … 実行できない場合の理由</li>
+        <li><strong>技術詳細</strong> … サイズや SHA-256（内容の指紋）など。普段は読まなくて構いません</li>
+      </ul>
+      <p>Manual PAK の 1 件切り替えでは、「有効化/無効化プランを確認」→「実行前確認へ」の 2 段階です。「実行前確認へ」では PalGuard 本体が最新の状態を読み直して最終確認を作ります。この段階でもまだ変更しません。</p>
+      <a class="back" href="#top">↑ ページの先頭へ</a>
+    </section>
+
+    <section class="card" id="s6" aria-labelledby="h6">
+      <h2 id="h6"><span class="n">6.</span>承認と実行（Approval / Apply）</h2>
+      <p>Preview の内容に同意したときだけ、承認して実行します。</p>
+      <h3>押す前に確認すること</h3>
+      <ul>
+        <li>対象が、変えたい MOD だけになっているか</li>
+        <li>変更内容（有効→無効 など）が意図どおりか</li>
+        <li>バックアップ対象が表示されているか</li>
+        <li>Palworld を終了しているか（専用サーバーの場合はサーバーを停止しているか）</li>
+        <li>停止理由が出ていないか</li>
+      </ul>
+      <div class="callout warn">
+        <strong>ATTENTION</strong>
+        <p>「実際に変更します」と書かれたボタンは、Palworld のフォルダー内のファイルや設定を実際に変更します。Preview に表示されたもの以外は変更しません。</p>
+      </div>
+      <h3>実行すると何が起きるか</h3>
+      <ol>
+        <li>Preview の後に対象が変わっていないか確認（変わっていたら止まります。もう一度 Preview してください）</li>
+        <li>Palworld / サーバーが起動していないか確認（確認できない場合も止まります）</li>
+        <li>バックアップを作成し、正しく取れたか確認</li>
+        <li>変更</li>
+        <li>変更結果を検証。失敗したらバックアップから元に戻す</li>
+      </ol>
+      <p>変更は、多くの場合 Palworld の次回起動から反映されます。専用サーバーはサーバーの再起動が必要です（PalGuard は再起動しません）。</p>
+      <a class="back" href="#top">↑ ページの先頭へ</a>
+    </section>
+
+    <section class="card" id="s7" aria-labelledby="h7">
+      <h2 id="h7"><span class="n">7.</span>バックアップ・元に戻す・復旧</h2>
+      <h3>失敗したらどうなる？</h3>
+      <ul>
+        <li><strong>バックアップ</strong> … 変更前に、変更対象のファイルの控えを PalGuard のアプリ用フォルダーに作ります。控えが正しいか（サイズと SHA-256）を確認してから変更します。控えは自動では削除しません。</li>
+        <li><strong>元に戻す（ロールバック）</strong> … 変更や検証に失敗した場合、バックアップから変更前の状態に戻します。結果に「元に戻しました」と表示されます。</li>
+        <li><strong>復旧（リカバリー）</strong> … PC の電源断などで途中で止まり、元に戻せたことも確認できない場合は「復旧が必要」と表示されます。PalGuard は記録（ジャーナル）を残しているので、次回起動時に復旧の入口を表示します。復旧が終わるまで、ほかの変更操作は止まります。</li>
+      </ul>
+      <div class="callout note">
+        <strong>NOTE — 復旧の入口がある場所</strong>
+        <ul>
+          <li>PAK の操作 … 各操作の欄に「復旧」「リカバリー」ボタンが表示されます</li>
+          <li>LogicMod の更新 … 「LogicMod更新の復旧」</li>
+          <li>UE4SS 本体の更新 … 「未完了のUE4SS更新」</li>
+          <li>mods.txt / ActiveModList など設定ファイルの変更 … UE4SS mods.txt 欄の「未完了の設定変更を確認」</li>
+        </ul>
+      </div>
+      <div class="callout warn">
+        <strong>ATTENTION — 保証の範囲</strong>
+        <p>バックアップは PalGuard が変更したファイルだけが対象です。Palworld 全体やセーブデータのバックアップではありません。記録が読めない・状態が予想と違う場合、PalGuard は推測で直さずに止まります。その場合は表示された理由を確認してください。</p>
+      </div>
+      <a class="back" href="#top">↑ ページの先頭へ</a>
+    </section>
+
+    <section class="card" id="s8" aria-labelledby="h8">
+      <h2 id="h8"><span class="n">8.</span>MOD全体（Whole-MOD）</h2>
+      <p>1 つの MOD が「LogicMod PAK ＋ Lua MOD ＋ ネイティブ MOD」のように複数の部品でできていることがあります。「MOD全体」は、それらを<strong>あなたが選んで</strong> 1 つの MOD として登録し、まとめて有効化/無効化する機能です。</p>
+      <ol class="steps">
+        <li><strong>候補を確認する</strong>LogicMod PAK の操作欄で「MOD全体の構成」を確認すると、同じ MOD かもしれない Lua / ネイティブ部品の<strong>候補</strong>が表示されます。</li>
+        <li><strong>含める部品を選んで Preview</strong>同じ MOD だとあなたが判断したものだけにチェックを入れ、「登録内容をPreview」を押します。</li>
+        <li><strong>管理登録する</strong>「この構成で管理登録する」を押すと、PalGuard の記録にだけ保存されます。ゲームフォルダーのファイルは変わりません。</li>
+        <li><strong>まとめて有効化/無効化</strong>「MOD全体の管理」で「管理bundleを確認」→「MOD全体を有効化/無効化 Preview」→ 承認して実行。PAK の切り替えと <code>mods.txt</code> の該当行の変更を 1 つの操作として行います。</li>
+      </ol>
+      <div class="callout safe">
+        <strong>SAFE</strong>
+        <ul>
+          <li>PalGuard は名前や置き場所が似ているだけで「同じ MOD」と断定しません。</li>
+          <li>Lua / ネイティブのファイルは移動・削除・名前変更しません（<code>mods.txt</code> の行だけ変更）。PalGuard に削除や更新の権限がない部品には手を付けません。</li>
+          <li>登録後に部品の中身が変わった・見つからない等の場合は「要再確認」になり、すべての操作が止まります。</li>
+        </ul>
+      </div>
+      <p>Lua / ネイティブ部品を含む MOD全体の更新・アンインストールは対応していません。PAK だけの MOD全体は、LogicMod の更新・アンインストールを使います。登録の解除は「登録を解除（ファイルは変更しません）」から行えます。</p>
+      <a class="back" href="#top">↑ ページの先頭へ</a>
+    </section>
+
+    <section class="card" id="s9" aria-labelledby="h9">
+      <h2 id="h9"><span class="n">9.</span>プロファイル</h2>
+      <p>プロファイルは「どの PAK を有効/無効にしたいか」を名前を付けて保存した<strong>メモ（記録）</strong>です。MOD ファイルそのものではなく、保存しても MOD ファイルは変わりません。</p>
+      <ol class="steps">
+        <li><strong>作る</strong>スキャン後、「現在の状態から新しいプロファイルを作る」を押します。</li>
+        <li><strong>名前と望む状態を決める</strong>「プロファイル名」（例: 通常プレイ用）を入力し、PAK ごとに「有効にしたい / 無効にしたい」を選んで「プロファイルを保存する」。</li>
+        <li><strong>差分を Preview</strong>「プロファイル一覧を表示」→「差分をPreview」。PalGuard が最新の状態を読み直し、違い・必要な操作・バックアップ対象を表示します。</li>
+        <li><strong>操作に反映</strong>Manual PAK は「有効化/無効化の選択に反映」で既存のまとめて操作へ渡します。<strong>反映だけでは何も変更されません。</strong>その後、Manual PAK 操作で Preview → 承認 → 実行します。LogicMod PAK は 1 件ずつ操作します。</li>
+      </ol>
+      <div class="callout note">
+        <strong>NOTE</strong>
+        <p>読み込み順の変更はプロファイルでは行えません（1.0 では未対応）。有効版と無効版が両方ある PAK はプロファイルに含められません。安全に進められない項目があるとプロファイル全体が停止中になります。</p>
+      </div>
+      <a class="back" href="#top">↑ ページの先頭へ</a>
+    </section>
+
+    <section class="card" id="s10" aria-labelledby="h10">
+      <h2 id="h10"><span class="n">10.</span>Steam Workshop</h2>
+      <p>Workshop の MOD は Steam が管理します。PalGuard の Workshop 機能は<strong>ユーザー操作のみ（USER_MEDIATED_ONLY）</strong>です。</p>
+      <ul>
+        <li>「Workshopとの対応を確認」で、同じ Steam ライブラリの Workshop フォルダーを読み取り、Info.json とインストール済みファイルの対応<strong>候補</strong>を表示します。候補はファイル名・サイズ等の一致で、所有関係の証明ではありません。</li>
+        <li>「Steamのページを開く」で公式のアイテムページを開けます。購読・購読解除は Steam の画面で行ってください。</li>
+      </ul>
+      <div class="callout blocked">
+        <strong>PalGuard が Workshop でしないこと</strong>
+        <p>Steam アカウントへの購読（subscribe）・購読解除（unsubscribe）、Workshop ファイルの変更・削除は一切行いません。購読状態も読み取れません。購読解除後のファイル削除は Steam が行います。</p>
+      </div>
+      <a class="back" href="#top">↑ ページの先頭へ</a>
+    </section>
+
+    <section class="card" id="s11" aria-labelledby="h11">
+      <h2 id="h11"><span class="n">11.</span>UE4SSと読み込み順（Load Order）</h2>
+      <p>UE4SS は <code>mods.txt</code> の上から順に MOD を読み込みます。PalGuard は、<strong>どの mods.txt が実際に使われているかを確定できるときだけ</strong>、選んだ MOD の順番を入れ替えます。</p>
+      <h3>できること</h3>
+      <ul>
+        <li>「mods.txtを確認」で内容と有効/無効を表示</li>
+        <li>並べ替え可能な MOD を ↑ / ↓ で並べ、「読み込み順をPreview」→ 承認して変更（バックアップあり、失敗時は元に戻す）</li>
+        <li>組み込み MOD・<code>Keybinds</code>（最後に固定）・コメント・分からない行はそのまま残します</li>
+      </ul>
+      <h3>なぜ BLOCK される（止まる）のか</h3>
+      <div class="callout blocked">
+        <strong>BLOCKED = 故障 とは限りません</strong>
+        <p>UE4SS は設定や環境によって、別の場所の mods.txt を使うことがあります。PalGuard が「どれが本物か」を確認できないまま書き換えると、効かない・別の設定を壊すおそれがあります。そのため、次のような場合は<strong>読み取りのみ</strong>になります。</p>
+        <ul>
+          <li>UE4SS の配置候補が複数ある（multiple UE4SS locations）</li>
+          <li>UE4SS の設定で mods.txt や Mods フォルダーの場所が変更されている</li>
+          <li>最後に Palworld を起動したときの記録（<code>UE4SS.log</code>）がない・古い・判断できない</li>
+          <li>mods.txt がない、文字コードが UTF-8 でない、同じ MOD の行が重複している</li>
+          <li>MOD フォルダーに <code>enabled.txt</code> がある（UE4SS がその MOD では mods.txt を無視するため）</li>
+        </ul>
+        <p>多くの場合、UE4SS の配置を 1 つに整理する、または一度 Palworld を起動して終了し（<code>UE4SS.log</code> が新しくなります）再スキャンすると確認できるようになります。</p>
+      </div>
+      <p>PAK の読み込み優先順位や専用サーバーの <code>ActiveModList</code> の順番は、公式に順序の意味が定められていないため変更できません（診断の表示のみ）。「ロード順診断」は根拠から言えることを表示するだけで、変更はしません。</p>
+      <h3>UE4SS 本体の更新</h3>
+      <p>「前提ツール」で UE4SS / PalSchema の状態を確認し、更新の Preview を見られます。UE4SS 本体の更新を実際に行えるのは、PalGuard が定めた厳密な確認条件をすべて満たした場合だけです。条件を満たさない場合は Preview（確認）のみです。</p>
+      <a class="back" href="#top">↑ ページの先頭へ</a>
+    </section>
+
+    <section class="card" id="s12" aria-labelledby="h12">
+      <h2 id="h12"><span class="n">12.</span>専用サーバー（Dedicated Server）</h2>
+      <div class="callout note">
+        <strong>NOTE</strong>
+        <p>自分で Palworld 専用サーバーを運用している人向けです。<strong>使っていない人はこの章を読み飛ばして構いません。</strong></p>
+      </div>
+      <ol class="steps">
+        <li><strong>対象を切り替える</strong>画面上部で「専用サーバー（PalServer）」を選びます。</li>
+        <li><strong>サーバーフォルダーを選ぶ</strong><code>PalServer.exe</code> があるフォルダーを選ぶと自動でスキャンします。</li>
+        <li><strong>MOD の状態を見る</strong><code>PalModSettings.ini</code> の有無、MOD の一覧、有効かどうか、サーバー対応（IsServer）を表示します。</li>
+        <li><strong>有効化/無効化の Preview → 承認</strong>サーバーを停止してから、「有効化 Preview / 無効化 Preview」→「承認して変更する」。<code>Mods\PalModSettings.ini</code> の <code>ActiveModList</code> に 1 件追加または削除します（バックアップあり）。</li>
+        <li><strong>サーバーを再起動する</strong>反映にはサーバーの再起動が必要です。PalGuard は再起動しません。</li>
+      </ol>
+      <div class="callout safe">
+        <strong>SAFE — 専用サーバーでしないこと</strong>
+        <p>サーバーの起動・停止・再起動、起動オプションの変更、Workshop ソースや展開済みファイルの削除、ActiveModList の並べ替え、セーブデータへのアクセス。Linux 版専用サーバーは公式に MOD 対応していないため対象外です。</p>
+      </div>
+      <a class="back" href="#top">↑ ページの先頭へ</a>
+    </section>
+
+    <section class="card" id="s13" aria-labelledby="h13">
+      <h2 id="h13"><span class="n">13.</span>よくあるメッセージ</h2>
+      <p>画面には分かりやすい日本語が先に表示され、元のコードは「技術詳細」に入っています。</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>表示・コードの例</th><th>つまりどういうこと？</th><th>どうすればいい？</th></tr></thead>
+        <tbody>
+          <tr><td>読み取りのみ / READ ONLY</td><td>表示はできるが、安全に変更できる根拠がないので変更はしない。</td><td>そのまま使って問題ありません。変更したい場合は理由を確認。</td></tr>
+          <tr><td>停止中 / BLOCKED</td><td>安全に進める根拠がそろっていないので止めている。故障とは限らない。</td><td>「技術詳細」の停止理由を確認し、原因を解消してから Preview をやり直す。</td></tr>
+          <tr><td>未確認 / UNKNOWN</td><td>確かめられていない。「問題なし」ではない。</td><td>PalGuard は操作を提案しません。自分で内容を確認してください。</td></tr>
+          <tr><td>管理権限なし / authority unavailable</td><td>PalGuard が入れた記録がない、または変更してよい根拠が確認できない。</td><td>PalGuard では更新・削除できません。必要なら自分で対応するか、PalGuard でインストールし直す。</td></tr>
+          <tr><td>UE4SSの配置候補が複数 / multiple UE4SS locations</td><td>UE4SS が複数の場所にあり、どれが使われているか決められない。</td><td>不要な UE4SS を自分で整理してから再スキャン（<a href="#s11">11章</a>）。</td></tr>
+          <tr><td>停止しているか確認できません / process state unverified</td><td>Palworld（またはサーバー）が止まっているか確認できないので、変更を止めた。</td><td>Palworld / サーバーを終了してから再度実行。</td></tr>
+          <tr><td>起動中です / game running</td><td>Palworld またはサーバーが動いている。</td><td>終了してから実行。</td></tr>
+          <tr><td>再起動が必要 / restart required</td><td>変更は保存されたが、反映にはゲームやサーバーの再起動が必要。</td><td>Palworld を起動し直す／サーバーを再起動する（PalGuard は再起動しません）。</td></tr>
+          <tr><td>Preview後に変更されました</td><td>確認後にファイルが変わったので、安全のため止めた。</td><td>もう一度 Preview を作る。</td></tr>
+          <tr><td>未完了の変更があります / recovery required</td><td>前回の変更が途中で止まっている。</td><td>表示された復旧の入口から復旧する（<a href="#s7">7章</a>）。</td></tr>
+          <tr><td>要再確認（MOD全体）</td><td>登録した部品の中身が変わった・見つからない。</td><td>内容を確認し、必要なら登録を解除して登録し直す。</td></tr>
+        </tbody>
+      </table></div>
+      <a class="back" href="#top">↑ ページの先頭へ</a>
+    </section>
+
+    <section class="card" id="s14" aria-labelledby="h14">
+      <h2 id="h14"><span class="n">14.</span>トラブルシューティング</h2>
+      <details class="faq"><summary>スキャンできない（ボタンが押せない）</summary>
+        <p>フォルダーを選んでいない、または「スキャン前の確認」の 2 つにチェックが入っていません。ボタンの下に表示される理由を確認してください。スキャンが失敗した場合は、エラー内容の「詳細」を確認し、選んだフォルダーが Palworld のフォルダーかを確かめてください。</p>
+      </details>
+      <details class="faq"><summary>Palworld のフォルダーが分からない</summary>
+        <p>Steam のライブラリで Palworld を右クリック →「管理」→「ローカルファイルを閲覧」で開くフォルダーです。通常は <code>C:\Program Files (x86)\Steam\steamapps\common\Palworld</code>、別ドライブのライブラリなら <code>D:\SteamLibrary\steamapps\common\Palworld</code> のような場所です。</p>
+      </details>
+      <details class="faq"><summary>Apply（実行）できない・ボタンが出ない</summary>
+        <ul>
+          <li>Preview に停止理由が出ていないか確認（<a href="#s13">13章</a>）</li>
+          <li>確認のチェックボックスを入れたか確認</li>
+          <li>Palworld / サーバーを終了しているか確認</li>
+          <li>PalGuard が入れていないファイルは、更新・アンインストールの対象になりません</li>
+          <li>未完了の変更（復旧待ち）があると、ほかの変更は止まります</li>
+        </ul>
+      </details>
+      <details class="faq"><summary>Workshop の MOD を変更できない</summary>
+        <p>仕様です。Workshop の MOD は Steam が管理するため、PalGuard は変更しません。「Steamのページを開く」から Steam の画面で購読・購読解除を行ってください（<a href="#s10">10章</a>）。</p>
+      </details>
+      <details class="faq"><summary>UE4SS が複数見つかる</summary>
+        <p>UE4SS を別の方法で重ねて入れた場合などに起こります。PalGuard はどれが使われているかを推測しません。使っていない方を自分で整理し、Palworld を一度起動・終了してから再スキャンしてください。</p>
+      </details>
+      <details class="faq"><summary>「再起動が必要」と出た</summary>
+        <p>変更は完了しています。Palworld を起動し直す（専用サーバーはサーバーを再起動する）と反映されます。</p>
+      </details>
+      <details class="faq"><summary>復旧（リカバリー）の表示が出た</summary>
+        <p>前回の変更が途中で止まっています。表示された復旧ボタンで内容を確認し、承認して復旧してください。復旧が終わるまでほかの変更は止まります。状態が予想と違う場合、PalGuard は止まったままになることがあります。その場合は表示された理由を確認してください（<a href="#s7">7章</a>）。</p>
+      </details>
+      <details class="faq"><summary>不明な MOD（未分類・未確認）がある</summary>
+        <p>PalGuard が種類を判断できなかったファイルです。削除や移動はしません。「詳細を見る」で場所を確認し、自分で入れたものか確かめてください。</p>
+      </details>
+      <details class="faq"><summary>Windows の SmartScreen 警告が出る</summary>
+        <p>現在のインストーラーはコード署名されていないため、警告が表示されることがあります。</p>
+      </details>
+      <a class="back" href="#top">↑ ページの先頭へ</a>
+    </section>
+
+    <section class="card" id="s15" aria-labelledby="h15">
+      <h2 id="h15"><span class="n">15.</span>PalGuardが現在対応していないこと</h2>
+      <ul>
+        <li>セーブデータの読み書き・バックアップ</li>
+        <li>Steam Workshop の購読・購読解除・ファイル変更（ユーザーが Steam で操作）</li>
+        <li>PalGuard が入れていない MOD のアンインストール・更新</li>
+        <li>Lua / ネイティブ MOD のインストール・更新・削除（有効/無効は MOD全体のメンバーとして mods.txt でのみ）</li>
+        <li>Lua / ネイティブ部品を含む MOD全体の更新・アンインストール</li>
+        <li>PalSchema のインストール・更新（確認のみ）</li>
+        <li>PAK の読み込み優先順位の変更、専用サーバーの ActiveModList の並べ替え</li>
+        <li>MOD 同士の競合で「どちらを使うか」の自動決定</li>
+        <li>専用サーバーの起動・停止・再起動、起動オプションの変更、Workshop ソースや展開済みファイルの削除</li>
+        <li>Linux 版専用サーバー、Steam 以外の Palworld、macOS</li>
+        <li>自動アップデート</li>
+      </ul>
+      <a class="back" href="#top">↑ ページの先頭へ</a>
+    </section>
+
+    <section class="card" id="s16" aria-labelledby="h16">
+      <h2 id="h16"><span class="n">16.</span>安全設計 — なぜすぐ操作してくれないことがあるのか</h2>
+      <p>PalGuard は「便利さ」より「壊さないこと」を優先しています。そのため、次のように慎重に動きます。</p>
+      <ul>
+        <li><strong>まず読むだけ</strong> … スキャンは読み取り専用。最初に状態を確かめます。</li>
+        <li><strong>必ず確認してから</strong> … 変更の前に Preview を見せ、あなたの承認があるまで何も変えません。</li>
+        <li><strong>分からないときは止まる</strong> … 情報が足りない・複数の解釈がある場合、推測で変更せず停止します。これは故障ではなく、あなたの環境を守るための動作です。</li>
+        <li><strong>自分が入れたものだけ消す</strong> … PalGuard の記録があるファイルだけを更新・削除します。名前が似ているだけでは対象にしません。</li>
+        <li><strong>控えを取ってから変える</strong> … 変更前にバックアップを取り、失敗したら元に戻します。途中で止まったら記録から復旧します。</li>
+        <li><strong>ゲームを動かしたまま変えない</strong> … Palworld やサーバーが動いている（または確認できない）ときは変更しません。</li>
+        <li><strong>画面側に強い権限を持たせない</strong> … ファイルの判断はすべて PalGuard 本体（バックエンド）で行います。</li>
+      </ul>
+      <div class="callout note">
+        <strong>NOTE</strong>
+        <p>「停止中」が出たら、まず停止理由を読んでください。多くは Palworld の終了、UE4SS の整理、Palworld を一度起動して終了する、もう一度 Preview を作る、のいずれかで解消します。</p>
+      </div>
+      <a class="back" href="#top">↑ ページの先頭へ</a>
+    </section>
+
+    <section class="card" id="glossary" aria-labelledby="hg">
+      <h2 id="hg"><span class="n">＋</span>用語集</h2>
+      <dl class="gloss">
+        <dt>スキャン</dt><dd>Palworld フォルダーを読み取って状態を調べること。変更はしない。</dd>
+        <dt>Preview</dt><dd>実行前に変更内容を見せる確認。まだ変更しない。</dd>
+        <dt>承認（Approval）</dt><dd>Preview の内容に同意すること。承認は、その Preview の内容に対してだけ有効。</dd>
+        <dt>実行（Apply）</dt><dd>実際に変更すること。バックアップ → 変更 → 検証の順。</dd>
+        <dt>バックアップ</dt><dd>変更前のファイルの控え。PalGuard のアプリ用フォルダーに保存。</dd>
+        <dt>ロールバック</dt><dd>失敗したときにバックアップから元に戻すこと。</dd>
+        <dt>復旧（Recovery）</dt><dd>途中で止まった変更を記録から安全な状態に確定させること。</dd>
+        <dt>管理済み / 管理外</dt><dd>PalGuard がインストールした記録がある／ない。</dd>
+        <dt>MOD全体（Whole-MOD）</dt><dd>PAK と Lua / ネイティブ部品を、あなたが選んで 1 つの MOD として登録したもの。</dd>
+        <dt>プロファイル</dt><dd>望む有効/無効の組み合わせの記録。MOD ファイルではない。</dd>
+        <dt>UE4SS</dt><dd>Lua / ネイティブ MOD を読み込むローダー。</dd>
+        <dt>mods.txt</dt><dd>UE4SS が読み込む MOD と順番を書いたファイル。</dd>
+        <dt>ActiveModList</dt><dd>専用サーバーの <code>Mods\PalModSettings.ini</code> にある、有効にする MOD の一覧。</dd>
+        <dt>停止中（BLOCKED）</dt><dd>安全に判断できないため操作を止めている状態。</dd>
+        <dt>技術詳細</dt><dd>コードやサイズ・SHA-256 など、原因調査用の情報。普段は読まなくてよい。</dd>
+      </dl>
+      <a class="back" href="#top">↑ ページの先頭へ</a>
+    </section>
+
+    <section class="card" id="faq" aria-labelledby="hf">
+      <h2 id="hf"><span class="n">＋</span>よくある質問</h2>
+      <details class="faq"><summary>スキャンするだけで何か変わりますか？</summary><p>変わりません。スキャンは読み取り専用です。</p></details>
+      <details class="faq"><summary>セーブデータは大丈夫ですか？</summary><p>PalGuard はセーブデータを読み書きしません。</p></details>
+      <details class="faq"><summary>Preview を作ったら取り消す必要がありますか？</summary><p>ありません。Preview は何も変更しないので、そのまま閉じて（別の操作をして）構いません。</p></details>
+      <details class="faq"><summary>レポートはどこに保存されますか？</summary><p>PalGuard のアプリ用フォルダー内の <code>reports</code> に保存され、保存したファイル名が画面に表示されます。</p></details>
+      <details class="faq"><summary>自分で入れた MOD を PalGuard でアンインストールできますか？</summary><p>できません。PalGuard がインストールした記録のあるものだけが対象です。有効化・無効化は、Manual PAK / LogicMod PAK であれば行える場合があります。</p></details>
+      <details class="faq"><summary>MOD 同士の競合を自動で直してくれますか？</summary><p>いいえ。PalGuard は競合の可能性と根拠を表示しますが、どちらを使うかは決めません。</p></details>
+      <a class="back" href="#top">↑ ページの先頭へ</a>
+    </section>
+
+    <footer>
+      <p>このマニュアルは PalGuard 1.0（パッケージ版 2.0.0）の実装に基づいています。アプリ内の「? ヘルプ」とこのマニュアルは同じ用語・同じ説明を使っています。</p>
+    </footer>
+  </main>
+</div>
+</body>
+</html>

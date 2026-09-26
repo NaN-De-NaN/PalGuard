@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { JSX } from 'react'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import {
   currentProfileEntries,
   parseProfileList,
@@ -12,6 +12,7 @@ import {
   type ProfileList,
   type ProfilePlan
 } from '../profileContract.ts'
+import { HelpTip } from './Guidance.tsx'
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -66,6 +67,8 @@ export function ProfilePanel({
   const [name, setName] = useState('')
   const [notice, setNotice] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
+  const nameId = useId()
+  const nameHintId = useId()
 
   const load = (): void => {
     if (candidateRoot === null) return
@@ -97,7 +100,10 @@ export function ProfilePanel({
       <div className="section-heading">
         <div>
           <p className="section-kicker">構成の計画</p>
-          <h3 id="profile-panel-title">プロファイル（望む有効/無効の状態）</h3>
+          <div className="heading-row">
+            <h3 id="profile-panel-title">プロファイル（望む有効/無効の状態）</h3>
+            <HelpTip topic="profile" />
+          </div>
         </div>
       </div>
       <p className="section-description">
@@ -130,10 +136,25 @@ export function ProfilePanel({
       {notice !== null && <p aria-live="polite">{notice}</p>}
       {draft !== null && (
         <div className="profile-draft">
-          <label>
-            プロファイル名{' '}
-            <input value={name} maxLength={64} onChange={(event) => setName(event.target.value)} />
-          </label>
+          <div className="form-field">
+            <label className="form-label" htmlFor={nameId}>
+              プロファイル名<span className="form-required">必須</span>
+            </label>
+            <input
+              id={nameId}
+              className="text-input"
+              type="text"
+              value={name}
+              maxLength={64}
+              placeholder="例: 通常プレイ用、軽量構成"
+              aria-describedby={nameHintId}
+              onChange={(event) => setName(event.target.value)}
+            />
+            <p className="form-hint" id={nameHintId}>
+              この「MODの組み合わせ」に付ける名前です（64文字まで）。MODのファイル名ではありません。保存してもMODファイルは変更しません。
+            </p>
+          </div>
+          <p className="form-hint">下の一覧で、PAKごとに「有効にしたい / 無効にしたい」を選んでください。</p>
           {draft.length === 0 ? (
             <p>保存できるPAKがありません（有効版と無効版が両方あるPAKは除外しています）。</p>
           ) : (
@@ -142,6 +163,7 @@ export function ProfilePanel({
                 <li key={entry.slotRef}>
                   <code>{entry.slotRef}</code>{' '}
                   <select
+                    className="select-input"
                     value={entry.desired}
                     aria-label={entry.slotRef + ' の望む状態'}
                     onChange={(event) => {
@@ -160,17 +182,22 @@ export function ProfilePanel({
               ))}
             </ul>
           )}
-          <button
-            className="button button-secondary"
-            type="button"
-            disabled={draft.length === 0 || name.trim().length === 0}
-            onClick={save}
-          >
-            保存する
-          </button>{' '}
-          <button className="button button-secondary" type="button" onClick={() => setDraft(null)}>
-            やめる
-          </button>
+          <div className="profile-actions">
+            <button
+              className="button button-primary"
+              type="button"
+              disabled={draft.length === 0 || name.trim().length === 0}
+              onClick={save}
+            >
+              プロファイルを保存する
+            </button>
+            <button className="button button-secondary" type="button" onClick={() => setDraft(null)}>
+              やめる
+            </button>
+          </div>
+          {draft.length > 0 && name.trim().length === 0 && (
+            <p className="action-disabled-reason">→ 保存するには、プロファイル名を入力してください。</p>
+          )}
         </div>
       )}
       {list.kind === 'failure' && <p>一覧を取得できません: {list.message}</p>}
@@ -185,7 +212,7 @@ export function ProfilePanel({
               <li key={profile.profileId}>
                 <strong>{profile.name}</strong>（{profile.entryCount}件）{' '}
                 <button
-                  className="button button-secondary"
+                  className="button button-secondary button-preview"
                   type="button"
                   disabled={plan.kind === 'loading'}
                   onClick={() => {
@@ -205,7 +232,7 @@ export function ProfilePanel({
                 {confirmDelete === profile.profileId ? (
                   <>
                     <button
-                      className="button button-secondary"
+                      className="button button-danger"
                       type="button"
                       onClick={() => {
                         if (candidateRoot === null) return
@@ -228,7 +255,7 @@ export function ProfilePanel({
                           )
                       }}
                     >
-                      削除する
+                      プロファイルを削除する（MODファイルは変更しません）
                     </button>{' '}
                     <button
                       className="button button-secondary"
@@ -273,10 +300,10 @@ function ProfilePlanView({
 }): JSX.Element {
   const statusLabel =
     plan.status === 'READY_FOR_PREVIEW'
-      ? '変更が必要です（下の操作でPreviewして実行）'
+      ? '▶ 変更が必要です（下の操作でPreviewして実行）'
       : plan.status === 'NO_CHANGES'
-        ? '現在の状態はプロファイルと一致しています'
-        : '安全に進められない項目があります'
+        ? '✓ 現在の状態はプロファイルと一致しています'
+        : '⛔ 安全に進められない項目があります（停止中）'
   return (
     <div className="profile-plan" aria-live="polite">
       <h4>「{plan.profileName}」との差分</h4>

@@ -10,6 +10,7 @@ import {
   type ServerTogglePreview
 } from '../dedicatedServerContract.ts'
 import { parseConfigEditResult, type ConfigEditResult } from '../ue4ssModsTxtContract.ts'
+import { HelpTip } from './Guidance.tsx'
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -77,7 +78,11 @@ export function DedicatedServerPanel(): JSX.Element {
       <div className="target-card-heading">
         <div>
           <p className="section-kicker">対象</p>
-          <h2 id="server-title">Palworld 専用サーバー（Windows）</h2>
+          <div className="heading-row">
+            <h2 id="server-title">Palworld 専用サーバー（Windows）</h2>
+            <HelpTip topic="dedicatedServer" label="専用サーバーとは" />
+            <HelpTip topic="activeModList" label="ActiveModListとは" />
+          </div>
         </div>
         <span className={`connection-dot ${root === null ? 'connection-dot-muted' : ''}`}>
           {root === null ? '未選択' : '選択済み'}
@@ -87,6 +92,7 @@ export function DedicatedServerPanel(): JSX.Element {
         <code>{root ?? 'PalServer.exe があるフォルダーを選択してください'}</code>
       </div>
       <p className="target-note">
+        自分で専用サーバーを運用している人向けです。使っていない場合は上の「Steamクライアント」に戻ってください。
         Linux版の専用サーバーは公式にMOD対応していないため対象外です。変更後はサーバーの再起動が必要です（PalGuardは再起動しません）。
       </p>
       <div className="scan-actions">
@@ -171,7 +177,7 @@ export function DedicatedServerPanel(): JSX.Element {
                     {serverPackage.packageName !== null &&
                     serverPackage.toggle === 'ACTIVE_MOD_LIST_PREVIEW' ? (
                       <button
-                        className="button button-secondary"
+                        className="button button-secondary button-preview"
                         type="button"
                         onClick={() =>
                           prepare(
@@ -183,7 +189,7 @@ export function DedicatedServerPanel(): JSX.Element {
                         {serverPackage.active ? '無効化 Preview' : '有効化 Preview'}
                       </button>
                     ) : (
-                      '利用できません'
+                      <span className="muted-note">利用できません（安全に変更できる条件を満たしていません）</span>
                     )}
                   </td>
                 </tr>
@@ -197,7 +203,7 @@ export function DedicatedServerPanel(): JSX.Element {
                   <td>不明</td>
                   <td>
                     <button
-                      className="button button-secondary"
+                      className="button button-secondary button-preview"
                       type="button"
                       onClick={() => prepare(name, 'disable')}
                     >
@@ -239,7 +245,7 @@ export function DedicatedServerPanel(): JSX.Element {
                 行いません
               </p>
               <button
-                className="button button-primary"
+                className="button button-primary button-apply"
                 type="button"
                 onClick={() => {
                   const approvalDigest = preview.value.approvalDigest

@@ -21,6 +21,7 @@ import {
   type WholeModLifecyclePreview,
   type WholeModLifecycleResult
 } from '../wholeModContract.ts'
+import { HelpTip } from './Guidance.tsx'
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -107,7 +108,10 @@ export function WholeModRegistration({
   }
   return (
     <section className="whole-mod-registration" aria-label="MOD全体の管理登録">
-      <h5>MOD全体として管理登録（任意）</h5>
+      <div className="heading-row">
+        <h5>MOD全体として管理登録（任意）</h5>
+        <HelpTip topic="wholeMod" />
+      </div>
       <p className="section-description">
         同じMODだとあなたが判断した構成だけを選んで登録します。PalGuardは名前や配置だけで同じMODだと断定しません。
         登録はPalGuardの記録に保存されるだけで、ゲームフォルダのファイルは変更しません。
@@ -130,7 +134,7 @@ export function WholeModRegistration({
         </fieldset>
       )}
       <button
-        className="button button-secondary"
+        className="button button-secondary button-preview"
         type="button"
         disabled={candidateRoot === null || state.kind === 'busy'}
         onClick={() => {
@@ -156,7 +160,7 @@ export function WholeModRegistration({
           <p>Lua/ネイティブcomponentの変更権限: なし（登録しても削除・無効化・移動はしません）</p>
           {state.preview.status === 'READY' && state.preview.approvalDigest !== null && (
             <button
-              className="button"
+              className="button button-primary button-record"
               type="button"
               onClick={() => {
                 const digest = state.preview.approvalDigest
@@ -210,7 +214,11 @@ export function WholeModBundleListPanel({
   }
   return (
     <section className="whole-mod-list" aria-labelledby="whole-mod-list-title">
-      <h3 id="whole-mod-list-title">MOD全体の管理（管理登録済みbundle）</h3>
+      <div className="heading-row">
+        <h3 id="whole-mod-list-title">MOD全体の管理（管理登録済みbundle）</h3>
+        <HelpTip topic="wholeMod" label="MOD全体とは" />
+        <HelpTip topic="luaNative" label="Lua/ネイティブMODとは" />
+      </div>
       <p className="section-description">
         管理登録済み =
         あなたが明示登録した構成です。確認のたびにファイル内容を照合し、1つでも変わっていれば「要再確認」として操作を止めます。
@@ -239,7 +247,7 @@ export function WholeModBundleListPanel({
                 <span
                   className={'whole-mod-status whole-mod-status-' + bundle.status.toLowerCase()}
                 >
-                  {bundle.status === 'REGISTERED' ? '管理登録済み' : '要再確認'}
+                  {bundle.status === 'REGISTERED' ? '✓ 管理登録済み' : '! 要再確認（操作停止中）'}
                 </span>
               </h4>
               <p>
@@ -362,7 +370,7 @@ function WholeModLifecycle({
   return (
     <div className="whole-mod-lifecycle">
       <button
-        className="button button-secondary"
+        className="button button-secondary button-preview"
         type="button"
         disabled={state.kind === 'busy'}
         onClick={() => preview('enable')}
@@ -370,7 +378,7 @@ function WholeModLifecycle({
         MOD全体を有効化 Preview
       </button>{' '}
       <button
-        className="button button-secondary"
+        className="button button-secondary button-preview"
         type="button"
         disabled={state.kind === 'busy'}
         onClick={() => preview('disable')}
@@ -420,7 +428,7 @@ function WholeModLifecycle({
           <Reasons reasons={state.preview.blockers} />
           {state.preview.status === 'READY' && state.preview.approvalDigest !== null && (
             <button
-              className="button button-primary"
+              className="button button-primary button-apply"
               type="button"
               onClick={() => {
                 const approvalDigest = state.preview.approvalDigest

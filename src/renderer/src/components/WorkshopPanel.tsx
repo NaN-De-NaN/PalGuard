@@ -7,6 +7,7 @@ import {
   workshopStatusLabel,
   type WorkshopReport
 } from '../workshopContract.ts'
+import { HelpTip } from './Guidance.tsx'
 
 type State =
   | { readonly kind: 'idle' }
@@ -25,7 +26,10 @@ export function WorkshopPanel({
       <div className="section-heading">
         <div>
           <p className="section-kicker">Steam Workshop（読み取り専用）</p>
-          <h3 id="workshop-panel-title">Workshopパッケージとの対応</h3>
+          <div className="heading-row">
+            <h3 id="workshop-panel-title">Workshopパッケージとの対応</h3>
+            <HelpTip topic="workshop" />
+          </div>
         </div>
       </div>
       <p className="section-description">

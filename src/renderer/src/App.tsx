@@ -66,6 +66,7 @@ import { ProfilePanel } from './components/ProfilePanel.tsx'
 import { WorkshopPanel } from './components/WorkshopPanel.tsx'
 import { Ue4ssModsTxtPanel } from './components/Ue4ssModsTxtPanel.tsx'
 import { DedicatedServerPanel } from './components/DedicatedServerPanel.tsx'
+import { BlockerNote, FirstUseSteps, HelpTip, StatusLegend } from './components/Guidance.tsx'
 import {
   parseManualPakBatchInstallResponse,
   type ManualPakBatchInstallResponse
@@ -385,11 +386,13 @@ function ManualPakPlanPreview({
     <aside className={`manual-pak-plan manual-pak-plan-${plan.previewStatus}`}>
       <div className="manual-pak-plan-heading">
         <div>
-          <p className="section-kicker">変更プラン — Preview Only</p>
+          <p className="section-kicker">変更プラン — Preview（まだ変更しません）</p>
           <h3>{enable ? '有効化プランの確認' : '変更内容のプレビュー'}</h3>
         </div>
-        <span className="status-pill">
-          {plan.previewStatus === 'ready' ? '確認可能' : 'ブロック'}
+        <span
+          className={`status-chip ${plan.previewStatus === 'ready' ? 'status-chip-action' : 'status-chip-blocked'}`}
+        >
+          {plan.previewStatus === 'ready' ? '▶ 確認可能' : '⛔ 停止中'}
         </span>
       </div>
       <dl className="manual-pak-plan-details">
@@ -445,7 +448,7 @@ function ManualPakPlanPreview({
       </dl>
       {plan.blockers.length > 0 && (
         <div className="manual-pak-plan-blockers">
-          <strong>Preview blocker</strong>
+          <strong>停止理由（安全のため止めています。故障とは限りません）</strong>
           <ul>
             {plan.blockers.map((blocker) => (
               <li key={blocker.code}>
@@ -456,14 +459,14 @@ function ManualPakPlanPreview({
         </div>
       )}
       <p className="manual-pak-plan-safety">
-        これは変更内容のPreviewです。このPreview自体には実行権限がありません。 OwnershipとRuntime
-        effectは未確認です。
+        これは変更内容の確認（Preview）です。この画面ではまだ何も変更しません。
+        誰が入れたMODか（Ownership）や、ゲーム内で効くか（Runtime effect）は未確認です。
       </p>
       <p className="manual-pak-plan-safety">
-        実行可能な候補では、backendがfresh evidenceを取り直してから実行前確認を表示します。
+        「実行前確認へ」を押すと、PalGuard本体が最新の状態を読み直してから最終確認を表示します（この時点でもまだ変更しません）。
       </p>
       {supportedRootPak && writeState.kind === 'idle' && (
-        <button className="button button-secondary" type="button" onClick={onPrepare}>
+        <button className="button button-secondary button-preview" type="button" onClick={onPrepare}>
           実行前確認へ
         </button>
       )}
@@ -477,7 +480,7 @@ function ManualPakPlanPreview({
               ? '前回の変更が完了していません'
               : recoveryCompleted
                 ? '以前の未完了操作を復旧しました。'
-                : 'backend authoritative 実行前確認'}
+                : '実行前の最終確認（PalGuard本体で再確認済み）'}
           </strong>
           {recoveryCompleted && (
             <p className="manual-pak-plan-safety">
@@ -522,7 +525,6 @@ function ManualPakPlanPreview({
                         : '変更できませんでした'}
               </strong>
               <p>Transaction: {authoritative.status.toUpperCase()}</p>
-              {authoritative.blockers.length > 0 && <p>{authoritative.blockers.join('、')}</p>}
             </div>
           )}
           {!recoveryCompleted &&
@@ -540,8 +542,13 @@ function ManualPakPlanPreview({
                   />
                   表示された1件だけをファイル名変更することを確認しました
                 </label>
+                {!approved && (
+                  <p className="action-disabled-reason">
+                    → 実行ボタンは、上の確認にチェックすると押せるようになります。
+                  </p>
+                )}
                 <button
-                  className="button button-primary"
+                  className="button button-primary button-apply"
                   type="button"
                   disabled={!approved || writeState.kind === 'executing'}
                   onClick={() => {
@@ -555,15 +562,7 @@ function ManualPakPlanPreview({
           {writeState.kind === 'executing' && (
             <p className="manual-pak-plan-safety">実行・検証中です…</p>
           )}
-          {authoritative.blockers.length > 0 && (
-            <div className="manual-pak-plan-blockers">
-              <ul>
-                {authoritative.blockers.map((blocker) => (
-                  <li key={blocker}>{blocker}</li>
-                ))}
-              </ul>
-            </div>
-          )}
+          <BlockerNote codes={authoritative.blockers} />
         </div>
       )}
       {writeState.kind === 'failure' && (
@@ -650,7 +649,7 @@ function InventoryRow({
       <code className="inventory-path">{item.relativePath}</code>
       {canPreview && (
         <button
-          className="button button-secondary manual-pak-preview-button"
+          className="button button-secondary manual-pak-preview-button button-preview"
           type="button"
           onClick={onPreview}
         >
@@ -752,7 +751,7 @@ function ManualPakBatchControls({
       <div className="section-heading">
         <div>
           <p className="section-kicker">Manual PAK 操作</p>
-          <h3 id="manual-pak-batch-title">1件・複数件を安全に操作</h3>
+          <div className="heading-row"><h3 id="manual-pak-batch-title">1件・複数件を安全に操作</h3><HelpTip topic="manualPak" /></div>
         </div>
         <span className="inventory-result-count">対象 {eligibleItems.length}件</span>
       </div>
@@ -807,7 +806,7 @@ function ManualPakBatchControls({
         state.kind === 'idle' &&
         selectedIds.size === eligibleItems.length && (
           <button
-            className="button button-secondary"
+            className="button button-secondary button-preview"
             type="button"
             onClick={() => onPrepare('allEligible')}
           >
@@ -2219,7 +2218,9 @@ function App(): JSX.Element {
             の順でだけ行います。セーブデータは変更しません。
           </p>
         </div>
-        <span className="scan-safety-badge">変更は承認制</span>
+        <span className="scan-safety-badge">
+          <span aria-hidden="true">🛡</span> 変更は承認制
+        </span>
       </header>
 
       <nav className="target-mode-switch" aria-label="対象の種類">
@@ -2248,11 +2249,19 @@ function App(): JSX.Element {
         <DedicatedServerPanel />
       ) : (
         <>
+      <FirstUseSteps
+        rootSelected={candidateRoot !== null}
+        confirmed={palworldStopped && steamIdle}
+        scanned={result !== undefined}
+      />
       <section className="target-card" aria-labelledby="target-title">
         <div className="target-card-heading">
           <div>
             <p className="section-kicker">対象</p>
-            <h2 id="target-title">Palworld Steamクライアント</h2>
+            <div className="heading-row">
+              <h2 id="target-title">Palworld Steamクライアント</h2>
+              <HelpTip topic="scan" />
+            </div>
           </div>
           <span
             className={`connection-dot ${candidateRoot === null ? 'connection-dot-muted' : ''}`}
@@ -2264,7 +2273,8 @@ function App(): JSX.Element {
           <code>{candidateRoot ?? 'Palworldフォルダーを選択してください'}</code>
         </div>
         <p className="target-note">
-          選択したパスはRustバックエンドで検証され、承認済みの範囲だけが読み取られます。
+          例: <code>C:\Program Files (x86)\Steam\steamapps\common\Palworld</code>
+          （Palworld.exe があるフォルダー）。選んだフォルダーはPalGuard本体（バックエンド）で検証され、決められた範囲だけを読み取ります。
         </p>
         <div className="scan-actions">
           <button
@@ -2290,6 +2300,14 @@ function App(): JSX.Element {
                 : '再スキャン'}
           </button>
         </div>
+        {state.kind !== 'loading' && (candidateRoot === null || !palworldStopped || !steamIdle) && (
+          <p className="action-disabled-reason" aria-live="polite">
+            <span aria-hidden="true">→</span>{' '}
+            {candidateRoot === null
+              ? 'スキャンするには、先に「フォルダーを選択」でPalworldのフォルダーを選んでください。'
+              : 'スキャンするには、下の「スキャン前の確認」の2項目にチェックを入れてください。'}
+          </p>
+        )}
         <fieldset className="scan-confirmations">
           <legend>スキャン前の確認</legend>
           <label aria-label="Palworld is stopped">
@@ -2356,7 +2374,7 @@ function App(): JSX.Element {
               <div className="scan-guidance-heading">
                 <div>
                   <p className="section-kicker">案内</p>
-                  <h2 id="scan-guidance-title">スキャン結果と次にやること</h2>
+                  <div className="heading-row"><h2 id="scan-guidance-title">スキャン結果と次にやること</h2><HelpTip topic="status" /></div>
                 </div>
                 <span className="scan-guidance-badge">読み取り結果</span>
               </div>
@@ -2391,6 +2409,7 @@ function App(): JSX.Element {
                   </p>
                 )}
               </div>
+              <StatusLegend />
               <div className="scan-guidance-next">
                 <h3>次にやること</h3>
                 <nav aria-label="スキャン結果の主な確認先">
@@ -2485,7 +2504,7 @@ function App(): JSX.Element {
               <div className="section-heading">
                 <div>
                   <p className="section-kicker">UE4SSの安全確認</p>
-                  <h2 id="ue4ss-recovery-title">未完了のUE4SS更新</h2>
+                  <div className="heading-row"><h2 id="ue4ss-recovery-title">未完了のUE4SS更新</h2><HelpTip topic="recovery" /></div>
                 </div>
               </div>
               <p className="section-description">
@@ -2589,7 +2608,7 @@ function App(): JSX.Element {
               <div className="section-heading">
                 <div>
                   <p className="section-kicker">前提ツール</p>
-                  <h2 id="prerequisite-title">前提ツール</h2>
+                  <div className="heading-row"><h2 id="prerequisite-title">前提ツール</h2><HelpTip topic="ue4ss" /></div>
                 </div>
                 <button
                   className="button button-secondary"
@@ -2924,7 +2943,7 @@ function App(): JSX.Element {
                                   </select>
                                 </label>
                                 <button
-                                  className="button button-secondary"
+                                  className="button button-secondary button-preview"
                                   type="button"
                                   onClick={() =>
                                     candidateRoot !== null &&
@@ -3069,7 +3088,7 @@ function App(): JSX.Element {
                                     {ue4ssApplyState.kind === 'prepared' && pm20ProofPrepared && (
                                       <div className="manual-pak-approval">
                                         <button
-                                          className="button button-danger manual-pak-real-write-button"
+                                          className="button button-danger manual-pak-real-write-button button-no-caption"
                                           type="button"
                                           disabled={
                                             ue4ssProofAuthorizationState.kind === 'authorizing' ||
@@ -3626,7 +3645,7 @@ function App(): JSX.Element {
                 <div className="section-heading">
                   <div>
                     <p className="section-kicker">ロード順</p>
-                    <h2 id="load-order-title">ロード順診断</h2>
+                    <div className="heading-row"><h2 id="load-order-title">ロード順診断</h2><HelpTip topic="loadOrder" /></div>
                   </div>
                   <span className="relationship-count">
                     {loadOrderAnalysis.hardConstraints.length}件の制約
@@ -3794,7 +3813,7 @@ function App(): JSX.Element {
               <div className="section-heading inventory-heading">
                 <div>
                   <p className="section-kicker">検出結果</p>
-                  <h2 id="inventory-title">MOD候補一覧</h2>
+                  <div className="heading-row"><h2 id="inventory-title">MOD候補一覧</h2><HelpTip topic="managed" label="管理済み/管理外とは" /></div>
                 </div>
                 <span className="inventory-result-count">
                   {filteredItems.length} / {result.inventory.items.length}
@@ -3838,13 +3857,13 @@ function App(): JSX.Element {
               </div>
               {logicModUpdateRecoveryState.kind === 'preparing' && (
                 <section className="manual-pak-install logic-mod-recovery-card" aria-labelledby="logic-mod-update-recovery-title">
-                  <h3 id="logic-mod-update-recovery-title">LogicMod更新の復旧</h3>
+                  <div className="heading-row"><h3 id="logic-mod-update-recovery-title">LogicMod更新の復旧</h3><HelpTip topic="recovery" /></div>
                   <p>durable update transactionのrecovery stateを確認中…</p>
                 </section>
               )}
               {logicModUpdateRecoveryState.kind === 'failure' && (
                 <section className="manual-pak-install logic-mod-recovery-card" aria-labelledby="logic-mod-update-recovery-title">
-                  <h3 id="logic-mod-update-recovery-title">LogicMod更新の復旧</h3>
+                  <div className="heading-row"><h3 id="logic-mod-update-recovery-title">LogicMod更新の復旧</h3><HelpTip topic="recovery" /></div>
                   <p>recovery stateを確認できませんでした: {logicModUpdateRecoveryState.message}</p>
                 </section>
               )}
@@ -3852,14 +3871,14 @@ function App(): JSX.Element {
                 logicModUpdateRecoveryState.kind === 'executing') &&
                 logicModUpdateRecoveryState.response.status !== 'clear' && (
                   <section className="manual-pak-install logic-mod-recovery-card" aria-labelledby="logic-mod-update-recovery-title">
-                    <h3 id="logic-mod-update-recovery-title">LogicMod更新の復旧</h3>
+                    <div className="heading-row"><h3 id="logic-mod-update-recovery-title">LogicMod更新の復旧</h3><HelpTip topic="recovery" /></div>
                     <p>Current target: <code>{logicModUpdateRecoveryState.response.currentRef ?? '—'}</code></p>
                     <p>Current state: {logicModUpdateRecoveryState.response.currentState ?? '—'}</p>
                     <p>New source: <code>{logicModUpdateRecoveryState.response.sourceRef ?? '—'}</code></p>
                     <p>Backup planned: {logicModUpdateRecoveryState.response.backupPlanned ? 'yes' : 'no'}</p>
                     <p>Managed authority: {logicModUpdateRecoveryState.response.managedAuthority}</p>
                     {logicModUpdateRecoveryState.response.blockers.length > 0 && (
-                      <p>Blockers: {logicModUpdateRecoveryState.response.blockers.join(', ')}</p>
+                      <BlockerNote codes={logicModUpdateRecoveryState.response.blockers} />
                     )}
                     {logicModUpdateRecoveryState.response.status === 'recovery-required' &&
                       !logicModUpdateRecoveryState.response.approvalRequired &&
@@ -3903,7 +3922,7 @@ function App(): JSX.Element {
               <Ue4ssModsTxtPanel key={'mods-txt:' + (candidateRoot ?? '')} candidateRoot={candidateRoot} />
               <WholeModBundleListPanel key={'whole-mod-' + String(wholeModRefreshKey) + ':' + (candidateRoot ?? '')} candidateRoot={candidateRoot} />
               <section className="logic-mod-operations" aria-labelledby="logic-mod-operations-title">
-                <h3 id="logic-mod-operations-title">LogicMod PAK componentごとの操作</h3>
+                <div className="heading-row"><h3 id="logic-mod-operations-title">LogicMod PAK componentごとの操作</h3><HelpTip topic="logicMod" label="LogicModとは" /><HelpTip topic="preview" label="Previewとは" /><HelpTip topic="approval" label="承認して実行とは" /></div>
                 <p className="section-description">componentごとに状態と操作をまとめています。管理状態はPreviewで確認できます。</p>
                 <div className="logic-mod-component-list">
                   {result.inventory.items
@@ -3985,7 +4004,7 @@ function App(): JSX.Element {
                               {availableToggleAction === null
                                 ? <p>このcomponentでは利用できません。</p>
                                 : <>
-                                    <button className="button button-secondary" type="button"
+                                    <button className="button button-secondary button-preview" type="button"
                                       disabled={candidateRoot === null || toggleState.kind === 'preparing' || toggleState.kind === 'executing'}
                                       onClick={() => void prepareLogicModToggle(item, availableToggleAction)}>
                                       {availableToggleAction === 'enable' ? '有効化 Preview' : '無効化 Preview'}
@@ -3993,7 +4012,7 @@ function App(): JSX.Element {
                                     {toggleState.kind === 'failure' && <p>Previewに失敗しました: {toggleState.message}</p>}
                                     {toggle !== undefined && <>
                                       <p>状態: {toggle.status}</p>
-                                      {toggle.blockers.length > 0 && <p>停止理由: {toggle.blockers.join(', ')}</p>}
+                                      <BlockerNote codes={toggle.blockers} />
                                       <details className="logic-mod-preview-extra">
                                         <summary>Previewの詳細</summary>
                                         <p>対象: <code>{toggle.sourceRef ?? '—'}</code></p>
@@ -4001,7 +4020,7 @@ function App(): JSX.Element {
                                         <p>SHA-256: <code>{toggle.sourceSha256 ?? '—'}</code></p>
                                       </details>
                                       {toggle.approvalRequired && toggle.operationId !== null &&
-                                        <button className="button button-secondary" type="button"
+                                        <button className="button button-secondary button-apply" type="button"
                                           disabled={toggleState.kind === 'executing'}
                                           onClick={() => void executeLogicModToggle(item.id, toggle.operationId ?? '')}>
                                           {toggle.status === 'recovery-required' ? '切り替えを復旧する' : toggle.actionKind === 'logic-mod-pak-enable' ? '有効化する' : '無効化する'}
@@ -4011,7 +4030,7 @@ function App(): JSX.Element {
                             </section>
                             <section className="logic-mod-action-group logic-mod-action-update" aria-label="更新">
                               <h5>更新</h5>
-                              <button className="button button-primary" type="button"
+                              <button className="button button-primary button-preview" type="button"
                                 disabled={candidateRoot === null || updateState.kind === 'preparing' || updateState.kind === 'executing' || update?.approvalRequired === true}
                                 onClick={() => void chooseLogicModUpdateSource(item)}>
                                 同名PAKのUpdate Preview
@@ -4022,7 +4041,7 @@ function App(): JSX.Element {
                                 <p>現在の状態: {update.currentState === 'disabled' ? '無効' : update.currentState === 'enabled' ? '有効' : '未確認'}</p>
                                 <p>更新元: <code>{update.sourceRef ?? '—'}</code></p>
                                 <p>バックアップ予定: {update.backupPlanned ? 'あり' : 'なし'} / 処理状態: {update.status}</p>
-                                {update.blockers.length > 0 && <p>停止理由: {update.blockers.join(', ')}</p>}
+                                <BlockerNote codes={update.blockers} />
                                 <details className="logic-mod-preview-extra">
                                   <summary>Previewの詳細</summary>
                                   <p>現在の対象: <code>{update.currentRef ?? '—'}</code></p>
@@ -4044,7 +4063,7 @@ function App(): JSX.Element {
                             </section>
                             <section className="logic-mod-action-group" aria-label="アンインストール">
                               <h5>アンインストール</h5>
-                              <button className="button button-secondary" type="button"
+                              <button className="button button-secondary button-preview" type="button"
                                 disabled={candidateRoot === null || uninstallState.kind === 'preparing' || uninstallState.kind === 'executing'}
                                 onClick={() => void prepareLogicModUninstall(item)}>
                                 アンインストール Preview
@@ -4054,7 +4073,7 @@ function App(): JSX.Element {
                                 <p>管理状態: {uninstall.deleteAuthority === 'PalGuard-managed exact install provenance' ? 'PalGuard管理済み' : '管理権限なし'}</p>
                                 <p>現在の状態: {uninstall.currentState === 'disabled suffix observed' ? '無効' : uninstall.currentState === 'active' ? '有効' : '未確認'}</p>
                                 <p>バックアップ予定: {uninstall.backupPlanned ? 'あり' : 'なし'} / 処理状態: {uninstall.status}</p>
-                                {uninstall.blockers.length > 0 && <p>停止理由: {uninstall.blockers.join(', ')}</p>}
+                                <BlockerNote codes={uninstall.blockers} />
                                 <details className="logic-mod-preview-extra">
                                   <summary>Previewの詳細</summary>
                                   <p>対象: <code>{uninstall.targetRef ?? '—'}</code></p>
@@ -4077,7 +4096,7 @@ function App(): JSX.Element {
                 </div>
               </section>
               <section className="logic-mod-install-card" aria-labelledby="logic-mod-install-title">
-                <h3 id="logic-mod-install-title">LogicMod PAK componentをインストール</h3>
+                <div className="heading-row"><h3 id="logic-mod-install-title">LogicMod PAK componentをインストール</h3><HelpTip topic="logicMod" /></div>
                 <p className="section-description">
                   外部の単一PAK componentをLogicModsへ追加します。Previewの内容を確認し、明示承認してから実行してください。
                 </p>
@@ -4091,7 +4110,7 @@ function App(): JSX.Element {
                   </button>
                   {logicModInstallSource !== null && <code>{logicModInstallSource}</code>}
                   <button
-                    className="button button-secondary"
+                    className="button button-secondary button-preview"
                     type="button"
                     disabled={logicModInstallSource === null || logicModInstallState.kind === 'preparing'}
                     onClick={() => void prepareLogicModInstall()}
@@ -4112,7 +4131,7 @@ function App(): JSX.Element {
                     <p>Runtime effect: {logicModInstallState.response.runtimeEffect}</p>
                     <p>Compatibility: {logicModInstallState.response.compatibility}</p>
                     {logicModInstallState.response.blockers.length > 0 && (
-                      <p>Blockers: {logicModInstallState.response.blockers.join(', ')}</p>
+                      <BlockerNote codes={logicModInstallState.response.blockers} />
                     )}
                     {logicModInstallState.response.approvalRequired &&
                       logicModInstallState.response.operationId !== null && (
@@ -4147,7 +4166,7 @@ function App(): JSX.Element {
               </section>
               <section className="manual-pak-install" aria-labelledby="manual-pak-install-title">
                 <p className="section-kicker">Manual PAK 操作</p>
-                <h3 id="manual-pak-install-title">Manual PAKを選択してインストール</h3>
+                <div className="heading-row"><h3 id="manual-pak-install-title">Manual PAKを選択してインストール</h3><HelpTip topic="manualPak" label="Manual PAKとは" /><HelpTip topic="preview" label="Previewとは" /><HelpTip topic="approval" label="承認して実行とは" /><HelpTip topic="backup" label="バックアップとは" /></div>
                 <p className="section-description">
                   ここから先は実際のMOD状態を変更する操作です。Previewと確認を行ってから実行します。
                 </p>
@@ -4161,7 +4180,7 @@ function App(): JSX.Element {
                   </button>
                   {manualPakInstallSource !== null && <code>{manualPakInstallSource}</code>}
                   <button
-                    className="button button-secondary"
+                    className="button button-secondary button-preview"
                     type="button"
                     disabled={manualPakInstallSource === null || manualPakInstallState.kind === 'preparing'}
                     onClick={() => void prepareManualPakInstall()}
@@ -4177,7 +4196,7 @@ function App(): JSX.Element {
                     <p>Size: {manualPakInstallState.response.sourceSize ?? '—'} bytes</p>
                     <p>SHA-256: <code>{manualPakInstallState.response.sourceSha256 ?? '—'}</code></p>
                     {manualPakInstallState.response.blockers.length > 0 && (
-                      <p>Blockers: {manualPakInstallState.response.blockers.join(', ')}</p>
+                      <BlockerNote codes={manualPakInstallState.response.blockers} />
                     )}
                     {manualPakInstallState.response.approvalRequired &&
                       manualPakInstallState.response.operationId !== null && (
@@ -4202,7 +4221,7 @@ function App(): JSX.Element {
                           compatibility: UNVERIFIED）
                         </p>
                         <button
-                          className="button button-secondary"
+                          className="button button-secondary button-preview"
                           type="button"
                           disabled={manualPakUninstallState.kind === 'preparing'}
                           onClick={() => void prepareManualPakUninstall()}
@@ -4230,9 +4249,7 @@ function App(): JSX.Element {
                           Rollback: {manualPakUninstallState.response.rollbackPossible ? '可能' : '不可'}
                         </p>
                         {manualPakUninstallState.response.blockers.length > 0 && (
-                          <p>
-                            Blockers: {manualPakUninstallState.response.blockers.join(', ')}
-                          </p>
+                          <BlockerNote codes={manualPakUninstallState.response.blockers} />
                         )}
                         {manualPakUninstallState.response.approvalRequired &&
                           manualPakUninstallState.response.operationId !== null && (
@@ -4265,7 +4282,7 @@ function App(): JSX.Element {
               </section>
               <section className="manual-pak-install" aria-labelledby="manual-pak-batch-install-title">
                 <p className="section-kicker">Manual PAK 操作（複数）</p>
-                <h3 id="manual-pak-batch-install-title">複数のManual PAKを一括インストール</h3>
+                <div className="heading-row"><h3 id="manual-pak-batch-install-title">複数のManual PAKを一括インストール</h3><HelpTip topic="manualPak" /></div>
                 <p className="section-description">
                   複数のファイルをまとめて変更する操作です。対象とPreviewを確認してから実行します。
                 </p>
@@ -4280,7 +4297,7 @@ function App(): JSX.Element {
                   </button>
                   <span>{manualPakBatchInstallSources.length}件選択中（2〜64件）</span>
                   <button
-                    className="button button-secondary"
+                    className="button button-secondary button-preview"
                     type="button"
                     disabled={
                       manualPakBatchInstallSources.length < 2 ||
@@ -4315,9 +4332,7 @@ function App(): JSX.Element {
                       ))}
                     </ul>
                     {manualPakBatchInstallState.response.blockers.length > 0 && (
-                      <p>
-                        Blockers: {manualPakBatchInstallState.response.blockers.join(', ')}
-                      </p>
+                      <BlockerNote codes={manualPakBatchInstallState.response.blockers} />
                     )}
                     {manualPakBatchInstallState.response.approvalRequired &&
                       manualPakBatchInstallState.response.operationId !== null &&
@@ -4353,7 +4368,7 @@ function App(): JSX.Element {
               </section>
               <section className="manual-pak-install" aria-labelledby="manual-pak-batch-uninstall-title">
                 <p className="section-kicker">Manual PAK 操作（管理済み対象）</p>
-                <h3 id="manual-pak-batch-uninstall-title">PalGuard管理済みManual PAKを一括アンインストール</h3>
+                <div className="heading-row"><h3 id="manual-pak-batch-uninstall-title">PalGuard管理済みManual PAKを一括アンインストール</h3><HelpTip topic="managed" /></div>
                 <p className="section-description">
                   PalGuardが管理済みと確認できた対象だけを扱います。Previewと明示的な確認なしには変更しません。
                 </p>
@@ -4425,7 +4440,7 @@ function App(): JSX.Element {
                     </fieldset>
                     <p>選択中: {manualPakBatchUninstallRefs.size}件</p>
                     <button
-                      className="button button-secondary"
+                      className="button button-secondary button-preview"
                       type="button"
                       disabled={
                         manualPakBatchUninstallRefs.size < 2 ||
@@ -4459,7 +4474,7 @@ function App(): JSX.Element {
                       ))}
                     </ul>
                     {manualPakBatchUninstallState.response.blockers.length > 0 && (
-                      <p>Blockers: {manualPakBatchUninstallState.response.blockers.join(', ')}</p>
+                      <BlockerNote codes={manualPakBatchUninstallState.response.blockers} />
                     )}
                     {manualPakBatchUninstallState.response.actionKind === 'batch-uninstall-recovery'
                       ? manualPakBatchUninstallState.response.approvalRequired &&

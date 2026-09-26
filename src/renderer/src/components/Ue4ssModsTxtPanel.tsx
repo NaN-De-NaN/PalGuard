@@ -13,6 +13,7 @@ import {
   type ModsTxtView
 } from '../ue4ssModsTxtContract.ts'
 import { wholeModReasonLabel } from '../wholeModContract.ts'
+import { HelpTip } from './Guidance.tsx'
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -83,7 +84,11 @@ export function Ue4ssModsTxtPanel({
       <div className="section-heading">
         <div>
           <p className="section-kicker">UE4SS</p>
-          <h3 id="ue4ss-mods-txt-title">UE4SS mods.txt（Lua/ネイティブの有効状態と読み込み順）</h3>
+          <div className="heading-row">
+            <h3 id="ue4ss-mods-txt-title">UE4SS mods.txt（Lua/ネイティブの有効状態と読み込み順）</h3>
+            <HelpTip topic="loadOrder" label="読み込み順とは" />
+            <HelpTip topic="recovery" label="復旧とは" />
+          </div>
         </div>
       </div>
       <p className="section-description">
@@ -114,8 +119,8 @@ export function Ue4ssModsTxtPanel({
           <p>
             状態:{' '}
             {view.value.status === 'AUTHORITATIVE'
-              ? `管理できます（${view.value.modsTxtRef ?? ''}）`
-              : '安全に管理できないため読み取りのみです'}
+              ? `▶ 管理できます（${view.value.modsTxtRef ?? ''}）`
+              : 'i 安全に管理できる根拠がそろわないため、読み取りのみです（故障ではありません）'}
           </p>
           <Reasons reasons={view.value.blockers} />
           {view.value.entries.length > 0 && (
@@ -139,8 +144,9 @@ export function Ue4ssModsTxtPanel({
                   <li key={name}>
                     <code>{name}</code>{' '}
                     <button
-                      className="button button-secondary"
+                      className="button button-secondary button-icon"
                       type="button"
+                      aria-label={name + ' を1つ上へ'}
                       disabled={index === 0}
                       onClick={() => {
                         setOrder(moveEntry(order, name, -1))
@@ -150,8 +156,9 @@ export function Ue4ssModsTxtPanel({
                       ↑
                     </button>{' '}
                     <button
-                      className="button button-secondary"
+                      className="button button-secondary button-icon"
                       type="button"
+                      aria-label={name + ' を1つ下へ'}
                       disabled={index === order.length - 1}
                       onClick={() => {
                         setOrder(moveEntry(order, name, 1))
@@ -164,7 +171,7 @@ export function Ue4ssModsTxtPanel({
                 ))}
               </ol>
               <button
-                className="button button-secondary"
+                className="button button-secondary button-preview"
                 type="button"
                 disabled={candidateRoot === null || preview.kind === 'loading'}
                 onClick={() => {
@@ -204,7 +211,7 @@ export function Ue4ssModsTxtPanel({
               <p>変更後: {preview.value.afterOrder.join(' → ')}</p>
               <p>バックアップ対象: {preview.value.backupTargets.join(', ')}</p>
               <button
-                className="button button-primary"
+                className="button button-primary button-apply"
                 type="button"
                 onClick={() => {
                   const approvalDigest = preview.value.approvalDigest
@@ -255,7 +262,7 @@ export function Ue4ssModsTxtPanel({
                   <code>{entry.targetRef}</code> · 段階: {entry.phase}
                   {entry.linkedPak && ' · PAK切替と連動'}{' '}
                   <button
-                    className="button button-secondary"
+                    className="button button-primary button-apply"
                     type="button"
                     onClick={() => {
                       void invoke<unknown>('recover_config_edit', {
