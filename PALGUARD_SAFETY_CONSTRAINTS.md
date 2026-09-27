@@ -7,7 +7,7 @@
 
 ## 1. Safety Priority
 
-PalGuard is an OSS tool, not a commercial-product certification exercise. Safety work must focus on preventing destructive outcomes while allowing non-destructive bugs to be fixed iteratively.
+PalGuard is a proprietary freeware tool, not a commercial-product certification exercise. Safety work must focus on preventing destructive outcomes while allowing non-destructive bugs to be fixed iteratively.
 
 ### Must prevent before MVP use
 

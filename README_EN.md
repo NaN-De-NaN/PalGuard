@@ -41,6 +41,6 @@ Versioning: "PalGuard 1.0" is the product milestone; the package version is `2.0
 
 `npm ci`, `npm run dev`, `npm test`, `npm run test:rust`, `npm run typecheck`. Release steps: [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md).
 
-## License
+## License and distribution
 
-MIT License
+PalGuard is freeware: the official, unmodified binary may be used free of charge for personal or organizational purposes. PalGuard itself is currently proprietary and is not open source. Viewing source code does not grant permission to copy, modify, publish, or distribute it. Redistribution of PalGuard binaries is restricted by [LICENSE](LICENSE); you may share the official [Releases page](https://github.com/NaN-De-NaN/PalGuard/releases). Third-party software remains governed by its own license terms; see [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).

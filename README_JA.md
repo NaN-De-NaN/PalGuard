@@ -74,9 +74,9 @@ PalGuard は変更の前にバックアップを取り、処理を記録して�
 - テスト: `npm test` / `npm run test:rust` / `npm run typecheck`
 - リリース手順: [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md)
 
-## ライセンス
+## ライセンスと配布について
 
-MIT License
+PalGuard は、公式の未改変バイナリを個人・組織で無料利用できるフリーウェアです。PalGuard 本体は現在オープンソースではありません。ソースコードを閲覧できても、複製・改変・公開・配布する権利は付与されません。PalGuard バイナリの再配布などは [LICENSE](LICENSE) に従ってください。公式の [ダウンロードページ](https://github.com/NaN-De-NaN/PalGuard/releases) のリンク共有はできます。第三者ソフトウェアには各ソフトウェアのライセンスが適用されます。詳しくは [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt) をご覧ください。
 
 ## 作成者
 

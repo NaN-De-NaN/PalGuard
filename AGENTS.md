@@ -5,7 +5,7 @@ It supplements global agent/runtime guidance.
 
 ## 1. Mission and Priority
 
-PalGuard is a Windows-first OSS desktop tool for safely detecting, diagnosing, and eventually managing Palworld MOD environments.
+PalGuard is a Windows-first proprietary freeware desktop tool for safely detecting, diagnosing, and eventually managing Palworld MOD environments. Its official binaries are free to use under LICENSE; PalGuard source is not open source.
 
 Current priority order:
 

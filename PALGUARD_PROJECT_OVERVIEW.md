@@ -1,7 +1,7 @@
 # PalGuard Project Overview
 
 - Repository: `NaN-De-NaN/PalGuard`
-- Project type: Windows-first OSS desktop tool
+- Project type: Windows-first proprietary freeware desktop tool
 - Desktop shell: Tauri 2
 - Primary language: Japanese
 - Secondary language: English
@@ -10,7 +10,7 @@
 
 ## 1. Mission
 
-PalGuard is a Windows-first OSS tool for safely detecting, diagnosing, and eventually managing Palworld MOD environments.
+PalGuard is a Windows-first proprietary freeware tool for safely detecting, diagnosing, and eventually managing Palworld MOD environments. Its official binaries are free to use under LICENSE; PalGuard source is not open source.
 
 The immediate goal is not commercial-product completeness. The immediate goal is a useful read-only MVP that works on the maintainer's current Windows PC without damaging Palworld, Steam, save data, user data, or unrelated files.
 

@@ -211,8 +211,19 @@ Test-Path "$env:LOCALAPPDATA\PalGuard\PalGuard.exe"   # expected False
 
 Human Review: the Palworld folder and save data are unchanged. The PalGuard app-data (backups/journals/metadata) may remain by design.
 
+## Proprietary freeware release gates
+
+Before publishing a public PalGuard 2.0.0 binary release, verify each item:
+
+- The PalGuard proprietary freeware [LICENSE](../LICENSE) is present.
+- [THIRD_PARTY_NOTICES.txt](../THIRD_PARTY_NOTICES.txt) is present and distributed with the release.
+- `package.json` marks the npm package `private: true` and uses `SEE LICENSE IN LICENSE`.
+- Current README files and the user manual do not claim that PalGuard itself is MIT-licensed or open source.
+- The distributed NSIS installer is the version covered by the PalGuard LICENSE and matching third-party notices.
+- Manually verify the source repository's visibility and distribution policy; repository visibility is an external GitHub setting and is not changed by this checklist.
+- Confirm the public release does not accidentally publish PalGuard source artifacts or a source archive.
+
 ## Before publishing (maintainer decisions)
 
-- **LICENSE**: the README declares MIT, but the repository has no `LICENSE` file, and the installer metadata carries no license field. Add the license file you intend (for example the MIT text with the copyright holder) before publishing.
 - Version: never publish below `1.2.1`. `2.0.0` = PalGuard 1.0 milestone.
 - Tagging, GitHub Release creation, and upload are manual maintainer steps.

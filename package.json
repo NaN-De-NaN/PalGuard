@@ -1,6 +1,8 @@
 {
   "name": "pal-guard",
   "version": "2.0.0",
+  "private": true,
+  "license": "SEE LICENSE IN LICENSE",
   "description": "PalGuard - safe Palworld MOD diagnostics and manager (Tauri 2)",
   "author": "NaN-De-NaN",
   "homepage": "https://github.com/NaN-De-NaN/PalGuard",

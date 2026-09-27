@@ -4,6 +4,7 @@ version = "2.0.0"
 description = "PalGuard read-only diagnostic"
 authors = ["PalGuard Dev"]
 edition = "2021"
+publish = false
 
 [lib]
 name = "palguard_lib"
