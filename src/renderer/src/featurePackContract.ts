@@ -51,7 +51,8 @@ function nullableCount(value: unknown): number | null {
 
 function oneOf<T extends string>(value: unknown, allowed: readonly T[]): T {
   const candidate = text(value)
-  if (!(allowed as readonly string[]).includes(candidate)) throw new Error('DTO state is unexpected.')
+  if (!(allowed as readonly string[]).includes(candidate))
+    throw new Error('DTO state is unexpected.')
   return candidate as T
 }
 
@@ -63,7 +64,11 @@ function list<T>(value: unknown, parse: (entry: unknown) => T, max = 1024): read
 // ---------------------------------------------------------------------------
 // Update Checker
 
-export type UpdateStatus = 'UP_TO_DATE' | 'UPDATE_AVAILABLE' | 'CHECK_FAILED' | 'UNSUPPORTED_VERSION'
+export type UpdateStatus =
+  | 'UP_TO_DATE'
+  | 'UPDATE_AVAILABLE'
+  | 'CHECK_FAILED'
+  | 'UNSUPPORTED_VERSION'
 
 export interface UpdateCheckResult {
   readonly status: UpdateStatus
@@ -172,7 +177,8 @@ export function parseSnapshotWrite(value: unknown): SnapshotWrite {
   exactKeys(record, ['status', 'snapshot', 'blockers'], 'Snapshot write')
   const status = oneOf(record.status, ['RECORDED', 'NOT_RECORDED'] as const)
   const snapshot = record.snapshot === null ? null : parseSnapshotSummary(record.snapshot)
-  if ((status === 'RECORDED') !== (snapshot !== null)) throw new Error('Snapshot write is inconsistent.')
+  if ((status === 'RECORDED') !== (snapshot !== null))
+    throw new Error('Snapshot write is inconsistent.')
   return { status, snapshot, blockers: texts(record.blockers) }
 }
 
@@ -373,12 +379,21 @@ export function parseBackupBrowser(value: unknown): BackupBrowserView {
           'Backup record'
         )
         return {
-          recordKind: oneOf(item.recordKind, ['record', 'namespace', 'malformed', 'unknown'] as const),
+          recordKind: oneOf(item.recordKind, [
+            'record',
+            'namespace',
+            'malformed',
+            'unknown'
+          ] as const),
           namespace: text(item.namespace, 128),
           operation: text(item.operation, 128),
           recordId: text(item.recordId, 256),
           timestampUnix: nullableCount(item.timestampUnix),
-          targetMatch: oneOf(item.targetMatch, ['THIS_TARGET', 'OTHER_TARGET', 'NOT_RECORDED'] as const),
+          targetMatch: oneOf(item.targetMatch, [
+            'THIS_TARGET',
+            'OTHER_TARGET',
+            'NOT_RECORDED'
+          ] as const),
           targetRefs: texts(item.targetRefs, 8),
           backupSize: nullableCount(item.backupSize),
           backupSha256: nullableText(item.backupSha256),
@@ -432,7 +447,14 @@ export function parseCleanupPreview(value: unknown): CleanupPreview {
         const item = object(entry, 'Cleanup candidate')
         exactKeys(
           item,
-          ['itemRef', 'relativePath', 'classification', 'reasons', 'provenanceRef', 'cleanupRecommended'],
+          [
+            'itemRef',
+            'relativePath',
+            'classification',
+            'reasons',
+            'provenanceRef',
+            'cleanupRecommended'
+          ],
           'Cleanup candidate'
         )
         if (item.cleanupRecommended !== false) throw new Error('Cleanup must never be recommended.')

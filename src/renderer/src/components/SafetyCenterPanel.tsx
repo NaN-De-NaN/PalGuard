@@ -48,7 +48,9 @@ export function ComparisonView({
   readonly heading: string
 }): JSX.Element {
   if (comparison.status === 'NO_BASELINE') {
-    return <p className="feature-note">比較できる記録がまだありません。先に状態を記録してください。</p>
+    return (
+      <p className="feature-note">比較できる記録がまだありません。先に状態を記録してください。</p>
+    )
   }
   if (comparison.status === 'BLOCKED') {
     return (
@@ -67,7 +69,8 @@ export function ComparisonView({
     <div className="feature-result">
       <h4>{heading}</h4>
       <p className="feature-note">
-        比較元: {comparison.baseline === null ? '-' : formatUnixTime(comparison.baseline.createdAtUnix)}
+        比較元:{' '}
+        {comparison.baseline === null ? '-' : formatUnixTime(comparison.baseline.createdAtUnix)}
         {comparison.baseline?.kind === 'known-good' ? '（正常だった状態）' : '（履歴）'}
       </p>
       {!comparison.currentComplete && (
@@ -76,19 +79,33 @@ export function ComparisonView({
         </p>
       )}
       <ul className="feature-counts">
-        <li>{changeLabels.ADDED}: {comparison.added}件</li>
-        <li>{changeLabels.REMOVED}: {comparison.removed}件</li>
-        <li>{changeLabels.CHANGED}: {comparison.changed}件</li>
-        <li>{changeLabels.UNCHANGED}: {comparison.unchanged}件</li>
+        <li>
+          {changeLabels.ADDED}: {comparison.added}件
+        </li>
+        <li>
+          {changeLabels.REMOVED}: {comparison.removed}件
+        </li>
+        <li>
+          {changeLabels.CHANGED}: {comparison.changed}件
+        </li>
+        <li>
+          {changeLabels.UNCHANGED}: {comparison.unchanged}件
+        </li>
       </ul>
       {comparison.rootIdentityChanged && (
-        <p className="feature-warning">フォルダーの識別情報が記録時と異なります（再インストール等の可能性。原因は判定しません）。</p>
+        <p className="feature-warning">
+          フォルダーの識別情報が記録時と異なります（再インストール等の可能性。原因は判定しません）。
+        </p>
       )}
       {loader.length > 0 && (
-        <p className="feature-warning">UE4SS / PalSchema など前提となる仕組みに {loader.length}件の違いがあります。</p>
+        <p className="feature-warning">
+          UE4SS / PalSchema など前提となる仕組みに {loader.length}件の違いがあります。
+        </p>
       )}
       {ambiguous.length > 0 && (
-        <p className="feature-warning">新しく「判定できない・不明」になった項目が {ambiguous.length}件あります。</p>
+        <p className="feature-warning">
+          新しく「判定できない・不明」になった項目が {ambiguous.length}件あります。
+        </p>
       )}
       {changed.length > 0 && (
         <table className="profile-changes">
@@ -120,8 +137,9 @@ export function ComparisonView({
           <ul className="profile-reasons">
             {relationChanges.map((relation) => (
               <li key={relation.relationshipRef}>
-                {changeLabels[relation.change]} · {relation.relation} · {relation.beforeStatus ?? '-'} →{' '}
-                {relation.afterStatus ?? '-'} <code>{relation.relationshipRef}</code>
+                {changeLabels[relation.change]} · {relation.relation} ·{' '}
+                {relation.beforeStatus ?? '-'} → {relation.afterStatus ?? '-'}{' '}
+                <code>{relation.relationshipRef}</code>
               </li>
             ))}
           </ul>
@@ -159,7 +177,9 @@ export function SafetyCenterPanel({
   readonly result: ScanResult
 }): JSX.Element {
   const [snapshots, setSnapshots] = useState<Async<SnapshotList>>({ kind: 'idle' })
-  const [comparison, setComparison] = useState<Async<{ heading: string; value: SnapshotComparison }>>({
+  const [comparison, setComparison] = useState<
+    Async<{ heading: string; value: SnapshotComparison }>
+  >({
     kind: 'idle'
   })
   const [notice, setNotice] = useState<string | null>(null)
@@ -191,7 +211,9 @@ export function SafetyCenterPanel({
           )
           loadSnapshots()
         } else if (write.blockers.includes('SCAN_INCOMPLETE')) {
-          setNotice('スキャンが完了していないため記録しませんでした。不完全な状態を正常として保存することはできません。')
+          setNotice(
+            'スキャンが完了していないため記録しませんでした。不完全な状態を正常として保存することはできません。'
+          )
         } else if (write.blockers.includes('SNAPSHOT_HISTORY_FULL')) {
           setNotice('履歴の保存数が上限に達しました。PalGuardは古い記録を自動削除しません。')
         } else {
@@ -223,7 +245,10 @@ export function SafetyCenterPanel({
   }
 
   const postUpdateCheck = async (): Promise<void> => {
-    const knownGood = await compare('latest-known-good', 'ゲーム更新後チェック（正常だった状態と比較）')
+    const knownGood = await compare(
+      'latest-known-good',
+      'ゲーム更新後チェック（正常だった状態と比較）'
+    )
     if (knownGood !== null && knownGood.status === 'NO_BASELINE') {
       await compare('latest-history', 'ゲーム更新後チェック（直近の履歴と比較）')
     }
@@ -313,8 +338,15 @@ export function SafetyCenterPanel({
 
       <div className="feature-card">
         <h3>起動前チェック</h3>
-        <p className="feature-note">Palworldを起動する前に、PalGuardが把握している問題がないかをまとめて確認します。</p>
-        <button className="button button-primary" type="button" disabled={busy || preflight.kind === 'loading'} onClick={() => void runPreflight()}>
+        <p className="feature-note">
+          Palworldを起動する前に、PalGuardが把握している問題がないかをまとめて確認します。
+        </p>
+        <button
+          className="button button-primary"
+          type="button"
+          disabled={busy || preflight.kind === 'loading'}
+          onClick={() => void runPreflight()}
+        >
           {preflight.kind === 'loading' ? '確認中…' : '起動前チェックを実行'}
         </button>
         {preflight.kind === 'result' && (
@@ -335,30 +367,63 @@ export function SafetyCenterPanel({
       <div className="feature-card">
         <h3>状態の履歴・「正常だった状態」</h3>
         <div className="profile-actions">
-          <button className="button button-secondary" type="button" disabled={busy} onClick={() => record('history')}>
+          <button
+            className="button button-secondary"
+            type="button"
+            disabled={busy}
+            onClick={() => record('history')}
+          >
             今の状態を履歴に記録
           </button>
-          <button className="button button-secondary" type="button" disabled={busy} onClick={() => record('known-good')}>
+          <button
+            className="button button-secondary"
+            type="button"
+            disabled={busy}
+            onClick={() => record('known-good')}
+          >
             正常だった状態として保存
           </button>
-          <button className="button button-secondary" type="button" disabled={busy} onClick={() => void compare('latest-history', '前回の記録との違い')}>
+          <button
+            className="button button-secondary"
+            type="button"
+            disabled={busy}
+            onClick={() => void compare('latest-history', '前回の記録との違い')}
+          >
             前回の記録と比べる
           </button>
-          <button className="button button-secondary" type="button" disabled={busy} onClick={() => void postUpdateCheck()}>
+          <button
+            className="button button-secondary"
+            type="button"
+            disabled={busy}
+            onClick={() => void postUpdateCheck()}
+          >
             ゲーム更新後チェック
           </button>
-          <button className="button button-secondary" type="button" disabled={busy} onClick={loadSnapshots}>
+          <button
+            className="button button-secondary"
+            type="button"
+            disabled={busy}
+            onClick={loadSnapshots}
+          >
             記録の一覧
           </button>
         </div>
         <p className="feature-note">
           「正常だった状態」は比較のための記録です。バックアップではなく、そこへ自動で戻す機能もありません。比較するときは毎回スキャンし直します。
         </p>
-        {notice !== null && <p className="feature-notice" aria-live="polite">{notice}</p>}
-        {snapshots.kind === 'failure' && <p className="feature-warning">一覧を読めませんでした: {snapshots.message}</p>}
+        {notice !== null && (
+          <p className="feature-notice" aria-live="polite">
+            {notice}
+          </p>
+        )}
+        {snapshots.kind === 'failure' && (
+          <p className="feature-warning">一覧を読めませんでした: {snapshots.message}</p>
+        )}
         {snapshots.kind === 'result' && snapshots.value.status === 'BLOCKED' && (
           <div className="feature-warning">
-            <p>記録を安全に読めませんでした。壊れた記録があると一覧を表示しません（削除もしません）。</p>
+            <p>
+              記録を安全に読めませんでした。壊れた記録があると一覧を表示しません（削除もしません）。
+            </p>
             <Technical codes={snapshots.value.blockers} />
           </div>
         )}
@@ -368,8 +433,8 @@ export function SafetyCenterPanel({
             {snapshots.value.snapshots.map((snapshot) => (
               <li key={snapshot.snapshotId}>
                 {formatUnixTime(snapshot.createdAtUnix)} ·{' '}
-                {snapshot.kind === 'known-good' ? '正常だった状態' : '履歴'} · {snapshot.itemCount}件 · v
-                {snapshot.palguardVersion}{' '}
+                {snapshot.kind === 'known-good' ? '正常だった状態' : '履歴'} · {snapshot.itemCount}
+                件 · v{snapshot.palguardVersion}{' '}
                 <button
                   className="button button-secondary"
                   type="button"
@@ -381,8 +446,12 @@ export function SafetyCenterPanel({
             ))}
           </ul>
         )}
-        {comparison.kind === 'loading' && <p className="feature-note">スキャンして比較しています…</p>}
-        {comparison.kind === 'failure' && <p className="feature-warning">比較できませんでした: {comparison.message}</p>}
+        {comparison.kind === 'loading' && (
+          <p className="feature-note">スキャンして比較しています…</p>
+        )}
+        {comparison.kind === 'failure' && (
+          <p className="feature-warning">比較できませんでした: {comparison.message}</p>
+        )}
         {comparison.kind === 'result' && (
           <ComparisonView comparison={comparison.value.value} heading={comparison.value.heading} />
         )}
@@ -390,11 +459,20 @@ export function SafetyCenterPanel({
 
       <div className="feature-card">
         <h3>バックアップと操作記録</h3>
-        <p className="feature-note">PalGuardが変更操作のときに作ったバックアップと記録の一覧です。ここから復元・削除はできません。</p>
-        <button className="button button-secondary" type="button" disabled={busy || backups.kind === 'loading'} onClick={() => void loadBackups()}>
+        <p className="feature-note">
+          PalGuardが変更操作のときに作ったバックアップと記録の一覧です。ここから復元・削除はできません。
+        </p>
+        <button
+          className="button button-secondary"
+          type="button"
+          disabled={busy || backups.kind === 'loading'}
+          onClick={() => void loadBackups()}
+        >
           一覧を表示
         </button>
-        {backups.kind === 'failure' && <p className="feature-warning">読めませんでした: {backups.message}</p>}
+        {backups.kind === 'failure' && (
+          <p className="feature-warning">読めませんでした: {backups.message}</p>
+        )}
         {backups.kind === 'result' && <BackupTable view={backups.value} />}
       </div>
 
@@ -403,10 +481,17 @@ export function SafetyCenterPanel({
         <p className="feature-note">
           整理（削除など）の候補になり得るものを表示するだけです。PalGuardが導入した記録で確認できたものだけを「PalGuardが導入」と呼び、それ以外は整理を勧めません。この画面から削除・移動はできません。
         </p>
-        <button className="button button-secondary" type="button" disabled={busy || cleanup.kind === 'loading'} onClick={() => void loadCleanup()}>
+        <button
+          className="button button-secondary"
+          type="button"
+          disabled={busy || cleanup.kind === 'loading'}
+          onClick={() => void loadCleanup()}
+        >
           プレビューを表示
         </button>
-        {cleanup.kind === 'failure' && <p className="feature-warning">表示できませんでした: {cleanup.message}</p>}
+        {cleanup.kind === 'failure' && (
+          <p className="feature-warning">表示できませんでした: {cleanup.message}</p>
+        )}
         {cleanup.kind === 'result' && (
           <div className="feature-result">
             {cleanup.value.status === 'INCOMPLETE' && (
@@ -441,7 +526,10 @@ export function SafetyCenterPanel({
                 </tbody>
               </table>
             )}
-            <p className="feature-note">PalGuardが導入したものを外す場合も、既存のアンインストール画面（Preview → 承認 → バックアップ → 実行 → 検証）を使います。</p>
+            <p className="feature-note">
+              PalGuardが導入したものを外す場合も、既存のアンインストール画面（Preview → 承認 →
+              バックアップ → 実行 → 検証）を使います。
+            </p>
           </div>
         )}
       </div>
@@ -449,21 +537,34 @@ export function SafetyCenterPanel({
       <div className="feature-card">
         <h3>サポート用診断パック</h3>
         <p className="feature-note">
-          質問・不具合報告のために、診断結果（summary.md / diagnostics.json）をZIPにまとめます。セーブデータ、MODファイルの中身、PCのフォルダーの場所（絶対パス）、認証情報は含めません。
+          質問・不具合報告のために、診断結果（summary.md /
+          diagnostics.json）をZIPにまとめます。セーブデータ、MODファイルの中身、PCのフォルダーの場所（絶対パス）、認証情報は含めません。
           {comparison.kind === 'result' && ' 直前の比較結果（comparison.json）も含めます。'}
         </p>
-        <button className="button button-secondary" type="button" disabled={pack.kind === 'loading'} onClick={exportPack}>
+        <button
+          className="button button-secondary"
+          type="button"
+          disabled={pack.kind === 'loading'}
+          onClick={exportPack}
+        >
           {pack.kind === 'loading' ? '作成中…' : 'サポート用診断パックを保存'}
         </button>
-        {pack.kind === 'result' && <p className="report-export-success">保存しました: {pack.value}（PalGuardのreportsフォルダー）</p>}
-        {pack.kind === 'failure' && <p className="feature-warning">作成できませんでした: {pack.message}</p>}
+        {pack.kind === 'result' && (
+          <p className="report-export-success">
+            保存しました: {pack.value}（PalGuardのreportsフォルダー）
+          </p>
+        )}
+        {pack.kind === 'failure' && (
+          <p className="feature-warning">作成できませんでした: {pack.message}</p>
+        )}
       </div>
     </section>
   )
 }
 
 function BackupTable({ view }: { readonly view: BackupBrowserView }): JSX.Element {
-  if (view.status === 'NO_STATE') return <p className="feature-note">PalGuardの操作記録はまだありません。</p>
+  if (view.status === 'NO_STATE')
+    return <p className="feature-note">PalGuardの操作記録はまだありません。</p>
   if (view.status === 'BLOCKED') {
     return (
       <div className="feature-warning">
@@ -481,11 +582,17 @@ function BackupTable({ view }: { readonly view: BackupBrowserView }): JSX.Elemen
           ? '読み取れない記録'
           : 'PalGuardの記録ではない可能性'
   const targetLabel = (match: string): string =>
-    match === 'THIS_TARGET' ? 'このフォルダー' : match === 'OTHER_TARGET' ? '別のフォルダー' : '記録なし'
+    match === 'THIS_TARGET'
+      ? 'このフォルダー'
+      : match === 'OTHER_TARGET'
+        ? '別のフォルダー'
+        : '記録なし'
   return (
     <div className="feature-result">
       {view.recoveryRequired && (
-        <p className="feature-warning">未完了（回復が必要）の操作があります。各操作画面の「回復」から完了させてください。</p>
+        <p className="feature-warning">
+          未完了（回復が必要）の操作があります。各操作画面の「回復」から完了させてください。
+        </p>
       )}
       <table className="profile-changes">
         <thead>

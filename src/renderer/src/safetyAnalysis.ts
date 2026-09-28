@@ -69,7 +69,11 @@ export function buildPreflight(input: PreflightInput): PreflightResult {
       level: 'blocked',
       message: '未完了（回復が必要）の操作記録があります。回復するまで新しい変更は行えません。'
     })
-  } else if (input.backups.records.some((record) => record.recordKind === 'malformed' || record.recordKind === 'unknown')) {
+  } else if (
+    input.backups.records.some(
+      (record) => record.recordKind === 'malformed' || record.recordKind === 'unknown'
+    )
+  ) {
     findings.push({
       code: 'BACKUP_RECORD_UNREADABLE',
       level: 'attention',
@@ -122,7 +126,9 @@ export function buildPreflight(input: PreflightInput): PreflightResult {
       message: 'ロード順の制約が循環しています。'
     })
   }
-  const unknownCount = scan.inventory.items.filter((item) => item.technologyCandidate === 'unknown').length
+  const unknownCount = scan.inventory.items.filter(
+    (item) => item.technologyCandidate === 'unknown'
+  ).length
   if (unknownCount > 0) {
     findings.push({
       code: 'UNKNOWN_ITEMS',
@@ -130,7 +136,10 @@ export function buildPreflight(input: PreflightInput): PreflightResult {
       message: `種類を判定できないファイルが${unknownCount}件あります。`
     })
   }
-  if (input.cleanup !== null && input.cleanup.candidates.some((c) => c.classification === 'AMBIGUOUS')) {
+  if (
+    input.cleanup !== null &&
+    input.cleanup.candidates.some((c) => c.classification === 'AMBIGUOUS')
+  ) {
     findings.push({
       code: 'AMBIGUOUS_STATE',
       level: 'attention',
@@ -171,7 +180,11 @@ export interface GraphEdge {
 }
 
 export interface RelationshipGraph {
-  readonly nodes: readonly { readonly ref: string; readonly label: string; readonly observed: boolean }[]
+  readonly nodes: readonly {
+    readonly ref: string
+    readonly label: string
+    readonly observed: boolean
+  }[]
   readonly edges: readonly GraphEdge[]
   /** True when no relationship evidence exists; this never means "no conflict". */
   readonly noEvidence: boolean
@@ -195,7 +208,10 @@ const relationLabels: Readonly<Record<string, string>> = {
 }
 
 export function evidenceClassOf(relationship: RelationshipEvidence): EvidenceClass {
-  if (relationship.relation === 'OVERLAP_CANDIDATE' || relationship.relation === 'CONFLICT_CANDIDATE') {
+  if (
+    relationship.relation === 'OVERLAP_CANDIDATE' ||
+    relationship.relation === 'CONFLICT_CANDIDATE'
+  ) {
     return 'candidate'
   }
   if (relationship.status === 'missing') return 'missing'
@@ -219,7 +235,8 @@ export function buildRelationshipGraph(
   const edges: GraphEdge[] = []
   for (const relationship of inventory.relationships) {
     for (const ref of [relationship.sourceRef, relationship.targetRef]) {
-      if (!nodes.has(ref)) nodes.set(ref, { ref, label: shortLabel(ref), observed: observed.has(ref) })
+      if (!nodes.has(ref))
+        nodes.set(ref, { ref, label: shortLabel(ref), observed: observed.has(ref) })
     }
     edges.push({
       relationship,

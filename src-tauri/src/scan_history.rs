@@ -180,6 +180,18 @@ pub(crate) fn snapshot_from_scan(
     {
         return Err("SNAPSHOT_TOO_LARGE".into());
     }
+    // Records must never persist an absolute path or credential-like value.
+    if scan.inventory.items.iter().any(|item| {
+        crate::support_pack::sensitive_pattern(&item.id).is_some()
+            || crate::support_pack::sensitive_pattern(&item.relative_path).is_some()
+    }) || scan
+        .inventory
+        .relationships
+        .iter()
+        .any(|relationship| crate::support_pack::sensitive_pattern(&relationship.id).is_some())
+    {
+        return Err("SNAPSHOT_UNSAFE_CONTENT".into());
+    }
     let sizes = scan
         .observations
         .iter()
@@ -682,6 +694,13 @@ mod tests {
         assert_eq!(result.unwrap_err(), "SCAN_INCOMPLETE");
         let result = snapshot_from_scan(&scan(vec![], false), "C:\\Palworld", "known-good", 1);
         assert_eq!(result.unwrap_err(), "SCAN_INCOMPLETE");
+        let result = snapshot_from_scan(
+            &scan(vec![("manual-pak", "C:\\Users\\x\\A.pak", 1)], true),
+            "C:\\Palworld",
+            "history",
+            1,
+        );
+        assert_eq!(result.unwrap_err(), "SNAPSHOT_UNSAFE_CONTENT");
     }
 
     #[test]

@@ -173,3 +173,11 @@ export function simulateLoadOrder(
     writeAuthority: false
   }
 }
+
+/** Inventory refs that belong to one UE4SS mod folder name. */
+export function refsForModName(inventory: Pick<InventoryResult, 'items'>, name: string): readonly string[] {
+  const needle = `\\mods\\${name.toLowerCase()}\\`
+  return inventory.items
+    .filter((item) => (item.relativePath.replace(/\//g, '\\').toLowerCase() + '\\').includes(needle))
+    .map((item) => item.id)
+}

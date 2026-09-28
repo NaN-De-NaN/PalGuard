@@ -1,15 +1,52 @@
 # PalGuard Selected Feature Pack — Handoff
 
 ```text
-Result: IN_PROGRESS
+Result: COMPLETE
 Mode: Cloud implementation (Claude Code cloud session)
-Stage: 1 PALGUARD_STATE_HISTORY_AND_SAFETY_CENTER — COMPLETE; 2 PALGUARD_COMPARISON_AND_WHAT_IF_ANALYSIS — IN_PROGRESS
-Task: Task 5 checkpoint done; next Task 6–9
-Acceptance completed: AC1, AC2, AC3, AC5, AC8, AC9, AC10, AC11, AC13 (Stage 1 surface); AC4 backend (compare_profiles) done, UI pending
-Acceptance remaining: AC4 UI, AC6, AC7, AC12, AC14 final
+Stage: 1 PALGUARD_STATE_HISTORY_AND_SAFETY_CENTER — COMPLETE (9e82936); 2 PALGUARD_COMPARISON_AND_WHAT_IF_ANALYSIS — COMPLETE
+Task: 1–9 complete
+Acceptance completed: AC1–AC14
+Acceptance remaining: none (Windows runtime/UI smoke is UNVERIFIED, see below)
 Branch: claude/palguard-1-0-completion-fh6cxl (fast-forwarded to origin/main 5b197d2 before work)
-HEAD: see `git log -1` (Stage 1 commit "feat: add PalGuard state history and safety center")
+HEAD: final commit "feat: add PalGuard comparison and what-if tools" (see `git log -1`)
+Git: committed and pushed to origin/claude/palguard-1-0-completion-fh6cxl; no PR, merge, release, or version bump
+Real Environment Writes: 0
+Blocking: none
+Exact next action: maintainer Windows smoke of the new Safety Center / Analysis panels, then decide on merge to main (not authorized here)
 ```
+
+## Stage 2 changes
+
+- `src/renderer/src/components/AnalysisPanel.tsx` (new): Profile Compare (uses `compare_profiles`), Conflict Visualizer (dependency-free SVG + text list, line style + text label per evidence class, raw evidence `<details>`, "no evidence ≠ no conflict"), Load-order What-if (reads mods.txt via existing read-only `read_ue4ss_mods_txt`; order kept in React state only; no mutation command invoked).
+- `src/renderer/src/loadOrderAnalysis.ts`: `simulateLoadOrder` (reuses `analyzeLoadOrder` constraints/cycle/unresolved semantics; `writeAuthority: false`), `refsForModName`.
+- `src/renderer/src/safetyAnalysis.ts`: `buildRelationshipGraph` evidence classes (confirmed / candidate / unresolved / missing).
+- `src-tauri/src/scan_history.rs`: snapshot refuses absolute-path/credential-like ids (`SNAPSHOT_UNSAFE_CONTENT`).
+- Docs (AC12): `PALGUARD_CURRENT_STATE.md` "Selected Feature Pack" section and roadmap §13.1/§13.2 — implemented 11 features + 14 `FUTURE_CANDIDATE / NOT AUTHORIZED` entries. Historical Stages untouched.
+
+## Final validation (Linux cloud)
+
+- `npm run version-check`: PASS (2.0.0 in sync; no bump)
+- `npm run typecheck`: PASS
+- `npm run test:renderer`: 98/98 PASS
+- `npm run test:contracts`: 64/64 PASS
+- `npm run test:containment`: 20/20 PASS
+- `npm run build:web`: PASS
+- `cargo check`: PASS
+- `cargo test`: 288 pass / 35 fail vs baseline `origin/main` 273 pass / 35 fail — failing set IDENTICAL (pre-existing Windows-only tests on Linux); all 15 new Rust tests pass
+- `git diff --check`: PASS
+- Cloud host needed `apt-get install libwebkit2gtk-4.1-dev libgtk-3-dev …` and `npm run build:web` (for `dist-tauri`) before cargo could build; environment only, no repo change.
+
+## Security review (changed boundaries)
+
+- App-data metadata: snapshots use existing `app_metadata` chain (reparse/link rejection, create-new, 64 KiB bound, 256-record bound, corrupt → BLOCKED, no prune/delete).
+- External GitHub response: fixed endpoint, HTTPS only, redirects rejected, 10 s timeout, 256 KiB bound, strict version parse; release page URL built in backend from a validated `vX.Y.Z` tag only.
+- Support pack: backend re-validates Markdown and parsed JSON strings; refuses absolute/UNC paths, credential-like values, `approvalDigest`; output only in app-data `reports`.
+- Profile compare / Backup Browser / Cleanup Preview: read-only commands; DTOs carry `NONE_READ_ONLY` / `NONE` / `NONE_PREVIEW_ONLY` and the renderer parsers reject any other authority value.
+- Load-order simulator: no Tauri mutation command referenced from `AnalysisPanel.tsx`.
+
+## Unverified
+
+- Windows runtime and UI smoke of all new panels; live call to the GitHub releases endpoint; opening the release page via `explorer.exe`.
 
 ## Changed files (Stage 1)
 
@@ -24,7 +61,7 @@ HEAD: see `git log -1` (Stage 1 commit "feat: add PalGuard state history and saf
 - Renderer: `featurePackContract.ts`, `safetyAnalysis.ts` (Preflight + relationship graph model), `loadOrderAnalysis.ts` (`simulateLoadOrder`), `components/SafetyCenterPanel.tsx`, `components/UpdateCheckCard.tsx`, `App.tsx` wiring, `main.css`.
 - Tests: `tests/renderer/featurePack.test.ts`; Rust unit tests in each new module.
 
-## Validation (Linux cloud)
+## Stage 1 validation (Linux cloud)
 
 - `npm run typecheck`: PASS
 - `npm run test:renderer`: 96/96 PASS
@@ -40,14 +77,7 @@ HEAD: see `git log -1` (Stage 1 commit "feat: add PalGuard state history and saf
 - Writes only: app-data `palguard-metadata-v1/scan-snapshots-v1/*.json` and app-data `reports/palguard-support-pack-*.zip`.
 - No new dependency.
 
-## Unverified
-
-- Windows runtime / UI smoke of the new panels; live GitHub endpoint call (not executed from the cloud session).
-
 ## Real Environment Writes
 
 0
 
-## Exact next action
-
-Stage 2: ProfileCompare UI, Conflict Visualizer (SVG), Load-order What-if UI (`simulateLoadOrder`), AC12 docs, final validation, commit `feat: add PalGuard comparison and what-if tools`, push.

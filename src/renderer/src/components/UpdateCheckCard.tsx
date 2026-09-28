@@ -1,7 +1,11 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { JSX } from 'react'
 import { useState } from 'react'
-import { parseUpdateCheck, updateStatusLabels, type UpdateCheckResult } from '../featurePackContract.ts'
+import {
+  parseUpdateCheck,
+  updateStatusLabels,
+  type UpdateCheckResult
+} from '../featurePackContract.ts'
 
 /**
  * Manual PalGuard update check. It only reports; nothing is downloaded,

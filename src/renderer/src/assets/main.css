@@ -383,3 +383,4 @@ button:disabled { cursor: not-allowed; }
 .graph-edge-missing { color: #f0b1b3; }
 .whatif-list { display: grid; gap: 4px; margin: 0; padding-left: 22px; }
 .whatif-list li { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.feature-raw { max-height: 220px; overflow: auto; white-space: pre-wrap; color: #b9e5f5; font-size: .72rem; }

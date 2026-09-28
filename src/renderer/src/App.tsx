@@ -67,6 +67,7 @@ import { WorkshopPanel } from './components/WorkshopPanel.tsx'
 import { Ue4ssModsTxtPanel } from './components/Ue4ssModsTxtPanel.tsx'
 import { DedicatedServerPanel } from './components/DedicatedServerPanel.tsx'
 import { SafetyCenterPanel } from './components/SafetyCenterPanel.tsx'
+import { AnalysisPanel } from './components/AnalysisPanel.tsx'
 import { UpdateCheckCard } from './components/UpdateCheckCard.tsx'
 import { BlockerNote, FirstUseSteps, HelpTip, StatusLegend } from './components/Guidance.tsx'
 import {
@@ -4574,6 +4575,11 @@ function App(): JSX.Element {
                   setManualPakBatchSelectedIds(new Set(itemIds))
                   setManualPakBatchState({ kind: 'idle' })
                 }}
+              />
+              <AnalysisPanel
+                key={'analysis:' + (candidateRoot ?? '')}
+                candidateRoot={candidateRoot}
+                inventory={result.inventory}
               />
               {result.complete && result.inventory.complete && (
                 <ManualPakBatchControls

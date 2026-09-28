@@ -616,6 +616,45 @@ The completed read-only MVP does **not** authorize:
 - broad machine compatibility work;
 - release/signing work unless selected as the active Stage.
 
+### 13.1 Selected Feature Pack (post-2.0.0, completed on branch)
+
+Implemented as target-read-only observation plus PalGuard-owned metadata/output writes. It does not widen any supported write authority; the Validate → Plan → Preview → User Approval → Backup → Apply → Verify → Commit or Rollback contract is unchanged.
+
+| Feature | Backend / UI | Authority |
+| --- | --- | --- |
+| Update Checker | `check_palguard_update`, `open_palguard_release_page` / `UpdateCheckCard` | Fixed GitHub `releases/latest` endpoint of `PalGuard-Releases`; notify only; no download/install/execute |
+| Scan History / Previous Diff | `record_scan_snapshot`, `list_scan_snapshots`, `compare_scan_snapshot` / Safety Center | App-data `scan-snapshots-v1` only; complete scans only; same-lineage comparison; no pruning |
+| Known-good Snapshot | same model, `kind = known-good` | Comparison baseline only: not a backup, not rollback/ownership authority, no restore |
+| Post-Game-Update Check | `compare_scan_snapshot` (fresh scan vs Known-good, else latest history) | Difference observed does not mean a Palworld update caused it; no appmanifest dependency |
+| Support Diagnostic Pack | `export_support_pack` | ZIP in app-data `reports`; existing redacted report + backend re-check for paths/credentials/authority tokens |
+| Backup Browser | `browse_palguard_backups` | Read-only over known transaction namespaces; malformed/unknown fail closed; no restore/delete |
+| Safe Cleanup Preview | `preview_cleanup_candidates` | Preview only; `PALGUARD_MANAGED` only with committed install provenance; nothing recommended; no Apply |
+| Preflight Check | renderer aggregation (`safetyAnalysis.ts`) | `NO_KNOWN_PALGUARD_BLOCKER` / `ATTENTION` / `PALGUARD_ACTION_BLOCKED` / `CHECK_INCOMPLETE`; never "safe" |
+| Profile Compare | `compare_profiles` / Analysis panel | Read-only; Current↔Profile and Profile↔Profile share one vocabulary; apply stays in the existing Profile plan flow |
+| Conflict Visualizer | renderer SVG over `InventoryResult.relationships` | Candidate ≠ incompatibility; no winner; no evidence ≠ no conflict; raw evidence shown |
+| Load-order What-if | `simulateLoadOrder` over read-only `read_ue4ss_mods_txt` | In-memory only; never writes mods.txt; apply stays in the existing mods.txt Preview/approval flow |
+
+### 13.2 Future Candidates
+
+The following were considered and are **not** implemented. Each requires a separately approved Stage.
+
+| Candidate | Status |
+| --- | --- |
+| Profile Import / Export | FUTURE_CANDIDATE / NOT AUTHORIZED |
+| MOD state timeline | FUTURE_CANDIDATE / NOT AUTHORIZED |
+| Recovery Center enhancement | FUTURE_CANDIDATE / NOT AUTHORIZED |
+| MOD update candidate detection | FUTURE_CANDIDATE / NOT AUTHORIZED |
+| Workshop information enhancement | FUTURE_CANDIDATE / NOT AUTHORIZED |
+| Compatibility Rules DB | FUTURE_CANDIDATE / NOT AUTHORIZED |
+| PalGuard-managed Cleanup Apply | FUTURE_CANDIDATE / NOT AUTHORIZED |
+| MOD-set shareable Manifest | FUTURE_CANDIDATE / NOT AUTHORIZED |
+| Dedicated Server Profile | FUTURE_CANDIDATE / NOT AUTHORIZED |
+| Client / Dedicated Server sync diagnostics | FUTURE_CANDIDATE / NOT AUTHORIZED |
+| MOD Notes / Tags | FUTURE_CANDIDATE / NOT AUTHORIZED |
+| Multiple Palworld environment management | FUTURE_CANDIDATE / NOT AUTHORIZED |
+| Portable diagnostic mode | FUTURE_CANDIDATE / NOT AUTHORIZED |
+| Expert Evidence View | FUTURE_CANDIDATE / NOT AUTHORIZED |
+
 ---
 
 # 14. Historical Post-MVP Implementation Roadmap

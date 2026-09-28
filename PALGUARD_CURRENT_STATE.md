@@ -54,6 +54,50 @@ Release assets:
 
 Current next: 2.0.0 is complete. Future development is need-driven and requires a separately approved Stage. No future feature or real-environment operation is authorized by this roadmap sync.
 
+## Selected Feature Pack (2026-09-28, post-2.0.0)
+
+```text
+Stage 1: PALGUARD_STATE_HISTORY_AND_SAFETY_CENTER — COMPLETE
+Stage 2: PALGUARD_COMPARISON_AND_WHAT_IF_ANALYSIS — COMPLETE
+Branch: claude/palguard-1-0-completion-fh6cxl (not merged; no version bump; no release)
+Real Palworld writes / save-data access: 0 / 0
+New write surfaces: PalGuard app-data only (scan-snapshots-v1 records, reports/*.zip)
+Handoff: docs/handoffs/PALGUARD_SELECTED_FEATURE_PACK_HANDOFF.md
+```
+
+| Feature | Backend / UI | Authority |
+| --- | --- | --- |
+| Update Checker | `check_palguard_update`, `open_palguard_release_page` / `UpdateCheckCard` | Fixed GitHub `releases/latest` endpoint of `PalGuard-Releases`; notify only; no download/install/execute |
+| Scan History / Previous Diff | `record_scan_snapshot`, `list_scan_snapshots`, `compare_scan_snapshot` / Safety Center | App-data `scan-snapshots-v1` only; complete scans only; same-lineage comparison; no pruning |
+| Known-good Snapshot | same model, `kind = known-good` | Comparison baseline only: not a backup, not rollback/ownership authority, no restore |
+| Post-Game-Update Check | `compare_scan_snapshot` (fresh scan vs Known-good, else latest history) | Difference observed does not mean a Palworld update caused it; no appmanifest dependency |
+| Support Diagnostic Pack | `export_support_pack` | ZIP in app-data `reports`; existing redacted report + backend re-check for paths/credentials/authority tokens |
+| Backup Browser | `browse_palguard_backups` | Read-only over known transaction namespaces; malformed/unknown fail closed; no restore/delete |
+| Safe Cleanup Preview | `preview_cleanup_candidates` | Preview only; `PALGUARD_MANAGED` only with committed install provenance; nothing recommended; no Apply |
+| Preflight Check | renderer aggregation (`safetyAnalysis.ts`) | `NO_KNOWN_PALGUARD_BLOCKER` / `ATTENTION` / `PALGUARD_ACTION_BLOCKED` / `CHECK_INCOMPLETE`; never "safe" |
+| Profile Compare | `compare_profiles` / Analysis panel | Read-only; Current↔Profile and Profile↔Profile share one vocabulary; apply stays in the existing Profile plan flow |
+| Conflict Visualizer | renderer SVG over `InventoryResult.relationships` | Candidate ≠ incompatibility; no winner; no evidence ≠ no conflict; raw evidence shown |
+| Load-order What-if | `simulateLoadOrder` over read-only `read_ue4ss_mods_txt` | In-memory only; never writes mods.txt; apply stays in the existing mods.txt Preview/approval flow |
+
+Future candidates (recorded, not implemented):
+
+| Candidate | Status |
+| --- | --- |
+| Profile Import / Export | FUTURE_CANDIDATE / NOT AUTHORIZED |
+| MOD state timeline | FUTURE_CANDIDATE / NOT AUTHORIZED |
+| Recovery Center enhancement | FUTURE_CANDIDATE / NOT AUTHORIZED |
+| MOD update candidate detection | FUTURE_CANDIDATE / NOT AUTHORIZED |
+| Workshop information enhancement | FUTURE_CANDIDATE / NOT AUTHORIZED |
+| Compatibility Rules DB | FUTURE_CANDIDATE / NOT AUTHORIZED |
+| PalGuard-managed Cleanup Apply | FUTURE_CANDIDATE / NOT AUTHORIZED |
+| MOD-set shareable Manifest | FUTURE_CANDIDATE / NOT AUTHORIZED |
+| Dedicated Server Profile | FUTURE_CANDIDATE / NOT AUTHORIZED |
+| Client / Dedicated Server sync diagnostics | FUTURE_CANDIDATE / NOT AUTHORIZED |
+| MOD Notes / Tags | FUTURE_CANDIDATE / NOT AUTHORIZED |
+| Multiple Palworld environment management | FUTURE_CANDIDATE / NOT AUTHORIZED |
+| Portable diagnostic mode | FUTURE_CANDIDATE / NOT AUTHORIZED |
+| Expert Evidence View | FUTURE_CANDIDATE / NOT AUTHORIZED |
+
 > The dated completion, audit, and Stage records below are historical evidence. Their branch, release-readiness, PM activity, and next-action statements describe the time of those records; they do not override the current decision and 2.0.0 closure above.
 
 ## PalGuard 1.0 Extended Completion (2026-09-25)
