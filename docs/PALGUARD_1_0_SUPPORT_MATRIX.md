@@ -1,7 +1,7 @@
 # PalGuard 1.0 — Supported Scope / サポート範囲
 
 - Product milestone: **PalGuard 1.0**
-- Package / installer version: **2.0.0** (see "Versioning" below)
+- Package / installer version: **2.1.0** (see "Versioning" below)
 - Desktop shell: **Tauri 2** (the legacy Electron app is withdrawn and not shipped)
 - Targets: Palworld **Steam client** (`<Steam library>\steamapps\common\Palworld`) and **Windows Dedicated Server** (`PalServer.exe` root), selected explicitly in the UI
 - First-class host: the maintainer's Windows 10/11 x64 PC

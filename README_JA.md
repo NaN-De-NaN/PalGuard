@@ -34,7 +34,7 @@ PalGuard は、パルワールド（Steam版・Windows）のMOD環境を **安�
 
 ## インストール
 
-1. [Releases](https://github.com/NaN-De-NaN/PalGuard/releases) から `PalGuard_2.0.0_x64-setup.exe` をダウンロードします。
+1. [Releases](https://github.com/NaN-De-NaN/PalGuard-Releases/releases) から `PalGuard_2.1.0_x64-setup.exe` をダウンロードします。
 2. 実行してインストールします（管理者権限は不要です）。インストーラはコード署名されていないため、Windows SmartScreen の警告が出ます（「詳細情報」→「実行」）。
 3. スタートメニューから PalGuard を起動します。
 
@@ -76,7 +76,7 @@ PalGuard は変更の前にバックアップを取り、処理を記録して�
 
 ## ライセンスと配布について
 
-PalGuard は、公式の未改変バイナリを個人・組織で無料利用できるフリーウェアです。PalGuard 本体は現在オープンソースではありません。ソースコードを閲覧できても、複製・改変・公開・配布する権利は付与されません。PalGuard バイナリの再配布などは [LICENSE](LICENSE) に従ってください。公式の [ダウンロードページ](https://github.com/NaN-De-NaN/PalGuard/releases) のリンク共有はできます。第三者ソフトウェアには各ソフトウェアのライセンスが適用されます。詳しくは [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt) をご覧ください。
+PalGuard は、公式の未改変バイナリを個人・組織で無料利用できるフリーウェアです。PalGuard 本体は現在オープンソースではありません。ソースコードを閲覧できても、複製・改変・公開・配布する権利は付与されません。PalGuard バイナリの再配布などは [LICENSE](LICENSE) に従ってください。公式の [ダウンロードページ](https://github.com/NaN-De-NaN/PalGuard-Releases/releases) のリンク共有はできます。第三者ソフトウェアには各ソフトウェアのライセンスが適用されます。詳しくは [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt) をご覧ください。
 
 ## 作成者
 
