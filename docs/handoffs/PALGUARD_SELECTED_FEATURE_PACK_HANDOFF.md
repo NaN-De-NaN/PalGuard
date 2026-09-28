@@ -1,5 +1,30 @@
 # PalGuard Selected Feature Pack — Handoff
 
+## REVIEW_FIX1 (latest)
+
+```text
+Result: COMPLETE
+Mode: BOUNDED FIX
+Stage: PALGUARD_SELECTED_FEATURE_PACK_REVIEW_FIX1
+Base: 32ff204 (branch claude/palguard-1-0-completion-fh6cxl)
+Commit: "fix: harden PalGuard feature pack safety boundaries" (see `git log -1`)
+Real Environment Writes: 0
+Next: INDEPENDENT_REVIEW_FIX_VERIFICATION
+```
+
+| Finding | Status | Fix |
+| --- | --- | --- |
+| HIGH-1 Backup Browser reparse/junction | FIXED | `safety_center::load_contained_config_record`: operation dir must be a real non-reparse dir directly inside the validated namespace; the whole chain is held via existing `transaction::lock_directories` (no-follow handles, no delete sharing on Windows) during the read; journal leaf read no-follow. `inspect_rename_transaction` holds its chain the same way. Linked dir / linked journal → `malformed`, `recovery_required`, nothing external read (unix symlink test). |
+| MEDIUM-1 ConfigEditRecord validation | FIXED | `config_edit::validate_record` is the single full-contract check (version, operation id + dir binding + `kind-` prefix, kind ∈ {ue4ss-load-order, whole-mod-mods-txt, server-palmodsettings}, phase, bounded root without control chars, safe-relative target/linked refs, lowercase 64-hex SHA-256s); used by `load_record` and before the first write in `apply` (unknown kind → `CONFIG_EDIT_KIND_INVALID`). Legal journals written by `apply` are unchanged. Test-only kinds `t`/`server` were replaced by real kinds. |
+| MEDIUM-2 Support Pack redaction | FIXED | Backend refuses Windows drive, UNC (`\\`, `//host`), general POSIX absolute (`/x` at a text boundary), `~/`, `file:`; sensitive words (password, secret, credential, approvalDigest, api key, private key, bearer, GitHub token prefixes, PEM); `token`/`authorization`/`cookie`/`session` labelling a value; JSON keys recursively by normalized name. A real TS-rendered report still passes (checked). Limitation: a MOD whose name contains e.g. "secret" makes the pack refuse (fail closed, no leak). Snapshots use only the absolute-path check. |
+| MEDIUM-3 Preflight incomplete handling | FIXED | `buildPreflight`: cleanup null / non-PREVIEW, comparison null / BLOCKED / CURRENT_SCAN_INCOMPLETE → `CHECK_INCOMPLETE`; `NO_BASELINE` → `info` finding only (status unchanged). Renderer tests pin all seven cases. |
+
+Validation (Linux cloud): typecheck PASS; test:renderer 99/99; test:contracts 64/64; test:containment 20/20; build:web PASS; cargo check PASS; cargo test 290 pass / 35 fail, failing set identical to `origin/main` baseline (pre-existing Windows-only); git diff --check PASS.
+
+Unverified: Windows junction behaviour of the held chain (Linux symlink test only); Windows UI smoke.
+
+## Feature pack (previous run)
+
 ```text
 Result: COMPLETE
 Mode: Cloud implementation (Claude Code cloud session)
@@ -80,4 +105,3 @@ Exact next action: maintainer Windows smoke of the new Safety Center / Analysis 
 ## Real Environment Writes
 
 0
-

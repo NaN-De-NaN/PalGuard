@@ -159,7 +159,7 @@ fn browse_config_edits(
         let mut view = record_view(config_edit::STATE_NAMESPACE, "CONFIG_EDIT", &id);
         let metadata = fs::symlink_metadata(entry.path()).ok();
         view.timestamp_unix = metadata.as_ref().and_then(modified_unix);
-        match config_edit::load_record(&entry.path()) {
+        match load_contained_config_record(namespace, &entry.path(), metadata.as_ref()) {
             Ok(record) => {
                 view.operation = format!("CONFIG_EDIT:{}", record.kind);
                 view.target_match = target_match(Some(&record.root), candidate_root);
@@ -181,6 +181,28 @@ fn browse_config_edits(
         records.push(view);
     }
     Ok(())
+}
+
+/// Read one config-edit journal only from a real, non-reparse operation
+/// directory directly inside the (already validated) namespace. The whole
+/// directory chain is held through the transaction boundary lock (no-follow
+/// handles; on Windows without delete sharing, so a held directory cannot be
+/// renamed or replaced by a junction) for the duration of the read, and the
+/// journal leaf itself is opened no-follow by `load_record`.
+fn load_contained_config_record(
+    namespace: &Path,
+    operation_dir: &Path,
+    metadata: Option<&fs::Metadata>,
+) -> Result<config_edit::ConfigEditRecord, String> {
+    let Some(metadata) = metadata else {
+        return Err("OPERATION_DIRECTORY_UNREADABLE".into());
+    };
+    if !metadata.is_dir() || is_reparse(metadata) || operation_dir.parent() != Some(namespace) {
+        return Err("OPERATION_DIRECTORY_UNSAFE".into());
+    }
+    let _held = transaction::lock_directories(&[operation_dir])
+        .map_err(|_| "OPERATION_DIRECTORY_UNSAFE".to_string())?;
+    config_edit::load_record(operation_dir)
 }
 
 fn count_entries(path: &Path) -> Result<usize, String> {
@@ -587,6 +609,64 @@ mod tests {
         names.sort();
         assert_eq!(names, vec!["manual-pak-batch-v1", "pm11-bad", "stray.txt"]);
         let _ = fs::remove_dir_all(state);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_config_edit_directory_is_not_followed() {
+        let state = temp("config-link");
+        let outside = temp("config-link-outside");
+        let namespace = state.join(config_edit::STATE_NAMESPACE);
+        fs::create_dir_all(&namespace).unwrap();
+        // A well-formed journal placed outside the PalGuard state boundary.
+        let id = "ue4ss-load-order-1a-0";
+        let journal = serde_json::json!({
+            "version": "palguard-config-edit-v1",
+            "operationId": id,
+            "kind": "ue4ss-load-order",
+            "root": "C:\\Palworld",
+            "targetRef": "Mods\\mods.txt",
+            "beforeSha256": crate::app_metadata::sha256_hex(b"a"),
+            "afterSha256": crate::app_metadata::sha256_hex(b"b"),
+            "linkedPak": null,
+            "phase": "committed"
+        });
+        fs::create_dir_all(outside.join(id)).unwrap();
+        fs::write(outside.join(id).join("journal.json"), journal.to_string()).unwrap();
+        // Directory link (junction equivalent) and a linked journal leaf.
+        std::os::unix::fs::symlink(outside.join(id), namespace.join(id)).unwrap();
+        let leaf = "ue4ss-load-order-1b-0";
+        fs::create_dir_all(namespace.join(leaf)).unwrap();
+        std::os::unix::fs::symlink(outside.join(id).join("journal.json"), namespace.join(leaf).join("journal.json")).unwrap();
+        let view = browse_state(&state, "C:\\Palworld");
+        for name in [id, leaf] {
+            let record = view.records.iter().find(|r| r.record_id == name).unwrap();
+            assert_eq!(record.record_kind, "malformed", "{name}");
+            assert!(record.recovery_required);
+            assert!(record.target_refs.is_empty(), "external journal must not be read");
+        }
+        assert_eq!(view.status, "ATTENTION");
+        // The real in-boundary record is still accepted.
+        fs::remove_file(namespace.join(id)).unwrap();
+        fs::create_dir_all(namespace.join(id)).unwrap();
+        fs::write(namespace.join(id).join("journal.json"), journal.to_string()).unwrap();
+        let view = browse_state(&state, "C:\\Palworld");
+        let record = view.records.iter().find(|r| r.record_id == id).unwrap();
+        assert_eq!(record.record_kind, "record");
+        assert_eq!(record.operation, "CONFIG_EDIT:ue4ss-load-order");
+        // A malformed record in-boundary is shown as malformed, not CONFIG_EDIT.
+        let bad = "ue4ss-load-order-1c-0";
+        fs::create_dir_all(namespace.join(bad)).unwrap();
+        let mut tampered = journal.clone();
+        tampered["operationId"] = serde_json::json!(bad);
+        tampered["targetRef"] = serde_json::json!("..\\..\\x");
+        fs::write(namespace.join(bad).join("journal.json"), tampered.to_string()).unwrap();
+        let view = browse_state(&state, "C:\\Palworld");
+        let record = view.records.iter().find(|r| r.record_id == bad).unwrap();
+        assert_eq!(record.record_kind, "malformed");
+        assert!(record.recovery_required);
+        let _ = fs::remove_dir_all(state);
+        let _ = fs::remove_dir_all(outside);
     }
 
     #[test]

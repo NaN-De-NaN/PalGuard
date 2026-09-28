@@ -1150,7 +1150,7 @@ mod tests {
         fs::create_dir_all(&state).unwrap();
         let record = crate::config_edit::apply(
             &state,
-            "server",
+            "server-palmodsettings",
             root.to_str().unwrap(),
             SETTINGS_REF,
             &disable.before,

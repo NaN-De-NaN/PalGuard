@@ -107,35 +107,50 @@ test('cleanup and backup parsers refuse any apply/restore/delete authority', () 
   assert.throws(() => parseSupportPack({ filename: '../x.zip', files: [] }))
 })
 
+const cleanCleanup = parseCleanupPreview({
+  status: 'PREVIEW',
+  blockers: [],
+  candidates: [],
+  applyAuthority: 'NONE_PREVIEW_ONLY'
+})
+
+function comparisonWith(status: string) {
+  return parseSnapshotComparison({
+    status,
+    blockers: [],
+    baseline: null,
+    currentComplete: status !== 'CURRENT_SCAN_INCOMPLETE',
+    rootIdentityChanged: false,
+    palguardVersionChanged: false,
+    items: [],
+    relationships: [],
+    added: 0,
+    removed: 0,
+    changed: 0,
+    unchanged: 0,
+    causeDetermined: false
+  })
+}
+
 test('preflight never claims more than no known PalGuard blocker', () => {
-  const clean = buildPreflight({
+  const complete = {
     scan: scan(),
     backups: cleanBackups,
-    cleanup: null,
-    knownGoodComparison: null
-  })
+    cleanup: cleanCleanup,
+    knownGoodComparison: comparisonWith('COMPARED')
+  }
+  const clean = buildPreflight(complete)
   assert.equal(clean.status, 'NO_KNOWN_PALGUARD_BLOCKER')
   assert.match(clean.caveat, /保証するものではありません/)
+  assert.equal(buildPreflight({ ...complete, backups: null }).status, 'CHECK_INCOMPLETE')
   assert.equal(
-    buildPreflight({ scan: scan(), backups: null, cleanup: null, knownGoodComparison: null })
-      .status,
+    buildPreflight({ ...complete, scan: scan({ complete: false }) }).status,
     'CHECK_INCOMPLETE'
   )
   assert.equal(
     buildPreflight({
-      scan: scan({ complete: false }),
-      backups: cleanBackups,
-      cleanup: null,
-      knownGoodComparison: null
-    }).status,
-    'CHECK_INCOMPLETE'
-  )
-  assert.equal(
-    buildPreflight({
-      scan: scan(),
-      backups: { ...cleanBackups, status: 'ATTENTION', recoveryRequired: true },
-      cleanup: null,
-      knownGoodComparison: null
+      ...complete,
+      backups: { ...cleanBackups, status: 'ATTENTION', recoveryRequired: true }
     }).status,
     'PALGUARD_ACTION_BLOCKED'
   )
@@ -158,14 +173,48 @@ test('preflight never claims more than no known PalGuard blocker', () => {
       ]
     }
   })
-  const attention = buildPreflight({
-    scan: withOverlap,
-    backups: cleanBackups,
-    cleanup: null,
-    knownGoodComparison: null
-  })
+  const attention = buildPreflight({ ...complete, scan: withOverlap })
   assert.equal(attention.status, 'ATTENTION')
   assert.ok(attention.findings.some((finding) => finding.code === 'CONFLICT_CANDIDATE'))
+})
+
+test('preflight treats failed, incomplete, or unsafe sub-checks as CHECK_INCOMPLETE', () => {
+  const complete = {
+    scan: scan(),
+    backups: cleanBackups,
+    cleanup: cleanCleanup,
+    knownGoodComparison: comparisonWith('COMPARED')
+  }
+  const cases = {
+    'cleanup null': { ...complete, cleanup: null },
+    'comparison null': { ...complete, knownGoodComparison: null },
+    'cleanup incomplete': {
+      ...complete,
+      cleanup: { ...cleanCleanup, status: 'INCOMPLETE' as const }
+    },
+    'cleanup blocked': { ...complete, cleanup: { ...cleanCleanup, status: 'BLOCKED' as const } },
+    'comparison blocked': { ...complete, knownGoodComparison: comparisonWith('BLOCKED') },
+    'comparison current-scan-incomplete': {
+      ...complete,
+      knownGoodComparison: comparisonWith('CURRENT_SCAN_INCOMPLETE')
+    }
+  }
+  for (const [name, input] of Object.entries(cases)) {
+    assert.equal(buildPreflight(input).status, 'CHECK_INCOMPLETE', name)
+  }
+  // A Known-good that simply has not been saved yet is an observed normal
+  // state, not a failed check.
+  const noBaseline = buildPreflight({
+    ...complete,
+    knownGoodComparison: comparisonWith('NO_BASELINE')
+  })
+  assert.equal(noBaseline.status, 'NO_KNOWN_PALGUARD_BLOCKER')
+  assert.ok(
+    noBaseline.findings.some(
+      (finding) => finding.code === 'KNOWN_GOOD_NOT_SAVED' && finding.level === 'info'
+    )
+  )
+  assert.equal(parseCleanupPreview({ ...cleanCleanup, status: 'BLOCKED' }).status, 'BLOCKED')
 })
 
 function rel(id: string, relation: string, sourceRef: string, targetRef: string, status: string) {

@@ -429,7 +429,7 @@ export interface CleanupCandidate {
 }
 
 export interface CleanupPreview {
-  readonly status: 'PREVIEW' | 'INCOMPLETE'
+  readonly status: 'PREVIEW' | 'INCOMPLETE' | 'BLOCKED'
   readonly blockers: readonly string[]
   readonly candidates: readonly CleanupCandidate[]
   readonly applyAuthority: 'NONE_PREVIEW_ONLY'
@@ -439,7 +439,7 @@ export function parseCleanupPreview(value: unknown): CleanupPreview {
   const record = object(value, 'Cleanup preview')
   exactKeys(record, ['status', 'blockers', 'candidates', 'applyAuthority'], 'Cleanup preview')
   return {
-    status: oneOf(record.status, ['PREVIEW', 'INCOMPLETE'] as const),
+    status: oneOf(record.status, ['PREVIEW', 'INCOMPLETE', 'BLOCKED'] as const),
     blockers: texts(record.blockers),
     candidates: list(
       record.candidates,

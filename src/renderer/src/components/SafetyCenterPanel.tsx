@@ -494,7 +494,7 @@ export function SafetyCenterPanel({
         )}
         {cleanup.kind === 'result' && (
           <div className="feature-result">
-            {cleanup.value.status === 'INCOMPLETE' && (
+            {cleanup.value.status !== 'PREVIEW' && (
               <div className="feature-warning">
                 <p>判断に必要な情報が揃っていません。表示は参考です。</p>
                 <Technical codes={cleanup.value.blockers} />

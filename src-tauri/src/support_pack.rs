@@ -53,8 +53,37 @@ fn is_drive_path_at(bytes: &[u8], index: usize) -> bool {
         && matches!(bytes.get(index + 2), Some(b'\\') | Some(b'/'))
 }
 
-/// Returns the first sensitive-looking pattern found in one text value.
-pub(crate) fn sensitive_pattern(text: &str) -> Option<&'static str> {
+fn is_path_boundary(byte: u8) -> bool {
+    byte.is_ascii_whitespace()
+        || matches!(
+            byte,
+            b'"' | b'\'' | b'(' | b'[' | b'{' | b'<' | b'>' | b'=' | b',' | b';' | b':' | b'`' | b'|'
+        )
+}
+
+/// A POSIX absolute path (`/x...`) or home path (`~/`) that starts at a text
+/// boundary. `scheme://` URLs are not paths (the `/` after `:` is followed by
+/// another `/`), but `//host/share` and `file:` locators are rejected.
+fn is_posix_path_at(bytes: &[u8], index: usize) -> bool {
+    let at_boundary = index == 0 || is_path_boundary(bytes[index - 1]);
+    if !at_boundary {
+        return false;
+    }
+    match bytes[index] {
+        b'/' => match bytes.get(index + 1) {
+            Some(b'/') => index == 0 || bytes[index - 1] != b':',
+            Some(next) => {
+                next.is_ascii_alphanumeric() || matches!(next, b'.' | b'_' | b'~' | b'-' | b'$')
+            }
+            None => false,
+        },
+        b'~' => bytes.get(index + 1) == Some(&b'/'),
+        _ => false,
+    }
+}
+
+/// Absolute Windows, UNC, POSIX or home paths anywhere in one text value.
+pub(crate) fn absolute_path_pattern(text: &str) -> Option<&'static str> {
     let bytes = text.as_bytes();
     if (0..bytes.len()).any(|index| is_drive_path_at(bytes, index)) {
         return Some("ABSOLUTE_PATH");
@@ -62,32 +91,103 @@ pub(crate) fn sensitive_pattern(text: &str) -> Option<&'static str> {
     if text.contains("\\\\") {
         return Some("UNC_PATH");
     }
-    let lower = text.to_ascii_lowercase();
-    for (needle, code) in [
-        ("ghp_", "CREDENTIAL_LIKE"),
-        ("gho_", "CREDENTIAL_LIKE"),
-        ("ghs_", "CREDENTIAL_LIKE"),
-        ("github_pat_", "CREDENTIAL_LIKE"),
-        ("authorization:", "CREDENTIAL_LIKE"),
-        ("bearer ", "CREDENTIAL_LIKE"),
-        ("approvaldigest", "AUTHORITY_TOKEN"),
-        ("/users/", "ABSOLUTE_PATH"),
-        ("/home/", "ABSOLUTE_PATH"),
-    ] {
-        if lower.contains(needle) {
-            return Some(code);
-        }
+    if (0..bytes.len()).any(|index| is_posix_path_at(bytes, index))
+        || text.to_ascii_lowercase().contains("file:")
+    {
+        return Some("ABSOLUTE_PATH");
     }
     None
 }
 
+/// Words that never belong in a diagnostic report; their presence anywhere
+/// refuses the pack instead of attempting partial redaction.
+const SENSITIVE_WORDS: &[&str] = &[
+    "password",
+    "passwd",
+    "secret",
+    "credential",
+    "approvaldigest",
+    "approval_digest",
+    "approval digest",
+    "api_key",
+    "api-key",
+    "apikey",
+    "private_key",
+    "private key",
+    "bearer ",
+    "-----begin",
+    "ghp_",
+    "gho_",
+    "ghs_",
+    "ghu_",
+    "ghr_",
+    "github_pat_",
+];
+
+/// Words that are sensitive when they label a value (`token: x`, `token=x`).
+const SENSITIVE_LABELS: &[&str] = &["token", "authorization", "cookie", "session"];
+
+fn labels_a_value(lower: &str, label: &str) -> bool {
+    lower.match_indices(label).any(|(index, _)| {
+        lower[index + label.len()..]
+            .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '_' | '-'))
+            .starts_with([':', '='])
+    })
+}
+
+/// Credential, secret, or reusable-authority shaped text.
+pub(crate) fn credential_pattern(text: &str) -> Option<&'static str> {
+    let lower = text.to_ascii_lowercase();
+    if SENSITIVE_WORDS.iter().any(|word| lower.contains(word)) {
+        return Some("CREDENTIAL_LIKE");
+    }
+    if SENSITIVE_LABELS.iter().any(|label| labels_a_value(&lower, label)) {
+        return Some("CREDENTIAL_LIKE");
+    }
+    None
+}
+
+/// Returns the first sensitive-looking pattern found in one text value.
+pub(crate) fn sensitive_pattern(text: &str) -> Option<&'static str> {
+    absolute_path_pattern(text).or_else(|| credential_pattern(text))
+}
+
+fn sensitive_key(key: &str) -> Option<&'static str> {
+    let normalized = key
+        .chars()
+        .filter(|c| !matches!(c, '_' | '-' | ' ' | '.'))
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let sensitive = [
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "credential",
+        "authorization",
+        "apikey",
+        "approvaldigest",
+        "privatekey",
+        "cookie",
+        "session",
+    ]
+    .iter()
+    .any(|word| normalized.contains(word));
+    if sensitive {
+        Some("SENSITIVE_KEY")
+    } else {
+        sensitive_pattern(key)
+    }
+}
+
+/// Recursively checks every object key and every string value.
 fn check_json(value: &serde_json::Value) -> Option<&'static str> {
     match value {
         serde_json::Value::String(text) => sensitive_pattern(text),
         serde_json::Value::Array(values) => values.iter().find_map(check_json),
         serde_json::Value::Object(map) => map
             .iter()
-            .find_map(|(key, value)| sensitive_pattern(key).or_else(|| check_json(value))),
+            .find_map(|(key, value)| sensitive_key(key).or_else(|| check_json(value))),
         _ => None,
     }
 }
@@ -214,18 +314,54 @@ mod tests {
 
     #[test]
     fn redaction_is_enforced_in_backend() {
-        assert!(validate(&request("# ok Pal\\Content\\Paks\\A.pak https://x", r#"{"a":"Pal\\Content"}"#)).is_ok());
-        for (markdown, json) in [
-            ("C:\\Users\\me\\Palworld", "{}"),
-            ("ok", r#"{"p":"D:\\steam\\Palworld"}"#),
-            ("\\\\server\\share", "{}"),
-            ("token ghp_abcdef", "{}"),
-            ("ok", r#"{"approvalDigest":"abc"}"#),
-            ("ok", "not json"),
-            ("", "{}"),
-        ] {
-            assert!(validate(&request(markdown, json)).is_err(), "{markdown} {json}");
+        // A normal redacted report still passes.
+        let markdown = "# PalGuard Diagnostic Report\n\n- Path: `Pal\\Content\\Paks\\A_P.pak`\n- 有効/無効 · enabled / disabled\n- Source: https://github.com/NaN-De-NaN/PalGuard-Releases/releases\n- [absolute path redacted]\n\nThis report records observed diagnostic evidence only. It does not establish MOD ownership, runtime enablement, compatibility certainty, safe-to-delete authority, or mutation authorization.";
+        let json = r#"{"reportVersion":"palguard.diagnostic-report.v1","scan":{"items":[{"id":"manual-pak:pal\\content\\paks\\a_p.pak","relativePath":"Pal\\Content\\Paks\\A_P.pak","evidenceSummary":"observed"}]},"safetyNotice":"It does not establish mutation authorization."}"#;
+        assert!(validate(&request(markdown, json)).is_ok());
+
+        let rejected_markdown = [
+            "C:\\Users\\me\\Palworld",
+            "\\\\server\\share\\Palworld",
+            "//server/share/Palworld",
+            "see /root/.config/token.json",
+            "(/tmp/palguard/x)",
+            "path=/home/me/x",
+            "~/palworld",
+            "file:///C:/x",
+            "token: abc123",
+            "token=abc123",
+            "my secret is x",
+            "password hunter2",
+            "credential store",
+            "Authorization: Basic eDp5",
+            "Bearer abc",
+            "approvalDigest abc",
+            "ghp_abcdef",
+        ];
+        for markdown in rejected_markdown {
+            assert!(validate(&request(markdown, "{}")).is_err(), "{markdown}");
         }
+        let rejected_json = [
+            r#"{"path":"/root/.config/token.json","token":"abc123"}"#,
+            r#"{"token":"abc123"}"#,
+            r#"{"p":"/tmp/x"}"#,
+            r#"{"p":"C:\\Users\\me"}"#,
+            r#"{"p":"\\\\server\\share"}"#,
+            r#"{"nested":[{"clientSecret":"x"}]}"#,
+            r#"{"password":"x"}"#,
+            r#"{"credentials":{}}"#,
+            r#"{"authorization":"Basic x"}"#,
+            r#"{"approvalDigest":"abc"}"#,
+            r#"{"note":"api_key=1"}"#,
+            "not json",
+        ];
+        for json in rejected_json {
+            assert!(validate(&request("ok", json)).is_err(), "{json}");
+        }
+        assert!(validate(&request("", "{}")).is_err());
+        let mut with_comparison = request("ok", "{}");
+        with_comparison.comparison_json = Some(r#"{"itemRef":"/root/x"}"#.into());
+        assert!(validate(&with_comparison).is_err());
     }
 
     #[test]

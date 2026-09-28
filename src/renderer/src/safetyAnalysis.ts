@@ -14,7 +14,8 @@ export type PreflightStatus =
 
 export interface PreflightFinding {
   readonly code: string
-  readonly level: 'blocked' | 'incomplete' | 'attention'
+  /** `info` records an observed normal state and never changes the status. */
+  readonly level: 'blocked' | 'incomplete' | 'attention' | 'info'
   readonly message: string
 }
 
@@ -136,6 +137,21 @@ export function buildPreflight(input: PreflightInput): PreflightResult {
       message: `種類を判定できないファイルが${unknownCount}件あります。`
     })
   }
+  // A sub-check that failed, could not run, or returned an incomplete or
+  // unsafe result never counts as "no blocker".
+  if (input.cleanup === null) {
+    findings.push({
+      code: 'CLEANUP_CHECK_FAILED',
+      level: 'incomplete',
+      message: '整理候補（状態の重複など）の確認を実行できませんでした。'
+    })
+  } else if (input.cleanup.status !== 'PREVIEW') {
+    findings.push({
+      code: 'CLEANUP_CHECK_INCOMPLETE',
+      level: 'incomplete',
+      message: '整理候補の確認に必要な情報が揃っていません。'
+    })
+  }
   if (
     input.cleanup !== null &&
     input.cleanup.candidates.some((c) => c.classification === 'AMBIGUOUS')
@@ -147,20 +163,42 @@ export function buildPreflight(input: PreflightInput): PreflightResult {
     })
   }
   const comparison = input.knownGoodComparison
-  if (comparison !== null && comparison.status === 'COMPARED') {
-    if (comparison.added + comparison.removed + comparison.changed > 0) {
-      findings.push({
-        code: 'DRIFT_FROM_KNOWN_GOOD',
-        level: 'attention',
-        message: `「正常だった状態」から${comparison.added}件増加・${comparison.removed}件減少・${comparison.changed}件変化しています（原因は判定しません）。`
-      })
-    }
+  if (comparison === null) {
+    findings.push({
+      code: 'KNOWN_GOOD_CHECK_FAILED',
+      level: 'incomplete',
+      message: '「正常だった状態」との比較を実行できませんでした。'
+    })
+  } else if (comparison.status === 'BLOCKED') {
+    findings.push({
+      code: 'KNOWN_GOOD_UNREADABLE',
+      level: 'incomplete',
+      message: '「正常だった状態」の記録を安全に読めなかったため、比較していません。'
+    })
+  } else if (comparison.status === 'CURRENT_SCAN_INCOMPLETE') {
+    findings.push({
+      code: 'KNOWN_GOOD_COMPARISON_INCOMPLETE',
+      level: 'incomplete',
+      message: '今回のスキャンが完了していないため、「正常だった状態」との比較は参考になりません。'
+    })
+  } else if (comparison.status === 'NO_BASELINE') {
+    findings.push({
+      code: 'KNOWN_GOOD_NOT_SAVED',
+      level: 'info',
+      message: '「正常だった状態」はまだ保存されていないため、比較は行っていません。'
+    })
+  } else if (comparison.added + comparison.removed + comparison.changed > 0) {
+    findings.push({
+      code: 'DRIFT_FROM_KNOWN_GOOD',
+      level: 'attention',
+      message: `「正常だった状態」から${comparison.added}件増加・${comparison.removed}件減少・${comparison.changed}件変化しています（原因は判定しません）。`
+    })
   }
   const status: PreflightStatus = findings.some((f) => f.level === 'blocked')
     ? 'PALGUARD_ACTION_BLOCKED'
     : findings.some((f) => f.level === 'incomplete')
       ? 'CHECK_INCOMPLETE'
-      : findings.length > 0
+      : findings.some((f) => f.level === 'attention')
         ? 'ATTENTION'
         : 'NO_KNOWN_PALGUARD_BLOCKER'
   return { status, findings, caveat: PREFLIGHT_CAVEAT }

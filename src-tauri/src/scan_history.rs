@@ -180,15 +180,15 @@ pub(crate) fn snapshot_from_scan(
     {
         return Err("SNAPSHOT_TOO_LARGE".into());
     }
-    // Records must never persist an absolute path or credential-like value.
+    // Records must never persist an absolute path.
     if scan.inventory.items.iter().any(|item| {
-        crate::support_pack::sensitive_pattern(&item.id).is_some()
-            || crate::support_pack::sensitive_pattern(&item.relative_path).is_some()
+        crate::support_pack::absolute_path_pattern(&item.id).is_some()
+            || crate::support_pack::absolute_path_pattern(&item.relative_path).is_some()
     }) || scan
         .inventory
         .relationships
         .iter()
-        .any(|relationship| crate::support_pack::sensitive_pattern(&relationship.id).is_some())
+        .any(|relationship| crate::support_pack::absolute_path_pattern(&relationship.id).is_some())
     {
         return Err("SNAPSHOT_UNSAFE_CONTENT".into());
     }

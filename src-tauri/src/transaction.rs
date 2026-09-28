@@ -3564,6 +3564,8 @@ pub(crate) fn inspect_rename_transaction(
     if metadata_reparse(&metadata) || !metadata.is_dir() {
         return Err("TRANSACTION_STATE_UNSAFE".into());
     }
+    // Hold the directory chain (no-follow) while its records are read.
+    let _held = lock_directories(&[&dir])?;
     let plan = read_plan(&dir.join("plan.json"))?;
     if plan.transaction_id != transaction_id {
         return Err("PLAN_MISMATCH".into());

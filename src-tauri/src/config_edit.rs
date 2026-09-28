@@ -39,8 +39,60 @@ pub(crate) struct ConfigEditRecord {
     pub(crate) phase: String,
 }
 
+/// Every operation that journals a config edit. A record naming any other
+/// kind is not a PalGuard config-edit record.
+pub(crate) const CONFIG_EDIT_KINDS: &[&str] = &[
+    "ue4ss-load-order",
+    "whole-mod-mods-txt",
+    "server-palmodsettings",
+];
+
 fn valid_operation_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 80 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+fn valid_sha256(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn valid_root(root: &str) -> bool {
+    !root.is_empty() && root.len() <= 32_768 && !root.chars().any(char::is_control)
+}
+
+/// The single full-contract check for a config-edit record. It is applied
+/// before a record is first written and every time one is read back.
+pub(crate) fn validate_record(record: &ConfigEditRecord, directory_name: &str) -> Result<(), String> {
+    let valid_phase = matches!(
+        record.phase.as_str(),
+        "prepared"
+            | "backed-up"
+            | "applied"
+            | "verified"
+            | "committed"
+            | "rolled-back"
+            | "recovery-required"
+    );
+    let linked_valid = record.linked_pak.as_ref().is_none_or(|linked| {
+        crate::app_metadata::safe_relative(&linked.source_ref).is_ok()
+            && crate::app_metadata::safe_relative(&linked.destination_ref).is_ok()
+            && !linked.source_ref.eq_ignore_ascii_case(&linked.destination_ref)
+            && valid_sha256(&linked.sha256)
+    });
+    if record.version != RECORD_VERSION
+        || !valid_operation_id(&record.operation_id)
+        || directory_name != record.operation_id
+        || !CONFIG_EDIT_KINDS.contains(&record.kind.as_str())
+        || !record.operation_id.starts_with(&format!("{}-", record.kind))
+        || !valid_phase
+        || !valid_root(&record.root)
+        || crate::app_metadata::safe_relative(&record.target_ref).is_err()
+        || !valid_sha256(&record.before_sha256)
+        || !valid_sha256(&record.after_sha256)
+        || !linked_valid
+    {
+        return Err("JOURNAL_CORRUPT".into());
+    }
+    Ok(())
 }
 
 pub(crate) fn new_operation_id(kind: &str) -> String {
@@ -127,23 +179,11 @@ pub(crate) fn load_record(dir: &Path) -> Result<ConfigEditRecord, String> {
         .map_err(|_| "JOURNAL_CORRUPT".to_string())?;
     let record: ConfigEditRecord =
         serde_json::from_slice(&bytes).map_err(|_| "JOURNAL_CORRUPT".to_string())?;
-    let valid_phase = matches!(
-        record.phase.as_str(),
-        "prepared"
-            | "backed-up"
-            | "applied"
-            | "verified"
-            | "committed"
-            | "rolled-back"
-            | "recovery-required"
-    );
-    if record.version != RECORD_VERSION
-        || !valid_operation_id(&record.operation_id)
-        || dir.file_name().and_then(|name| name.to_str()) != Some(record.operation_id.as_str())
-        || !valid_phase
-    {
-        return Err("JOURNAL_CORRUPT".into());
-    }
+    let name = dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "JOURNAL_CORRUPT".to_string())?;
+    validate_record(&record, name)?;
     Ok(record)
 }
 
@@ -181,6 +221,9 @@ pub(crate) fn apply(
     after: &[u8],
     linked_pak: Option<LinkedPak>,
 ) -> Result<ConfigEditRecord, String> {
+    if !CONFIG_EDIT_KINDS.contains(&kind) {
+        return Err("CONFIG_EDIT_KIND_INVALID".into());
+    }
     if after.len() as u64 > MAX_CONFIG_BYTES {
         return Err("CONFIG_TOO_LARGE".into());
     }
@@ -214,6 +257,7 @@ pub(crate) fn apply(
         linked_pak,
         phase: "prepared".into(),
     };
+    validate_record(&record, &operation_id)?;
     save_record(&dir, &record)?;
     write_new_verified(&dir.join("backup.bin"), before)?;
     write_new_verified(&dir.join("after.bin"), after)?;
@@ -385,7 +429,7 @@ mod tests {
         fs::write(root.join("Mods/mods.txt"), b"A : 1\r\n").unwrap();
         let record = apply(
             &state,
-            "t",
+            "ue4ss-load-order",
             root.to_str().unwrap(),
             "Mods\\mods.txt",
             b"A : 1\r\n",
@@ -416,7 +460,7 @@ mod tests {
         fs::write(root.join("Mods/mods.txt"), b"B : 1\n").unwrap();
         let error = apply(
             &state,
-            "t",
+            "ue4ss-load-order",
             root.to_str().unwrap(),
             "Mods\\mods.txt",
             b"A : 1\n",
@@ -436,7 +480,7 @@ mod tests {
         fs::write(&target, b"A : 1\n").unwrap();
         let record = apply(
             &state,
-            "t",
+            "ue4ss-load-order",
             root.to_str().unwrap(),
             "Mods\\mods.txt",
             b"A : 1\n",
@@ -450,7 +494,7 @@ mod tests {
 
         let second = apply(
             &state,
-            "t",
+            "ue4ss-load-order",
             root.to_str().unwrap(),
             "Mods\\mods.txt",
             b"A : 1\n",
@@ -486,7 +530,7 @@ mod tests {
         };
         let record = apply(
             &state,
-            "t",
+            "ue4ss-load-order",
             root.to_str().unwrap(),
             "Mods\\mods.txt",
             b"X : 1\n",
@@ -503,7 +547,7 @@ mod tests {
 
         let record = apply(
             &state,
-            "t",
+            "ue4ss-load-order",
             root.to_str().unwrap(),
             "Mods\\mods.txt",
             b"X : 1\n",
@@ -519,6 +563,55 @@ mod tests {
         // PAK step completed -> the whole operation is committed.
         assert_eq!(recover(&state, &record.operation_id).unwrap(), "committed");
         assert!(!blocks_new_operation(&state));
+    }
+
+    #[test]
+    fn record_contract_is_validated_in_full() {
+        let valid = ConfigEditRecord {
+            version: RECORD_VERSION.into(),
+            operation_id: "ue4ss-load-order-1a-0".into(),
+            kind: "ue4ss-load-order".into(),
+            root: "C:\\Palworld".into(),
+            target_ref: "Pal\\Binaries\\Win64\\ue4ss\\Mods\\mods.txt".into(),
+            before_sha256: sha256_hex(b"a"),
+            after_sha256: sha256_hex(b"b"),
+            linked_pak: Some(LinkedPak {
+                source_ref: "Pal\\Content\\Paks\\LogicMods\\X.pak".into(),
+                destination_ref: "Pal\\Content\\Paks\\LogicMods\\X.pak.disabled".into(),
+                sha256: sha256_hex(b"p"),
+            }),
+            phase: "committed".into(),
+        };
+        assert!(validate_record(&valid, "ue4ss-load-order-1a-0").is_ok());
+        assert!(validate_record(&valid, "other-dir").is_err());
+        let variants: Vec<Box<dyn Fn(&mut ConfigEditRecord)>> = vec![
+            Box::new(|r| r.version = "x".into()),
+            Box::new(|r| r.kind = "t".into()),
+            Box::new(|r| r.kind = "server-palmodsettings".into()),
+            Box::new(|r| r.phase = "done".into()),
+            Box::new(|r| r.root = String::new()),
+            Box::new(|r| r.root = "C:\\a\0b".into()),
+            Box::new(|r| r.target_ref = "..\\x".into()),
+            Box::new(|r| r.target_ref = "C:\\abs\\mods.txt".into()),
+            Box::new(|r| r.target_ref = "a\0b".into()),
+            Box::new(|r| r.before_sha256 = "ABC".into()),
+            Box::new(|r| r.after_sha256 = "g".repeat(64)),
+            Box::new(|r| r.linked_pak.as_mut().unwrap().source_ref = "\\\\server\\x.pak".into()),
+            Box::new(|r| r.linked_pak.as_mut().unwrap().destination_ref = "a\\..\\b".into()),
+            Box::new(|r| r.linked_pak.as_mut().unwrap().sha256 = "0".repeat(63)),
+        ];
+        for (index, mutate) in variants.iter().enumerate() {
+            let mut record = valid.clone();
+            mutate(&mut record);
+            assert!(validate_record(&record, "ue4ss-load-order-1a-0").is_err(), "variant {index}");
+        }
+        // Writing never creates a record the reader would reject.
+        let (root, state) = temp("kind");
+        assert_eq!(
+            apply(&state, "t", root.to_str().unwrap(), "Mods\\mods.txt", b"a", b"b", None)
+                .unwrap_err(),
+            "CONFIG_EDIT_KIND_INVALID"
+        );
     }
 
     #[test]
