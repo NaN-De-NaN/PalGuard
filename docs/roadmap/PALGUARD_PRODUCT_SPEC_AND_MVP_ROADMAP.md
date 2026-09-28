@@ -1,47 +1,56 @@
-# PalGuard OSS MVP Specification and Roadmap
+# PalGuard Product Specification and Roadmap
 
 - Repository: `NaN-De-NaN/PalGuard`
-- Updated: 2026-09-08 (Asia/Tokyo)
-- Document role: Current product specification, completed MVP boundary, implementation roadmap, and post-MVP direction
-- Status: **Read-only MVP COMPLETE / Post-MVP planning source of truth**
+- Updated: 2026-09-28 (Asia/Tokyo)
+- Document role: Current product specification and 2.0.0 release state; historical implementation route retained below
+- Status: **PalGuard 2.0.0 RELEASED / CLOSED**
+- Product: Proprietary freeware; development source is private
 - Desktop shell: Tauri 2
-- Initial support target: maintainer's current Windows PC
-- Default containment: read-only / explicitly authorized operation-specific mutation only
+- Package version: 2.0.0
+- Distribution: `NaN-De-NaN/PalGuard-Releases`
+- Support target: Windows x64; Steam client and supported Windows Dedicated Server
+- Product scope: Safe MOD diagnosis and supported management operations
+- Default containment: read-only; real writes require explicit operation-specific authority
 
-> This document defines what PalGuard is trying to become and the shortest safe path from the completed read-only MVP to useful diagnostics and, later, safe MOD management.
+> PalGuard 2.0.0 is released as proprietary freeware. The development repository is private; public distribution is through `NaN-De-NaN/PalGuard-Releases`.
 >
-> It is not an automatic authorization for real-environment mutation, Git commit/push, release, or future write features.
+> The 2.0.0 release is complete. Future development is need-driven and requires a separately approved Stage. This document does not authorize real-environment mutation, Git commit/push, another release, or future write features.
 >
-> Live code, tests, Git state, `PALGUARD_CURRENT_STATE.md`, and an explicitly approved current Stage override stale planning text when facts conflict.
+> `PALGUARD_CURRENT_STATE.md` is the dynamic current-state authority. Sections explicitly labeled as historical retain the earlier implementation route and must not be read as current work or next actions.
 
 ---
 
 ## 1. Executive Decision
 
-PalGuard is an OSS tool, not a commercial product gate exercise.
+PalGuard 2.0.0 has been publicly released as **proprietary freeware**. Its development source remains private. Open-source distribution is not the current product state; it may be reconsidered separately in the future.
 
-The first major product boundary has now been reached:
-
-```text
-PALGUARD_READ_ONLY_MVP_COMPLETE
-```
-
-The project has moved from safety-foundation/MVP construction into **Post-MVP product development**.
-
-Priority is now:
+Release state:
 
 ```text
-Preserve destructive safety
--> improve the usefulness of diagnostics already observed in real use
--> extend read-only visibility only where it solves a concrete user problem
--> add dependency/conflict/load-order diagnostics
--> preview desired changes without applying them
--> build backup/rollback transaction foundations
--> introduce one narrowly supported write operation
--> expand safe MOD lifecycle management incrementally
+PALGUARD_2_0_0_RELEASED / CLOSED
+Version: 2.0.0
+Desktop: Tauri 2 / Windows x64
+Public Distribution: NaN-De-NaN/PalGuard-Releases
+Release: v2.0.0 / PUBLISHED / NON-PRERELEASE
+Installer build / install / installed launch / Human UI Review: PASS
 ```
 
-The project must not return to a verification-first loop where audits, compatibility proofs, support matrices, or speculative abstractions become the product.
+Current next:
+
+```text
+2.0.0 release complete.
+Future development is need-driven and requires a separately approved Stage.
+```
+
+The supported product scope is Palworld Steam-client and supported Windows Dedicated Server environments, with safe MOD diagnosis and supported management operations.
+
+The existing operation-specific write safety contract remains mandatory:
+
+```text
+Validate -> Plan -> Preview -> User Approval -> Backup -> Apply -> Verify -> Commit or Rollback
+```
+
+No default feature sequence is active. A future feature requires a concrete need and a separately approved Stage.
 
 ### 1.1 What remains strict
 
@@ -74,7 +83,9 @@ The following are ordinary bugs or later compatibility work unless they create d
 
 ## 2. Product Mission and Long-term Destination
 
-PalGuard is a Windows-first, local-first Palworld MOD diagnostic and, later, safe MOD-management tool.
+The historical implementation route in Sections 4–14 records the earlier MVP and PM-stage plan. Its stage statuses and proposed sequence are retained as history, not current authority.
+
+PalGuard 2.0.0 is a Windows-first Palworld MOD diagnostic and supported safe MOD-management tool, distributed as proprietary freeware.
 
 The long-term tool should help a user understand and eventually manage:
 
@@ -99,7 +110,7 @@ The long-term project may later add:
 - supported uninstall and cleanup;
 - recovery after interrupted operations.
 
-Those capabilities are **post-MVP** and must be introduced incrementally.
+Future capability changes require need-driven, separately approved Stages and must preserve the safety contract.
 
 Permanent invariant:
 
@@ -125,7 +136,7 @@ Historical B3/B4/B5/native-evidence audits remain evidence of completed work. Th
 
 ---
 
-## 4. Confirmed Foundation and Current Product State
+## 4. Historical MVP Foundation and State at Original Roadmap
 
 The project has moved beyond the read-only foundation phase.
 
@@ -607,7 +618,7 @@ The completed read-only MVP does **not** authorize:
 
 ---
 
-# 14. Post-MVP Implementation Roadmap
+# 14. Historical Post-MVP Implementation Roadmap
 
 Post-MVP work is now ordered by **user-visible value and dependency**, not completeness anxiety.
 
@@ -1666,61 +1677,31 @@ PalGuard must never treat the PM-6 recommendation engine as direct mutation auth
 
 ---
 
-# 15. Default Post-MVP Priority Sequence
-
-Unless real use demonstrates a better order, the default sequence is:
+## 15. Current Next
 
 ```text
-PM-1  Diagnostic explainability / PalSchema & duplicate-loader detail
-  ↓
-PM-2  External Steam Workshop read-only correlation
-  ↓
-PM-3  Report export
-  ↓
-PM-4  Real-use detector fixes as encountered
-  ↓
-PM-5  Dependency / conflict evidence
-  ↓
-PM-6  Load-order diagnostics and recommendation
-  ↓
-PM-9  Change planning / preview without mutation
-  ↓
-PM-10 Transaction / backup / rollback foundation
-  ↓
-PM-11 First narrowly supported real write
-  ↓
-PM-13 Manual PAK batch enable/disable
-  ↓
-PM-12 Safe lifecycle expansion
+PalGuard 2.0.0 release: COMPLETE / CLOSED
+Next: need-driven future development only; requires a separately approved Stage
 ```
 
-`PM-7 Packaging` and `PM-8 Compatibility/Server` are **need-driven side tracks**. They may move earlier when distribution or another environment becomes the actual user goal, but they do not automatically interrupt the feature path above.
+No PM-1…PM-12 default sequence or specific future feature is currently active. The PM sequence documented in the historical implementation route above records prior planning and execution; it is not the current next action.
 
----
+## 16. Current Release State
 
-## 16. Milestone Table
+| Field | Current state |
+| --- | --- |
+| Product milestone | PalGuard 2.0.0 RELEASED / CLOSED |
+| Version / desktop | 2.0.0 / Tauri 2 |
+| Platform and scope | Windows x64; Steam client and supported Windows Dedicated Server; safe MOD diagnosis and supported management operations |
+| Distribution | Proprietary freeware |
+| Development source | Private (`NaN-De-NaN/PalGuard`) |
+| Public distribution | `NaN-De-NaN/PalGuard-Releases`; v2.0.0 published, non-prerelease |
+| Installer build / install / installed launch | PASS |
+| Human UI Review | PASS |
+| License finalization / third-party license audit | PASS |
+| Current next | Separately approved, need-driven Stage |
 
-| Milestone | User-visible value | Mutation authority | Status |
-| --- | --- | --- | --- |
-| Static Containment | Unsafe legacy mutation is blocked | None | Complete |
-| Read-only/domain foundation | Evidence/diagnostic contracts exist | None | Complete |
-| Windows observation foundation | Safe bounded root observation exists | None | Complete through B5/FIX1 |
-| Tauri vertical slice | New desktop architecture runs | None | Complete |
-| Real read-only scan | Real Palworld root can be observed | None | Complete |
-| Minimum useful inventory | Real MOD-related artifacts are classified | None | Complete |
-| Usable diagnostic UI | Routine personal use is possible | None | Complete |
-| **Read-only OSS MVP** | First genuinely useful PalGuard | None | **COMPLETE** |
-| Diagnostic explainability | Real findings explain why they were diagnosed | None | Planned |
-| External Workshop correlation | Workshop real packages visible read-only | None | Planned |
-| Report export | Results can be saved/shared | Output file only | Planned |
-| Dependency/conflict evidence | Relationships and conflict candidates visible | None | Planned |
-| Load-order diagnostics | Evidence-backed order issues/recommendations visible | None | Planned |
-| Change-plan preview | Proposed changes visible before apply | None | Planned |
-| Transaction foundation | Backup/verify/rollback exists | Supported path proven; broader expansion remains scoped | PASS / CLOSED |
-| First supported write | One bounded lifecycle operation available | Explicit/transactional | PASS / CLOSED |
-| Manual PAK batch enable/disable | Exact two-target transactional batch proven | Explicit/transactional | PASS / CLOSED |
-| Safe MOD lifecycle expansion | Additional supported lifecycle operations | Explicit/transactional | **ACTIVE; PM-12A PASS / CLOSED; PM-12B PASS / CLOSED; PM-12C PASS / CLOSED; PM-12D PASS / CLOSED; PM-12E PASS / CLOSED; PM-12F PASS / CLOSED** |
-| Safe MOD Manager | Supported lifecycle operations available | Explicit/transactional | Long-term |
+Open-source licensing or publication is not the current product state. It may be reconsidered through a separate future decision; historical OSS-oriented design notes in the PM route describe their original context.
 
 ---
 
@@ -1729,99 +1710,49 @@ PM-12 Safe lifecycle expansion
 | Risk | Response |
 | --- | --- |
 | Verification expands without direct user value | Apply BFV deletion test and defer. |
-| Post-MVP becomes another broad architecture rewrite | Keep each Stage tied to one user-visible problem. |
-| Current-PC focus accidentally becomes broad compatibility work | Reject/defer unneeded environments. |
+| Future development becomes an unapproved broad rewrite | Require a need-driven, separately approved Stage. |
+| Support expands beyond the published Windows x64 scope without a need | Defer until a separately approved Stage requires it. |
 | Detector failure becomes empty successful scan | Treat as correctness bug; preserve explicit failure/incomplete state. |
 | WebView starts making filesystem-security decisions | Move decision to Rust backend. |
 | Paths/metadata become ownership or write authority | Keep as evidence only. |
+| Unsupported or ambiguous security evidence appears | Fail closed. |
 | Diagnostic text overclaims certainty | Downgrade to candidate/ambiguous/unknown and show evidence. |
 | Workshop support expands into arbitrary Steam/drive traversal | Stop and redesign bounded read scope. |
 | Conflict analysis invents a winner | Preserve candidate/choice semantics. |
 | Load-order recommendation becomes automatic mutation | Stop; keep recommendation and apply as separate Stages. |
 | Real scan mutates target | Stop immediately and treat as destructive-safety blocker. |
 | A write operation lacks verified backup/rollback | Do not authorize real-environment execution. |
-| Install/disable/update/uninstall are implemented together | Split to one operation and one supported class. |
+| Real writes lack operation-specific authority | Do not authorize the operation; preserve the required transaction sequence. |
 | Save/user data becomes part of a MOD-management operation | Prohibit the operation. |
-
----
 
 ## 18. Immediate Next Action
 
-PM-12 is closed through PM-12J. PM-12H is closed on its human-reviewed,
-fail-closed UE4SS update-plan result. PM-12B is closed on its exact,
-transaction-created target proof. PM-12C is closed as read-only prerequisite
-version intelligence after Human Review. PM-12D is closed on its synthetic
-PalSchema managed version transaction proof, PM-12E is closed after the
-read-only Existing PalSchema Safe Adoption assessment and Human Review, and
-PM-12F is closed after the read-only PalSchema / UE4SS prerequisite assessment
-and Human Review. The two independent UX stages are recorded above:
-
-```text
-PM12H_UE4SS_UPDATE_PLAN_PREVIEW_PASS / CLOSED
-PM12I_UE4SS_BOUNDED_UPDATE_TRANSACTION_PASS / CLOSED
-PM12J_UE4SS_UNKNOWN_EVIDENCE_ASSESSMENT_PASS / CLOSED
-PALGUARD-DEV-LAUNCH-CARGO-PATH-FIX / CLOSED
-PALGUARD-LAST-ROOT-CANDIDATE-RESTORE / CLOSED
-```
-
-The Stage should stop when the user can understand:
-
-```text
-what PalGuard observed
-what expected evidence was missing/present
-why the diagnostic was produced
-what remains uncertain
-```
-
-It must not auto-repair PalSchema or change the real Palworld environment.
-
-Any next adoption work requires separate authorization/design:
-
-```text
-SEPARATE_AUTHORIZATION_DESIGN_REQUIRED
-```
-
-After PM-12, the default planned sequence is:
-
-```text
-PM-1 Diagnostic explainability and real-use accuracy
-PM-2 External Workshop read-only correlation
-PM-3 Report export
-```
-
-unless real use produces a more urgent non-destructive bug.
+The 2.0.0 release is complete. Future development is need-driven and requires a separately approved Stage. No specific feature is currently designated as the default next action.
 
 ---
 
 ## 19. Definition of Success
 
-### Completed MVP success
+### Current release success
 
-Already achieved:
+PalGuard 2.0.0 is publicly released as proprietary freeware with its development source private and supported operations bounded by explicit authority.
 
-> Launch Tauri -> select real Palworld root -> scan read-only -> see useful MOD inventory and diagnostics -> inspect/search/rescan -> target remains unchanged.
+### Permanent write-safety contract
 
-### Near-term Post-MVP success
-
-PalGuard should increasingly answer:
-
-> What exactly is wrong or uncertain, why does PalGuard think that, what dependencies/order constraints exist, and what could I safely do next?
-
-without changing the target.
-
-### Long-term success
-
-PalGuard grows from a read-only diagnostic OSS tool into a safe MOD manager without losing the boundary that destructive actions require:
+Any real-environment write must have operation-specific authority and follow:
 
 ```text
-explicit ownership/provenance
-+ planning
-+ preview
-+ user approval
-+ backup
-+ verification
-+ rollback
+Validate
+-> Plan
+-> Preview
+-> User Approval
+-> Backup
+-> Apply
+-> Verify
+-> Commit or Rollback
 ```
+
+Unknown files must never be automatically deleted, moved, or renamed. Unsupported or ambiguous security evidence fails closed. No operation may modify Palworld save or user data.
 
 ### Permanent invariant
 

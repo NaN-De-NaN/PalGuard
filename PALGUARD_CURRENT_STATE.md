@@ -2,7 +2,7 @@
 
 - Repository: `NaN-De-NaN/PalGuard`
 - State type: Dynamic repository source of truth
-- Updated: 2026-09-25 (Asia/Tokyo)
+- Updated: 2026-09-28 (Asia/Tokyo)
 - Live Git verification required: Yes
 
 > This file intentionally summarizes the current actionable state. Historical Stage detail belongs in `docs/audits/` and Git history rather than accumulating indefinitely here.
@@ -10,16 +10,51 @@
 ## 1. Current Decision
 
 ```text
-Current Track: PALGUARD_1_0_EXTENDED / CLOUD_READY / WINDOWS_FINAL_VERIFICATION_REQUIRED
-Product Milestone: PalGuard 1.0
-Package Version: 2.0.0 (1.1.1 / 1.2.1 are published Electron releases; semver is not lowered)
-Desktop Shell: TAURI_2 (Electron app withdrawn; legacy containment sources kept for tests only)
-Support Target: maintainer Windows x64 PC / Palworld Steam client
-Real Palworld Writes: OPERATION-SPECIFIC_ONLY (preview -> approval -> backup -> apply -> verify -> commit/rollback)
+Current Track: PALGUARD_2_0_0_RELEASED / MAINTENANCE_AND_NEXT_FEATURES_ON_DEMAND
+Product Milestone: PalGuard 2.0.0
+Package Version: 2.0.0
+Desktop Shell: TAURI_2
+Distribution Model: PROPRIETARY_FREEWARE
+Development Source: PRIVATE
+Public Distribution: NaN-De-NaN/PalGuard-Releases
+Release: v2.0.0 / PUBLISHED / NON-PRERELEASE
+Support Target: Windows x64 / Steam client + supported Windows Dedicated Server
+Supported Product Scope: Safe MOD diagnosis and supported management operations
+Real Palworld Writes: OPERATION_SPECIFIC_ONLY (Validate -> Plan -> Preview -> User Approval -> Backup -> Apply -> Verify -> Commit or Rollback)
 Save/User-data Writes: PROHIBITED
 Supported scope: docs/PALGUARD_1_0_SUPPORT_MATRIX.md
 Release steps: docs/RELEASE_CHECKLIST.md
 ```
+
+## PalGuard 2.0.0 Release Closure (2026-09-28)
+
+```text
+Stage: PALGUARD_2_0_0_RELEASED / CLOSED
+Private development repository: NaN-De-NaN/PalGuard
+Public distribution repository: NaN-De-NaN/PalGuard-Releases
+Version: 2.0.0
+Live Git baseline before this documentation sync: branch `main`; HEAD `f060222`; `main == origin/main`; worktree clean
+v2.0.0 GitHub Release: PUBLISHED / NON-PRERELEASE
+Windows release installer build: PASS
+Installer install: PASS
+Installed launch: PASS
+Human UI Review: PASS
+Freeware license finalization: PASS
+Third-party license audit: PASS
+Public release: PASS
+Distribution: PROPRIETARY FREEWARE / source private
+```
+
+Release assets:
+
+| Asset | SHA-256 |
+| --- | --- |
+| `PalGuard_2.0.0_x64-setup.exe` | `731657C7974D4F16B5B5ACB193673D6CECF918B25CB1E4A5323F08584812B4A4` |
+| `PalGuard_2.0.0_Docs.zip` | `DBE7B19384DF9E1D202C4428814BB9F7DAEED2034EE4EE546CD9C68D0C5B9231` |
+
+Current next: 2.0.0 is complete. Future development is need-driven and requires a separately approved Stage. No future feature or real-environment operation is authorized by this roadmap sync.
+
+> The dated completion, audit, and Stage records below are historical evidence. Their branch, release-readiness, PM activity, and next-action statements describe the time of those records; they do not override the current decision and 2.0.0 closure above.
 
 ## PalGuard 1.0 Extended Completion (2026-09-25)
 
@@ -556,9 +591,9 @@ external PalSchema requires a separate exact file set, backup, preview, and
 explicit approval. PM-12D performed no real-environment access, download,
 install, update, downgrade, migration, takeover, or UI polish.
 
-Deferred UX polish remains unassigned to a new Stage: Japanese / English
-toggle, localized Evidence summaries, expandable technical details, and
-internal Stage labels hidden from normal UI. PM-12 remains `ACTIVE`.
+At the time of this historical snapshot, deferred UX polish was unassigned
+and PM-12 was recorded as `ACTIVE`; subsequent PM-12 closure records below
+and the current 2.0.0 closure above supersede that status.
 
 ```text
 Next: separate authorization/design required
@@ -1191,7 +1226,7 @@ Confirmed capabilities include:
 
 These results are sufficient to stop extending synthetic native evidence by default.
 
-## 5. Git / Working Tree Snapshot
+## 5. Historical Git / Working Tree Snapshot at PM-13 Closure
 
 Last confirmed during PM-13 closure:
 
@@ -1206,7 +1241,7 @@ Commit/Push: NOT AUTHORIZED
 
 Always re-check live Git before acting; this snapshot is not a substitute for `git status`.
 
-## 6. Product Direction Change
+## 6. Historical Product Direction Change (Effective 2026-08-25)
 
 Effective 2026-08-25:
 
