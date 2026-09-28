@@ -1,6 +1,30 @@
 # PalGuard Selected Feature Pack — Handoff
 
-## REVIEW_FIX1 (latest)
+## REVIEW_FIX2 (latest)
+
+```text
+Result: COMPLETE
+Mode: BOUNDED FIX
+Stage: PALGUARD_SELECTED_FEATURE_PACK_REVIEW_FIX2
+Base: 6076257 (branch claude/palguard-1-0-completion-fh6cxl)
+Commit: "fix: close PalGuard feature pack safety review" (see `git log -1`)
+Real Environment Writes: 0
+Next: INDEPENDENT_REVIEW_FIX2_VERIFICATION
+```
+
+| Finding | Status | Fix |
+| --- | --- | --- |
+| HIGH-1 Config-edit reader containment | FIXED | `config_edit::load_contained_record(state, operation_id)` is the only journal read path: valid operation id; namespace and operation dir must be real non-link directories directly below `state`; the chain is held via the existing `transaction::lock_directories` (returned `ContainedOperation` keeps it held while the record is used and saved); journal leaf read no-follow. `unfinished` (and so `blocks_new_operation`), `commit`, `rollback`, `mark_recovery_required`, `recover`, and the Backup Browser all use it; `load_record` is now private and the Safety Center helper was removed. Linked dir / linked namespace → `OPERATION_DIRECTORY_UNSAFE` before any read; linked leaf → `JOURNAL_CORRUPT`; the external journal stays byte-identical (unix symlink test). |
+| MEDIUM-1 Absolute root validation | FIXED | `valid_root`: fully-qualified drive path `X:\` / `X:/` on Windows (non-Windows test host: `/…`), no `.`/`..` components, no control chars; UNC, drive-relative (`C:rel`), relative, empty rejected. `target_path` re-checks the root, so a relative root can never form a target path. Record-contract only; operations keep their own root/containment validation. |
+| MEDIUM-2 Spaced API key detection | FIXED | Labels are matched on whitespace-normalized lowercase text; `api key` / `api_key` / `api-key` / `apikey` (plus token, authorization, cookie, session, password, secret, credential, private key) labelling a value are rejected in Markdown and JSON strings. "API documentation" still passes. |
+| MEDIUM-3 Snapshot credential regression | FIXED | Snapshots reject `absolute_path_pattern` OR `credential_shape_pattern` (authority markers such as approvalDigest / Bearer / GitHub token prefixes / PEM, or a sensitive label labelling a value) for item ids, relative paths and relationship ids. The support pack's broader word list is not applied, so names like `SecretBase_P.pak` remain recordable. |
+| Preflight incomplete handling (FIX1) | UNCHANGED | No renderer change in FIX2. |
+
+Validation (Linux cloud): typecheck PASS; test:renderer 99/99; test:contracts 64/64; test:containment 20/20; build:web PASS; cargo check PASS; cargo test 292 pass / 35 fail, failing set identical to `origin/main` baseline (pre-existing Windows-only); a real TS-rendered report still passes the support-pack validator (temporary check, not committed); git diff --check PASS.
+
+Unverified: Windows junction behaviour of the held chain (Linux symlink tests only); Windows UI smoke.
+
+## REVIEW_FIX1
 
 ```text
 Result: COMPLETE

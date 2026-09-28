@@ -159,7 +159,12 @@ fn browse_config_edits(
         let mut view = record_view(config_edit::STATE_NAMESPACE, "CONFIG_EDIT", &id);
         let metadata = fs::symlink_metadata(entry.path()).ok();
         view.timestamp_unix = metadata.as_ref().and_then(modified_unix);
-        match load_contained_config_record(namespace, &entry.path(), metadata.as_ref()) {
+        // The config-edit module owns its contained journal read path.
+        let contained = match namespace.parent() {
+            Some(state) => config_edit::load_contained_record(state, &id).map(|(_, record)| record),
+            None => Err("OPERATION_DIRECTORY_UNSAFE".to_string()),
+        };
+        match contained {
             Ok(record) => {
                 view.operation = format!("CONFIG_EDIT:{}", record.kind);
                 view.target_match = target_match(Some(&record.root), candidate_root);
@@ -181,28 +186,6 @@ fn browse_config_edits(
         records.push(view);
     }
     Ok(())
-}
-
-/// Read one config-edit journal only from a real, non-reparse operation
-/// directory directly inside the (already validated) namespace. The whole
-/// directory chain is held through the transaction boundary lock (no-follow
-/// handles; on Windows without delete sharing, so a held directory cannot be
-/// renamed or replaced by a junction) for the duration of the read, and the
-/// journal leaf itself is opened no-follow by `load_record`.
-fn load_contained_config_record(
-    namespace: &Path,
-    operation_dir: &Path,
-    metadata: Option<&fs::Metadata>,
-) -> Result<config_edit::ConfigEditRecord, String> {
-    let Some(metadata) = metadata else {
-        return Err("OPERATION_DIRECTORY_UNREADABLE".into());
-    };
-    if !metadata.is_dir() || is_reparse(metadata) || operation_dir.parent() != Some(namespace) {
-        return Err("OPERATION_DIRECTORY_UNSAFE".into());
-    }
-    let _held = transaction::lock_directories(&[operation_dir])
-        .map_err(|_| "OPERATION_DIRECTORY_UNSAFE".to_string())?;
-    config_edit::load_record(operation_dir)
 }
 
 fn count_entries(path: &Path) -> Result<usize, String> {
@@ -624,7 +607,7 @@ mod tests {
             "version": "palguard-config-edit-v1",
             "operationId": id,
             "kind": "ue4ss-load-order",
-            "root": "C:\\Palworld",
+            "root": if cfg!(windows) { "C:\\Palworld" } else { "/palworld" },
             "targetRef": "Mods\\mods.txt",
             "beforeSha256": crate::app_metadata::sha256_hex(b"a"),
             "afterSha256": crate::app_metadata::sha256_hex(b"b"),

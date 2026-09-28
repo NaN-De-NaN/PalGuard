@@ -180,15 +180,23 @@ pub(crate) fn snapshot_from_scan(
     {
         return Err("SNAPSHOT_TOO_LARGE".into());
     }
-    // Records must never persist an absolute path.
-    if scan.inventory.items.iter().any(|item| {
-        crate::support_pack::absolute_path_pattern(&item.id).is_some()
-            || crate::support_pack::absolute_path_pattern(&item.relative_path).is_some()
-    }) || scan
+    // Records must never persist an absolute path or a credential/authority
+    // shaped value. The support pack's broader word list is deliberately not
+    // applied: ordinary MOD names such as "SecretBase" stay recordable.
+    let unsafe_text = |text: &str| {
+        crate::support_pack::absolute_path_pattern(text).is_some()
+            || crate::support_pack::credential_shape_pattern(text).is_some()
+    };
+    if scan
         .inventory
-        .relationships
+        .items
         .iter()
-        .any(|relationship| crate::support_pack::absolute_path_pattern(&relationship.id).is_some())
+        .any(|item| unsafe_text(&item.id) || unsafe_text(&item.relative_path))
+        || scan
+            .inventory
+            .relationships
+            .iter()
+            .any(|relationship| unsafe_text(&relationship.id))
     {
         return Err("SNAPSHOT_UNSAFE_CONTENT".into());
     }
@@ -701,6 +709,36 @@ mod tests {
             1,
         );
         assert_eq!(result.unwrap_err(), "SNAPSHOT_UNSAFE_CONTENT");
+        for path in [
+            "Pal\\Content\\Paks\\token: abc123.pak",
+            "Pal\\Content\\Paks\\authorization: Bearer x.pak",
+            "Pal\\Content\\Paks\\approvalDigest-1.pak",
+            "Pal\\Content\\Paks\\API key: abc.pak",
+            "/tmp/x/A.pak",
+        ] {
+            let result = snapshot_from_scan(
+                &scan(vec![("manual-pak", path, 1)], true),
+                "C:\\Palworld",
+                "history",
+                1,
+            );
+            assert_eq!(result.unwrap_err(), "SNAPSHOT_UNSAFE_CONTENT", "{path}");
+        }
+        // Ordinary relative MOD paths, including sensitive-sounding names, stay recordable.
+        let ok = snapshot_from_scan(
+            &scan(
+                vec![
+                    ("manual-pak", "Pal\\Content\\Paks\\SecretBase_P.pak", 1),
+                    ("manual-pak", "Pal\\Content\\Paks\\TokenMod_P.pak", 1),
+                    ("manual-pak", "Pal\\Content\\Paks\\PasswordDoor_P.pak", 1),
+                ],
+                true,
+            ),
+            "C:\\Palworld",
+            "history",
+            1,
+        );
+        assert!(ok.is_ok());
     }
 
     #[test]

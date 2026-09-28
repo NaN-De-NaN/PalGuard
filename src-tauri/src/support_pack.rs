@@ -99,21 +99,11 @@ pub(crate) fn absolute_path_pattern(text: &str) -> Option<&'static str> {
     None
 }
 
-/// Words that never belong in a diagnostic report; their presence anywhere
-/// refuses the pack instead of attempting partial redaction.
-const SENSITIVE_WORDS: &[&str] = &[
-    "password",
-    "passwd",
-    "secret",
-    "credential",
+/// Markers of a credential or reusable authority wherever they appear.
+const AUTHORITY_MARKERS: &[&str] = &[
     "approvaldigest",
     "approval_digest",
     "approval digest",
-    "api_key",
-    "api-key",
-    "apikey",
-    "private_key",
-    "private key",
     "bearer ",
     "-----begin",
     "ghp_",
@@ -124,27 +114,77 @@ const SENSITIVE_WORDS: &[&str] = &[
     "github_pat_",
 ];
 
-/// Words that are sensitive when they label a value (`token: x`, `token=x`).
-const SENSITIVE_LABELS: &[&str] = &["token", "authorization", "cookie", "session"];
+/// Words that never belong in a support pack; their presence anywhere
+/// refuses the pack instead of attempting partial redaction.
+const SENSITIVE_WORDS: &[&str] = &[
+    "password",
+    "passwd",
+    "secret",
+    "credential",
+    "api_key",
+    "api-key",
+    "apikey",
+    "private_key",
+    "private key",
+];
+
+/// Labels that are sensitive when they label a value (`token: x`,
+/// `API key = x`). Whitespace inside a label is normalized, so `api key`,
+/// `api  key` and `API Key` are the same label.
+const SENSITIVE_LABELS: &[&str] = &[
+    "token",
+    "authorization",
+    "cookie",
+    "session",
+    "api key",
+    "api_key",
+    "api-key",
+    "apikey",
+    "password",
+    "passwd",
+    "secret",
+    "credential",
+    "private key",
+];
 
 fn labels_a_value(lower: &str, label: &str) -> bool {
     lower.match_indices(label).any(|(index, _)| {
-        lower[index + label.len()..]
-            .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '_' | '-'))
+        let rest = &lower[index + label.len()..];
+        // Allow a plural label (`tokens:`).
+        let rest = rest.strip_prefix('s').unwrap_or(rest);
+        rest.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '_' | '-'))
             .starts_with([':', '='])
     })
 }
 
-/// Credential, secret, or reusable-authority shaped text.
-pub(crate) fn credential_pattern(text: &str) -> Option<&'static str> {
-    let lower = text.to_ascii_lowercase();
-    if SENSITIVE_WORDS.iter().any(|word| lower.contains(word)) {
-        return Some("CREDENTIAL_LIKE");
+fn normalized_lower(text: &str) -> String {
+    text.to_ascii_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Credential-shaped or reusable-authority-shaped text: an authority marker
+/// anywhere, or a sensitive label that labels a value. Ordinary words (for
+/// example a MOD named "SecretBase") are not rejected by this check.
+pub(crate) fn credential_shape_pattern(text: &str) -> Option<&'static str> {
+    let lower = normalized_lower(text);
+    if AUTHORITY_MARKERS.iter().any(|marker| lower.contains(marker)) {
+        return Some("AUTHORITY_TOKEN");
     }
     if SENSITIVE_LABELS.iter().any(|label| labels_a_value(&lower, label)) {
         return Some("CREDENTIAL_LIKE");
     }
     None
+}
+
+/// Support-pack credential check: the shape check plus sensitive words.
+pub(crate) fn credential_pattern(text: &str) -> Option<&'static str> {
+    let lower = normalized_lower(text);
+    if SENSITIVE_WORDS.iter().any(|word| lower.contains(word)) {
+        return Some("CREDENTIAL_LIKE");
+    }
+    credential_shape_pattern(text)
 }
 
 /// Returns the first sensitive-looking pattern found in one text value.
@@ -318,6 +358,9 @@ mod tests {
         let markdown = "# PalGuard Diagnostic Report\n\n- Path: `Pal\\Content\\Paks\\A_P.pak`\n- 有効/無効 · enabled / disabled\n- Source: https://github.com/NaN-De-NaN/PalGuard-Releases/releases\n- [absolute path redacted]\n\nThis report records observed diagnostic evidence only. It does not establish MOD ownership, runtime enablement, compatibility certainty, safe-to-delete authority, or mutation authorization.";
         let json = r#"{"reportVersion":"palguard.diagnostic-report.v1","scan":{"items":[{"id":"manual-pak:pal\\content\\paks\\a_p.pak","relativePath":"Pal\\Content\\Paks\\A_P.pak","evidenceSummary":"observed"}]},"safetyNotice":"It does not establish mutation authorization."}"#;
         assert!(validate(&request(markdown, json)).is_ok());
+        // Ordinary wording around the same words still passes.
+        assert!(validate(&request("See the API documentation for details.", "{}")).is_ok());
+        assert!(validate(&request("ok", r#"{"note":"API key: abc123"}"#)).is_err());
 
         let rejected_markdown = [
             "C:\\Users\\me\\Palworld",
@@ -337,6 +380,13 @@ mod tests {
             "Bearer abc",
             "approvalDigest abc",
             "ghp_abcdef",
+            "API key: abc123",
+            "api key = abc123",
+            "Api Key: abc123",
+            "API  Key:abc123",
+            "api_key: x",
+            "api-key=x",
+            "apikey x",
         ];
         for markdown in rejected_markdown {
             assert!(validate(&request(markdown, "{}")).is_err(), "{markdown}");

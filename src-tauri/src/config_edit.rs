@@ -55,8 +55,28 @@ fn valid_sha256(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// Record-contract shape of the target root: a fully-qualified absolute
+/// Windows drive path (`C:\...`). UNC and relative forms are rejected. This
+/// only refuses malformed journals; it grants no filesystem authority, and
+/// every operation still performs its own root/containment validation.
 fn valid_root(root: &str) -> bool {
-    !root.is_empty() && root.len() <= 32_768 && !root.chars().any(char::is_control)
+    if root.is_empty() || root.len() > 32_768 || root.chars().any(char::is_control) {
+        return false;
+    }
+    let bytes = root.as_bytes();
+    #[cfg(windows)]
+    let absolute = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/');
+    // Non-Windows builds only run the test suite (their backends fail
+    // closed); there the host's absolute temp roots stand in for drives.
+    #[cfg(not(windows))]
+    let absolute = bytes.first() == Some(&b'/') && bytes.get(1) != Some(&b'/');
+    absolute
+        && !root
+            .split(['\\', '/'])
+            .any(|component| component == "." || component == "..")
 }
 
 /// The single full-contract check for a config-edit record. It is applied
@@ -161,6 +181,46 @@ fn operation_dir(state: &Path, operation_id: &str) -> PathBuf {
     state.join(STATE_NAMESPACE).join(operation_id)
 }
 
+/// A config-edit operation directory held for as long as this value lives.
+/// It is the only way a journal is read: the namespace and the operation
+/// directory must be real, non-reparse directories directly below `state`,
+/// and the whole chain is held through the transaction boundary lock
+/// (no-follow handles; on Windows without delete sharing, so a held
+/// directory cannot be renamed or swapped for a junction while in use).
+pub(crate) struct ContainedOperation {
+    pub(crate) dir: PathBuf,
+    _held: crate::transaction::BoundaryLock,
+}
+
+fn open_contained_operation(state: &Path, operation_id: &str) -> Result<ContainedOperation, String> {
+    const UNSAFE: &str = "OPERATION_DIRECTORY_UNSAFE";
+    if !valid_operation_id(operation_id) {
+        return Err(UNSAFE.into());
+    }
+    let namespace = state.join(STATE_NAMESPACE);
+    let dir = namespace.join(operation_id);
+    for path in [&namespace, &dir] {
+        match fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.is_dir() && !is_link(&metadata) => {}
+            _ => return Err(UNSAFE.into()),
+        }
+    }
+    let held = crate::transaction::lock_directories(&[&dir]).map_err(|_| UNSAFE.to_string())?;
+    Ok(ContainedOperation { dir, _held: held })
+}
+
+/// The single contained journal read path used by every config-edit reader
+/// (recovery, commit, rollback, the shared interlock, and the Backup
+/// Browser). The journal leaf itself is opened no-follow.
+pub(crate) fn load_contained_record(
+    state: &Path,
+    operation_id: &str,
+) -> Result<(ContainedOperation, ConfigEditRecord), String> {
+    let operation = open_contained_operation(state, operation_id)?;
+    let record = load_record(&operation.dir)?;
+    Ok((operation, record))
+}
+
 fn save_record(dir: &Path, record: &ConfigEditRecord) -> Result<(), String> {
     let bytes =
         serde_json::to_vec_pretty(record).map_err(|_| "JOURNAL_WRITE_FAILED".to_string())?;
@@ -174,7 +234,7 @@ fn save_record(dir: &Path, record: &ConfigEditRecord) -> Result<(), String> {
     fs::rename(&next, dir.join("journal.json")).map_err(|_| "JOURNAL_WRITE_FAILED".to_string())
 }
 
-pub(crate) fn load_record(dir: &Path) -> Result<ConfigEditRecord, String> {
+fn load_record(dir: &Path) -> Result<ConfigEditRecord, String> {
     let bytes = crate::transaction::read_only_bounded(&dir.join("journal.json"), 64 * 1024)
         .map_err(|_| "JOURNAL_CORRUPT".to_string())?;
     let record: ConfigEditRecord =
@@ -188,6 +248,9 @@ pub(crate) fn load_record(dir: &Path) -> Result<ConfigEditRecord, String> {
 }
 
 fn target_path(record: &ConfigEditRecord) -> Result<PathBuf, String> {
+    if !valid_root(&record.root) {
+        return Err("CONFIG_PATH_UNSAFE".into());
+    }
     Ok(Path::new(&record.root).join(crate::app_metadata::safe_relative(&record.target_ref)?))
 }
 
@@ -285,8 +348,8 @@ pub(crate) fn apply(
 
 /// Mark a verified edit committed (after any linked PAK step succeeded).
 pub(crate) fn commit(state: &Path, operation_id: &str) -> Result<(), String> {
-    let dir = operation_dir(state, operation_id);
-    let mut record = load_record(&dir)?;
+    let (operation, mut record) = load_contained_record(state, operation_id)?;
+    let dir = &operation.dir;
     if record.phase != "verified" {
         return Err("JOURNAL_PHASE_INVALID".into());
     }
@@ -297,8 +360,8 @@ pub(crate) fn commit(state: &Path, operation_id: &str) -> Result<(), String> {
 /// Restore the verified backup. The target is only restored when it holds
 /// exactly the bytes this operation wrote (or already holds the original).
 pub(crate) fn rollback(state: &Path, operation_id: &str) -> Result<(), String> {
-    let dir = operation_dir(state, operation_id);
-    let mut record = load_record(&dir)?;
+    let (operation, mut record) = load_contained_record(state, operation_id)?;
+    let dir = &operation.dir;
     let target = target_path(&record)?;
     let parent = target
         .parent()
@@ -331,8 +394,8 @@ pub(crate) fn rollback(state: &Path, operation_id: &str) -> Result<(), String> {
 }
 
 pub(crate) fn mark_recovery_required(state: &Path, operation_id: &str) -> Result<(), String> {
-    let dir = operation_dir(state, operation_id);
-    let mut record = load_record(&dir)?;
+    let (operation, mut record) = load_contained_record(state, operation_id)?;
+    let dir = &operation.dir;
     record.phase = "recovery-required".into();
     save_record(&dir, &record)
 }
@@ -358,7 +421,11 @@ pub(crate) fn unfinished(state: &Path) -> Result<Vec<ConfigEditRecord>, String> 
             return Err("JOURNAL_LIMIT".into());
         }
         let entry = entry.map_err(|_| "JOURNAL_CORRUPT".to_string())?;
-        let record = load_record(&entry.path())?;
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| "JOURNAL_CORRUPT".to_string())?;
+        let (_operation, record) = load_contained_record(state, &name)?;
         if !matches!(record.phase.as_str(), "committed" | "rolled-back") {
             found.push(record);
         }
@@ -377,8 +444,8 @@ pub(crate) fn recover(state: &Path, operation_id: &str) -> Result<String, String
     if !valid_operation_id(operation_id) {
         return Err("INVALID_REQUEST".into());
     }
-    let dir = operation_dir(state, operation_id);
-    let mut record = load_record(&dir)?;
+    let (operation, mut record) = load_contained_record(state, operation_id)?;
+    let dir = &operation.dir;
     if matches!(record.phase.as_str(), "committed" | "rolled-back") {
         return Ok(record.phase);
     }
@@ -402,6 +469,7 @@ pub(crate) fn recover(state: &Path, operation_id: &str) -> Result<String, String
             _ => return Err("LINKED_PAK_STATE_REQUIRES_REVIEW".into()),
         }
     }
+    drop(operation);
     rollback(state, operation_id)?;
     Ok("rolled-back".into())
 }
@@ -409,6 +477,11 @@ pub(crate) fn recover(state: &Path, operation_id: &str) -> Result<String, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    const TEST_ROOT: &str = "C:\\Palworld";
+    #[cfg(not(windows))]
+    const TEST_ROOT: &str = "/palworld";
 
     fn temp(name: &str) -> (PathBuf, PathBuf) {
         let base = std::env::temp_dir().join(format!(
@@ -571,7 +644,7 @@ mod tests {
             version: RECORD_VERSION.into(),
             operation_id: "ue4ss-load-order-1a-0".into(),
             kind: "ue4ss-load-order".into(),
-            root: "C:\\Palworld".into(),
+            root: TEST_ROOT.into(),
             target_ref: "Pal\\Binaries\\Win64\\ue4ss\\Mods\\mods.txt".into(),
             before_sha256: sha256_hex(b"a"),
             after_sha256: sha256_hex(b"b"),
@@ -612,6 +685,89 @@ mod tests {
                 .unwrap_err(),
             "CONFIG_EDIT_KIND_INVALID"
         );
+    }
+
+    #[test]
+    fn relative_or_non_drive_roots_are_rejected() {
+        let valid = ConfigEditRecord {
+            version: RECORD_VERSION.into(),
+            operation_id: "ue4ss-load-order-1a-0".into(),
+            kind: "ue4ss-load-order".into(),
+            root: TEST_ROOT.into(),
+            target_ref: "Mods\\mods.txt".into(),
+            before_sha256: sha256_hex(b"a"),
+            after_sha256: sha256_hex(b"b"),
+            linked_pak: None,
+            phase: "committed".into(),
+        };
+        assert!(validate_record(&valid, "ue4ss-load-order-1a-0").is_ok());
+        assert!(target_path(&valid).is_ok());
+        for root in [
+            "", ".", "..", "../x", "..\\x", "relative/path", "relative\\path", "x\0y", "a\nb",
+            "\\\\server\\share", "//server/share", "C:\\a\\..\\b", "/a/../b", "C:relative",
+        ] {
+            let mut record = valid.clone();
+            record.root = root.into();
+            assert!(validate_record(&record, "ue4ss-load-order-1a-0").is_err(), "{root:?}");
+            // A relative root can never become a target path.
+            assert!(target_path(&record).is_err(), "{root:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn every_journal_reader_refuses_linked_operation_state() {
+        let (root, state) = temp("linked-state");
+        let outside = state.parent().unwrap().join("outside");
+        let id = "ue4ss-load-order-1a-0";
+        fs::create_dir_all(outside.join(id)).unwrap();
+        let journal = serde_json::to_vec_pretty(&ConfigEditRecord {
+            version: RECORD_VERSION.into(),
+            operation_id: id.into(),
+            kind: "ue4ss-load-order".into(),
+            root: root.to_str().unwrap().into(),
+            target_ref: "Mods\\mods.txt".into(),
+            before_sha256: sha256_hex(b"a"),
+            after_sha256: sha256_hex(b"b"),
+            linked_pak: None,
+            phase: "verified".into(),
+        })
+        .unwrap();
+        fs::write(outside.join(id).join("journal.json"), &journal).unwrap();
+        let namespace = state.join(STATE_NAMESPACE);
+        fs::create_dir_all(&namespace).unwrap();
+        // Linked operation directory (junction equivalent).
+        std::os::unix::fs::symlink(outside.join(id), namespace.join(id)).unwrap();
+        let unsafe_code = "OPERATION_DIRECTORY_UNSAFE".to_string();
+        assert_eq!(unfinished(&state).unwrap_err(), unsafe_code);
+        assert!(blocks_new_operation(&state));
+        assert_eq!(recover(&state, id).unwrap_err(), unsafe_code);
+        assert_eq!(rollback(&state, id).unwrap_err(), unsafe_code);
+        assert_eq!(commit(&state, id).unwrap_err(), unsafe_code);
+        assert_eq!(mark_recovery_required(&state, id).unwrap_err(), unsafe_code);
+        // The external journal was neither accepted nor rewritten.
+        assert_eq!(fs::read(outside.join(id).join("journal.json")).unwrap(), journal);
+        // Linked namespace directory.
+        fs::remove_file(namespace.join(id)).unwrap();
+        fs::remove_dir(&namespace).unwrap();
+        std::os::unix::fs::symlink(&outside, &namespace).unwrap();
+        assert!(unfinished(&state).is_err());
+        assert_eq!(commit(&state, id).unwrap_err(), unsafe_code);
+        // Linked journal leaf inside a real operation directory.
+        fs::remove_file(&namespace).unwrap();
+        fs::create_dir_all(namespace.join(id)).unwrap();
+        std::os::unix::fs::symlink(outside.join(id).join("journal.json"), namespace.join(id).join("journal.json"))
+            .unwrap();
+        assert_eq!(unfinished(&state).unwrap_err(), "JOURNAL_CORRUPT");
+        assert_eq!(commit(&state, id).unwrap_err(), "JOURNAL_CORRUPT");
+        assert_eq!(recover(&state, id).unwrap_err(), "JOURNAL_CORRUPT");
+        assert_eq!(fs::read(outside.join(id).join("journal.json")).unwrap(), journal);
+        // The same record inside the boundary is accepted.
+        fs::remove_file(namespace.join(id).join("journal.json")).unwrap();
+        fs::write(namespace.join(id).join("journal.json"), &journal).unwrap();
+        assert_eq!(unfinished(&state).unwrap().len(), 1);
+        commit(&state, id).unwrap();
+        assert!(!blocks_new_operation(&state));
     }
 
     #[test]
