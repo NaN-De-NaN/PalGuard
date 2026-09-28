@@ -699,6 +699,215 @@ pub(crate) fn plan_profile_command<R: Runtime>(
     Ok(plan)
 }
 
+// ---------------------------------------------------------------------------
+// Profile Compare (read-only). Current state and saved profiles share one
+// comparison vocabulary; nothing here starts or authorizes a mutation.
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct CompareProfilesRequest {
+    candidate_root: String,
+    /// `None` compares the current (freshly scanned) state.
+    #[serde(default)]
+    left_profile_id: Option<String>,
+    right_profile_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ComparisonRow {
+    slot_ref: String,
+    left_state: String,
+    right_state: String,
+    left_technology: Option<String>,
+    right_technology: Option<String>,
+    /// `UNCHANGED`, `DESIRED_STATE_DIFFERS`, `ONLY_IN_LEFT`, `ONLY_IN_RIGHT`, `BLOCKED`.
+    classification: &'static str,
+    installed: bool,
+    conflict_candidates: Vec<String>,
+    blockers: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProfileComparison {
+    status: String,
+    blockers: Vec<String>,
+    left_kind: &'static str,
+    left_name: String,
+    right_name: String,
+    rows: Vec<ComparisonRow>,
+    mutation_authority: &'static str,
+}
+
+struct SideEntry {
+    display: String,
+    technology: String,
+    state: String,
+}
+
+fn current_side(inventory: &InventoryResult) -> BTreeMap<String, SideEntry> {
+    let mut side: BTreeMap<String, SideEntry> = BTreeMap::new();
+    for item in inventory.items.iter().filter(|item| {
+        matches!(item.technology_candidate.as_str(), "manual-pak" | "logic-mod")
+            && item.kind.to_ascii_lowercase() != "directory"
+    }) {
+        if let Some((slot, disabled)) = slot_of(&item.relative_path) {
+            let state = if disabled { "disabled" } else { "enabled" };
+            side.entry(slot.to_ascii_lowercase())
+                .and_modify(|entry| entry.state = "collision".into())
+                .or_insert(SideEntry {
+                    display: slot,
+                    technology: item.technology_candidate.clone(),
+                    state: state.into(),
+                });
+        }
+    }
+    side
+}
+
+fn profile_side(record: &ProfileRecord) -> BTreeMap<String, SideEntry> {
+    record
+        .entries
+        .iter()
+        .map(|entry| {
+            (
+                lower(&entry.slot_ref),
+                SideEntry {
+                    display: entry.slot_ref.clone(),
+                    technology: entry.technology.clone(),
+                    state: entry.desired.clone(),
+                },
+            )
+        })
+        .collect()
+}
+
+fn compare_sides(
+    left: &BTreeMap<String, SideEntry>,
+    right: &BTreeMap<String, SideEntry>,
+    inventory: &InventoryResult,
+    left_is_current: bool,
+) -> Vec<ComparisonRow> {
+    let current = current_side(inventory);
+    let mut keys = left.keys().chain(right.keys()).cloned().collect::<Vec<_>>();
+    keys.sort();
+    keys.dedup();
+    keys.into_iter()
+        .map(|key| {
+            let (l, r) = (left.get(&key), right.get(&key));
+            let absent = |is_current: bool| {
+                if is_current {
+                    "not-installed"
+                } else {
+                    "not-listed"
+                }
+            };
+            let mut blockers = Vec::new();
+            if l.is_some_and(|e| e.state == "collision") || r.is_some_and(|e| e.state == "collision")
+            {
+                blockers.push("STATE_COLLISION".to_owned());
+            }
+            if let (Some(l), Some(r)) = (l, r) {
+                if l.technology != r.technology {
+                    blockers.push("TECHNOLOGY_MISMATCH".to_owned());
+                }
+            }
+            let classification = match (l, r) {
+                _ if !blockers.is_empty() => "BLOCKED",
+                (Some(l), Some(r)) if l.state == r.state => "UNCHANGED",
+                (Some(_), Some(_)) => "DESIRED_STATE_DIFFERS",
+                (Some(_), None) => "ONLY_IN_LEFT",
+                _ => "ONLY_IN_RIGHT",
+            };
+            let slot_items = inventory
+                .items
+                .iter()
+                .filter(|item| {
+                    slot_of(&item.relative_path)
+                        .is_some_and(|(slot, _)| slot.to_ascii_lowercase() == key)
+                })
+                .map(|item| item.id.as_str())
+                .collect::<HashSet<_>>();
+            let conflict_candidates = inventory
+                .relationships
+                .iter()
+                .filter(|relationship| {
+                    (relationship.relation == "OVERLAP_CANDIDATE"
+                        || relationship.status != "observed")
+                        && (slot_items.contains(relationship.source_ref.as_str())
+                            || slot_items.contains(relationship.target_ref.as_str()))
+                })
+                .map(|relationship| relationship.id.clone())
+                .collect();
+            ComparisonRow {
+                slot_ref: r.or(l).map(|e| e.display.clone()).unwrap_or(key.clone()),
+                left_state: l
+                    .map(|e| e.state.clone())
+                    .unwrap_or_else(|| absent(left_is_current).into()),
+                right_state: r
+                    .map(|e| e.state.clone())
+                    .unwrap_or_else(|| absent(false).into()),
+                left_technology: l.map(|e| e.technology.clone()),
+                right_technology: r.map(|e| e.technology.clone()),
+                classification,
+                installed: current.contains_key(&key),
+                conflict_candidates,
+                blockers,
+            }
+        })
+        .collect()
+}
+
+#[tauri::command(rename = "compare_profiles")]
+pub(crate) fn compare_profiles_command<R: Runtime>(
+    app: AppHandle<R>,
+    request: CompareProfilesRequest,
+) -> Result<ProfileComparison, String> {
+    let scan = validated_root(&request.candidate_root)?;
+    let directory = app_metadata::metadata_subdirectory(&app, PROFILE_DIRECTORY, false)?;
+    let records = active_profiles(directory.as_deref())?;
+    let find = |id: &str| {
+        records
+            .iter()
+            .find(|record| {
+                record.profile_id == id
+                    && record
+                        .candidate_root
+                        .eq_ignore_ascii_case(&request.candidate_root)
+            })
+            .ok_or_else(|| "PROFILE_NOT_FOUND".to_string())
+    };
+    let right = find(&request.right_profile_id)?;
+    let (left_side, left_kind, left_name) = match &request.left_profile_id {
+        None => (current_side(&scan.inventory), "current", "現在の状態".to_owned()),
+        Some(id) => {
+            let left = find(id)?;
+            (profile_side(left), "profile", left.name.clone())
+        }
+    };
+    let rows = compare_sides(
+        &left_side,
+        &profile_side(right),
+        &scan.inventory,
+        left_kind == "current",
+    );
+    let complete = scan.complete && scan.inventory.complete;
+    Ok(ProfileComparison {
+        status: if complete { "COMPARED" } else { "INCOMPLETE" }.into(),
+        blockers: if complete {
+            Vec::new()
+        } else {
+            vec!["INVENTORY_INCOMPLETE".into()]
+        },
+        left_kind,
+        left_name,
+        right_name: right.name.clone(),
+        rows,
+        mutation_authority: "NONE_READ_ONLY",
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -746,6 +955,48 @@ mod tests {
             entries,
             created_at_unix: 1,
         }
+    }
+
+    #[test]
+    fn comparison_uses_one_vocabulary_for_current_and_profiles() {
+        let inv = inventory(
+            vec![
+                item("manual-pak", "Pal\\Content\\Paks\\A_P.pak"),
+                item("manual-pak", "Pal\\Content\\Paks\\B_P.pak.disabled"),
+                item("manual-pak", "Pal\\Content\\Paks\\C_P.pak"),
+                item("manual-pak", "Pal\\Content\\Paks\\C_P.pak.disabled"),
+                item("manual-pak", "Pal\\Content\\Paks\\U_P.pak"),
+            ],
+            vec![],
+        );
+        let profile = record(vec![
+            entry("Pal\\Content\\Paks\\A_P.pak", "manual-pak", "enabled"),
+            entry("Pal\\Content\\Paks\\B_P.pak", "manual-pak", "enabled"),
+            entry("Pal\\Content\\Paks\\C_P.pak", "manual-pak", "enabled"),
+            entry("Pal\\Content\\Paks\\M_P.pak", "manual-pak", "disabled"),
+        ]);
+        let rows = compare_sides(&current_side(&inv), &profile_side(&profile), &inv, true);
+        let class = |slot: &str| {
+            rows.iter()
+                .find(|row| row.slot_ref.eq_ignore_ascii_case(slot))
+                .map(|row| (row.classification, row.left_state.clone()))
+                .unwrap()
+        };
+        assert_eq!(class("Pal\\Content\\Paks\\A_P.pak").0, "UNCHANGED");
+        assert_eq!(class("Pal\\Content\\Paks\\B_P.pak").0, "DESIRED_STATE_DIFFERS");
+        assert_eq!(class("Pal\\Content\\Paks\\C_P.pak").0, "BLOCKED");
+        assert_eq!(
+            class("Pal\\Content\\Paks\\M_P.pak"),
+            ("ONLY_IN_RIGHT", "not-installed".to_owned())
+        );
+        assert_eq!(class("Pal\\Content\\Paks\\U_P.pak").0, "ONLY_IN_LEFT");
+        // Profile <-> profile uses the same classifications.
+        let other = record(vec![entry("Pal\\Content\\Paks\\A_P.pak", "manual-pak", "disabled")]);
+        let rows = compare_sides(&profile_side(&other), &profile_side(&profile), &inv, false);
+        assert_eq!(rows[0].classification, "DESIRED_STATE_DIFFERS");
+        assert!(rows.iter().any(|row| row.classification == "ONLY_IN_RIGHT"
+            && row.left_state == "not-listed"
+            && !row.installed));
     }
 
     #[test]

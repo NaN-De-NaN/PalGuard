@@ -19,9 +19,13 @@ mod manual_pak_write;
 mod palschema_transaction;
 mod prerequisite;
 mod profiles;
+mod safety_center;
+mod scan_history;
+mod support_pack;
 mod transaction;
 mod ue4ss_management;
 mod ue4ss_mods_txt;
+mod update_check;
 mod whole_mod;
 mod workshop;
 
@@ -3255,6 +3259,15 @@ pub fn run() {
             profiles::save_profile_command,
             profiles::delete_profile_command,
             profiles::plan_profile_command,
+            profiles::compare_profiles_command,
+            scan_history::record_scan_snapshot_command,
+            scan_history::list_scan_snapshots_command,
+            scan_history::compare_scan_snapshot_command,
+            safety_center::browse_palguard_backups_command,
+            safety_center::preview_cleanup_candidates_command,
+            support_pack::export_support_pack_command,
+            update_check::check_palguard_update_command,
+            update_check::open_palguard_release_page_command,
             workshop::correlate_workshop_command,
             workshop::open_workshop_item_page_command,
             ue4ss_mods_txt::read_ue4ss_mods_txt_command,

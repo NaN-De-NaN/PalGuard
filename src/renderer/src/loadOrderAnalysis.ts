@@ -116,3 +116,60 @@ export function analyzeLoadOrder(
     diagnostics: hasCycle ? ['ORDER_CONSTRAINT_CYCLE', 'AUTO_RECOMMENDATION_BLOCKED'] : []
   }
 }
+
+/** One slot of a hypothetical order and the inventory refs it stands for. */
+export interface WhatIfEntry {
+  readonly key: string
+  readonly refs: readonly string[]
+}
+
+export interface WhatIfResult {
+  readonly satisfied: readonly LoadOrderConstraint[]
+  readonly violations: readonly LoadOrderConstraint[]
+  /** Constraints whose endpoints are not both in the hypothetical order. */
+  readonly notEvaluated: readonly LoadOrderConstraint[]
+  readonly cycle: boolean
+  readonly unresolvedRelationshipIds: readonly string[]
+  readonly multipleValidOrders: boolean
+  readonly hardConstraintCount: number
+  /** Always false: a simulation is never write authority. */
+  readonly writeAuthority: false
+}
+
+/**
+ * Evaluate a user-arranged, in-memory order against the existing hard
+ * constraints. It reuses `analyzeLoadOrder` semantics: only observed
+ * LOAD_ORDER_BEFORE / LOAD_ORDER_AFTER evidence is a hard constraint, cycles
+ * block any recommendation, and unresolved relations stay unresolved.
+ */
+export function simulateLoadOrder(
+  inventory: Pick<InventoryResult, 'items' | 'relationships'>,
+  order: readonly WhatIfEntry[]
+): WhatIfResult {
+  const analysis = analyzeLoadOrder(inventory)
+  const position = new Map<string, number>()
+  order.forEach((entry, index) => {
+    for (const ref of entry.refs) if (!position.has(ref)) position.set(ref, index)
+  })
+  const satisfied: LoadOrderConstraint[] = []
+  const violations: LoadOrderConstraint[] = []
+  const notEvaluated: LoadOrderConstraint[] = []
+  for (const constraint of analysis.hardConstraints) {
+    const before = position.get(constraint.beforeRef)
+    const after = position.get(constraint.afterRef)
+    if (before === undefined || after === undefined) notEvaluated.push(constraint)
+    else if (before < after) satisfied.push(constraint)
+    else violations.push(constraint)
+  }
+  const cycle = analysis.diagnostics.includes('ORDER_CONSTRAINT_CYCLE')
+  return {
+    satisfied,
+    violations,
+    notEvaluated,
+    cycle,
+    unresolvedRelationshipIds: analysis.unresolvedRelationshipIds,
+    multipleValidOrders: cycle ? false : analysis.multipleValidOrders || analysis.hardConstraints.length === 0,
+    hardConstraintCount: analysis.hardConstraints.length,
+    writeAuthority: false
+  }
+}

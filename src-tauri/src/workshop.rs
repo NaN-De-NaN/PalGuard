@@ -577,7 +577,7 @@ pub(crate) fn open_workshop_item_page_command(
 }
 
 #[cfg(windows)]
-fn open_url(url: &str) -> Result<(), String> {
+pub(crate) fn open_url(url: &str) -> Result<(), String> {
     // explorer.exe hands an https URL to the user's default browser.
     std::process::Command::new("explorer.exe")
         .arg(url)
@@ -587,7 +587,7 @@ fn open_url(url: &str) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-fn open_url(_url: &str) -> Result<(), String> {
+pub(crate) fn open_url(_url: &str) -> Result<(), String> {
     Err("UNSUPPORTED_HOST".into())
 }
 

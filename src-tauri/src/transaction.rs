@@ -25,7 +25,7 @@ const LOGIC_MOD_UPDATE_STATE_DIRECTORY: &str = "logic-mod-update-v1";
 // operation-specific discovery code. They are not rename transaction IDs and
 // must not be parsed as though they contain plan.json. Their contents remain
 // fail-closed through manual_pak_batch::has_unfinished_batch.
-const NON_RENAME_STATE_DIRECTORIES: &[&str] = &[
+pub(crate) const NON_RENAME_STATE_DIRECTORIES: &[&str] = &[
     "manual-pak-batch-v1",
     "manual-pak-batch-install-v1",
     "manual-pak-batch-uninstall-v1",
@@ -3534,6 +3534,71 @@ impl RenameTransaction {
         };
         tx.recover()
     }
+}
+
+/// Read-only summary of one rename transaction directory for the Backup
+/// Browser. It parses the same plan/journal records that recovery uses and
+/// never opens a lock that could block, repair, or mutate the transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RenameTransactionView {
+    pub transaction_id: String,
+    pub root_ref: Option<String>,
+    pub source_ref: String,
+    pub destination_ref: String,
+    pub last_event: String,
+    pub terminal: bool,
+    pub backup_size: Option<u64>,
+    pub backup_sha256: Option<String>,
+    pub event_count: usize,
+}
+
+pub(crate) fn inspect_rename_transaction(
+    state: &Path,
+    transaction_id: &str,
+) -> Result<RenameTransactionView, String> {
+    if !valid_id(transaction_id) {
+        return Err("INVALID_TRANSACTION_ID".into());
+    }
+    let dir = state.join(transaction_id);
+    let metadata = fs::symlink_metadata(&dir).map_err(|_| "TRANSACTION_STATE_UNSAFE".to_string())?;
+    if metadata_reparse(&metadata) || !metadata.is_dir() {
+        return Err("TRANSACTION_STATE_UNSAFE".into());
+    }
+    let plan = read_plan(&dir.join("plan.json"))?;
+    if plan.transaction_id != transaction_id {
+        return Err("PLAN_MISMATCH".into());
+    }
+    let entries = journal(&dir.join("journal.jsonl"), transaction_id)?;
+    let last_event = entries
+        .last()
+        .map(|entry| entry.event.clone())
+        .ok_or_else(|| "RECOVERY_JOURNAL_INVALID".to_string())?;
+    let backup_sha256 = match fs::symlink_metadata(dir.join("backup.sha256")) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        _ => Some(
+            read_digest(&dir.join("backup.sha256"))?
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>(),
+        ),
+    };
+    let backup_size = match fs::symlink_metadata(dir.join("backup.bin")) {
+        Ok(metadata) if metadata.is_file() && !metadata_reparse(&metadata) => Some(metadata.len()),
+        Ok(_) => return Err("BACKUP_STATE_UNSAFE".into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(_) => return Err("BACKUP_STATE_UNSAFE".into()),
+    };
+    Ok(RenameTransactionView {
+        transaction_id: transaction_id.to_owned(),
+        root_ref: plan.root_ref,
+        source_ref: plan.source_ref,
+        destination_ref: plan.destination_ref,
+        terminal: matches!(last_event.as_str(), "COMMITTED" | "ROLLED_BACK" | "ABORTED"),
+        last_event,
+        backup_size,
+        backup_sha256,
+        event_count: entries.len(),
+    })
 }
 
 /// Compatibility name retained for the PM-10 synthetic contract and tests.

@@ -66,6 +66,8 @@ import { ProfilePanel } from './components/ProfilePanel.tsx'
 import { WorkshopPanel } from './components/WorkshopPanel.tsx'
 import { Ue4ssModsTxtPanel } from './components/Ue4ssModsTxtPanel.tsx'
 import { DedicatedServerPanel } from './components/DedicatedServerPanel.tsx'
+import { SafetyCenterPanel } from './components/SafetyCenterPanel.tsx'
+import { UpdateCheckCard } from './components/UpdateCheckCard.tsx'
 import { BlockerNote, FirstUseSteps, HelpTip, StatusLegend } from './components/Guidance.tsx'
 import {
   parseManualPakBatchInstallResponse,
@@ -2223,6 +2225,8 @@ function App(): JSX.Element {
         </span>
       </header>
 
+      <UpdateCheckCard />
+
       <nav className="target-mode-switch" aria-label="対象の種類">
         <button
           className={`button ${targetMode === 'client' ? 'button-primary' : 'button-secondary'}`}
@@ -2472,6 +2476,12 @@ function App(): JSX.Element {
                 )}
               </p>
             </section>
+
+            <SafetyCenterPanel
+              key={'safety-center:' + (candidateRoot ?? '')}
+              candidateRoot={candidateRoot}
+              result={result}
+            />
 
             <section className="summary-section" aria-labelledby="summary-title">
               <div className="section-heading">

@@ -122,7 +122,7 @@ fn save_record(dir: &Path, record: &ConfigEditRecord) -> Result<(), String> {
     fs::rename(&next, dir.join("journal.json")).map_err(|_| "JOURNAL_WRITE_FAILED".to_string())
 }
 
-fn load_record(dir: &Path) -> Result<ConfigEditRecord, String> {
+pub(crate) fn load_record(dir: &Path) -> Result<ConfigEditRecord, String> {
     let bytes = crate::transaction::read_only_bounded(&dir.join("journal.json"), 64 * 1024)
         .map_err(|_| "JOURNAL_CORRUPT".to_string())?;
     let record: ConfigEditRecord =
