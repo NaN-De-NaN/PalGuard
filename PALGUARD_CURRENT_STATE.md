@@ -10,14 +10,14 @@
 ## 1. Current Decision
 
 ```text
-Current Track: PALGUARD_2_0_0_RELEASED / MAINTENANCE_AND_NEXT_FEATURES_ON_DEMAND
-Product Milestone: PalGuard 2.0.0
-Package Version: 2.0.0
+Current Track: PALGUARD_2_1_0_RELEASED / MAINTENANCE_AND_NEXT_FEATURES_ON_DEMAND
+Product Milestone: PalGuard 2.1.0
+Package Version: 2.1.0
 Desktop Shell: TAURI_2
 Distribution Model: PROPRIETARY_FREEWARE
 Development Source: PRIVATE
 Public Distribution: NaN-De-NaN/PalGuard-Releases
-Release: v2.0.0 / PUBLISHED / NON-PRERELEASE
+Release: v2.1.0 / PUBLISHED / NON-PRERELEASE
 Support Target: Windows x64 / Steam client + supported Windows Dedicated Server
 Supported Product Scope: Safe MOD diagnosis and supported management operations
 Real Palworld Writes: OPERATION_SPECIFIC_ONLY (Validate -> Plan -> Preview -> User Approval -> Backup -> Apply -> Verify -> Commit or Rollback)
@@ -26,6 +26,35 @@ Supported scope: docs/PALGUARD_1_0_SUPPORT_MATRIX.md
 Release steps: docs/RELEASE_CHECKLIST.md
 ```
 
+## PalGuard 2.1.0 Release Closure (2026-09-28)
+
+```text
+Stage: PALGUARD_2_1_0_RELEASED / CLOSED
+Private development repository: NaN-De-NaN/PalGuard
+Public distribution repository: NaN-De-NaN/PalGuard-Releases
+Version: 2.1.0
+Release preparation commit: b27e9b5
+v2.1.0 GitHub Release: PUBLISHED / NON-PRERELEASE
+Selected Feature Pack: INTEGRATED / REVIEWED / WINDOWS_HUMAN_REVIEW_PASS
+Windows junction/reparse runtime: PASS / FAIL-CLOSED
+Windows release installer build: PASS
+Installer install: PASS
+Installed launch: PASS
+Human UI Review: PASS
+Real Palworld writes during Selected Feature Pack review/release: 0
+Public release: PASS
+Distribution: PROPRIETARY FREEWARE / source private
+PR: NOT APPLICABLE - branch was fast-forward integrated before PR creation
+```
+
+Release assets:
+
+| Asset | SHA-256 |
+| --- | --- |
+| PalGuard_2.1.0_x64-setup.exe | ED7B6274DCB8D4A2D8221250152D085745DDD93428C3ACBCEC9EB41EDB2849AC |
+| PalGuard_2.1.0_Docs.zip | 92FE5182B1443E2225C04CC74E017229B9435267E266FFFC9A7D86B48C59358F |
+
+Current next: 2.1.0 is complete. Future development remains need-driven and requires a separately approved Stage.
 ## PalGuard 2.0.0 Release Closure (2026-09-28)
 
 ```text
@@ -59,7 +88,7 @@ Current next: 2.0.0 is complete. Future development is need-driven and requires 
 ```text
 Stage 1: PALGUARD_STATE_HISTORY_AND_SAFETY_CENTER — COMPLETE
 Stage 2: PALGUARD_COMPARISON_AND_WHAT_IF_ANALYSIS — COMPLETE
-Branch: claude/palguard-1-0-completion-fh6cxl (not merged; no version bump; no release)
+Integration: main / v2.1.0 released / feature branch deleted
 Real Palworld writes / save-data access: 0 / 0
 New write surfaces: PalGuard app-data only (scan-snapshots-v1 records, reports/*.zip)
 Handoff: docs/handoffs/PALGUARD_SELECTED_FEATURE_PACK_HANDOFF.md
@@ -98,7 +127,7 @@ Future candidates (recorded, not implemented):
 | Portable diagnostic mode | FUTURE_CANDIDATE / NOT AUTHORIZED |
 | Expert Evidence View | FUTURE_CANDIDATE / NOT AUTHORIZED |
 
-> The dated completion, audit, and Stage records below are historical evidence. Their branch, release-readiness, PM activity, and next-action statements describe the time of those records; they do not override the current decision and 2.0.0 closure above.
+> The dated completion, audit, and Stage records below are historical evidence. Their branch, release-readiness, PM activity, and next-action statements describe the time of those records; they do not override the current decision and 2.1.0 closure above.
 
 ## PalGuard 1.0 Extended Completion (2026-09-25)
 
