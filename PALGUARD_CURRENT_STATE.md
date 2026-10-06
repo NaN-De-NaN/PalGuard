@@ -26,6 +26,19 @@ Supported scope: docs/PALGUARD_1_0_SUPPORT_MATRIX.md
 Release steps: docs/RELEASE_CHECKLIST.md
 ```
 
+## Windows Rust Baseline Restore (2026-10-06)
+
+```text
+Stage: PALGUARD_WINDOWS_RUST_BASELINE_RESTORE / COMPLETE
+Root cause: exact native host tuple gate was stale; current RtlGetVersion + IsWow64Process2 observation differed only in buildNumber
+Old tuple: 10.0 / build 26200 / workstation / amd64
+Observed current tuple: 10.0 / build 26300 / workstation / amd64
+Minimal fix: synchronize the exact build gate across native helper, Rust and TypeScript validation, and helper response schema; no range or alternate host support
+Canonical Windows Rust suite: 413 passed / 0 failed / 1 ignored
+Real Palworld Writes: 0
+Git: uncommitted / no push / no release
+```
+
 ## Tauri 2.12 / Vite 7.3 Security Maintenance Closure (2026-10-06)
 
 ```text

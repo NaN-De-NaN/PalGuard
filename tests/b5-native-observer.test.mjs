@@ -112,7 +112,7 @@ test('B5 native operation emits bounded success and distinguishes missing marker
     assert.equal(response.status, 'ok')
     assert.equal(response.operation, 'observe-windows-root')
     assert.equal(response.complete, true)
-    assert.equal(response.host.buildNumber, 26200)
+    assert.equal(response.host.buildNumber, 26300)
     assert.equal(response.host.nativeMachine, 'amd64')
     assert.equal(response.environment.filesystem, 'NTFS')
     assert.equal(response.environment.driveType, 'local-fixed')

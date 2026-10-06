@@ -878,7 +878,7 @@ const char* ErrorCodeName(const ErrorCode code) noexcept {
                                         ErrorCode& error) noexcept {
   payload.clear(); error=ErrorCode::NativeApiFailure;
   try {
-    if (host.majorVersion != 10U || host.minorVersion != 0U || host.buildNumber != 26200U ||
+    if (host.majorVersion != 10U || host.minorVersion != 0U || host.buildNumber != 26300U ||
         host.productType == nullptr || host.nativeMachine == nullptr ||
         std::string_view(host.productType) != "workstation" ||
         std::string_view(host.nativeMachine) != "amd64") {
@@ -952,7 +952,7 @@ bool ObservePalworldWorkshop(const TrustedHostTuple& host, const std::string& se
   payload.clear();
   error = ErrorCode::NativeApiFailure;
   try {
-    if (host.majorVersion != 10U || host.minorVersion != 0U || host.buildNumber != 26200U ||
+    if (host.majorVersion != 10U || host.minorVersion != 0U || host.buildNumber != 26300U ||
         host.productType == nullptr || host.nativeMachine == nullptr ||
         std::string_view(host.productType) != "workstation" ||
         std::string_view(host.nativeMachine) != "amd64") {
@@ -1059,7 +1059,7 @@ bool ObservePalworldUe4ssRuntime(const TrustedHostTuple& host, const std::string
   payload.clear();
   error = ErrorCode::NativeApiFailure;
   try {
-    if (host.majorVersion != 10U || host.minorVersion != 0U || host.buildNumber != 26200U ||
+    if (host.majorVersion != 10U || host.minorVersion != 0U || host.buildNumber != 26300U ||
         host.productType == nullptr || host.nativeMachine == nullptr ||
         std::string_view(host.productType) != "workstation" ||
         std::string_view(host.nativeMachine) != "amd64") {

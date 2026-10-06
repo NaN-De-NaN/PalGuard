@@ -1174,7 +1174,7 @@ fn validate_native_root(
             .host
             .get("buildNumber")
             .and_then(serde_json::Value::as_u64)
-            == Some(26200)
+            == Some(26300)
         && response
             .host
             .get("productType")

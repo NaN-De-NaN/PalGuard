@@ -273,7 +273,7 @@ export const parseNativeRootObservationResponse = (
     tuple.classification !== 'WINDOWS_11_FAMILY_WORKSTATION_AMD64_CANDIDATE' ||
     tuple.tuple.majorVersion !== 10 ||
     tuple.tuple.minorVersion !== 0 ||
-    tuple.tuple.buildNumber !== 26200 ||
+    tuple.tuple.buildNumber !== 26300 ||
     tuple.tuple.productType !== 'workstation' ||
     tuple.tuple.nativeMachine !== 'amd64'
   )

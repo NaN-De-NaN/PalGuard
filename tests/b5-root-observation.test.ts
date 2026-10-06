@@ -79,7 +79,7 @@ const nativeResponse = (): string => {
     host: {
       majorVersion: 10,
       minorVersion: 0,
-      buildNumber: 26200,
+      buildNumber: 26300,
       productType: 'workstation',
       nativeMachine: 'amd64'
     },
@@ -143,7 +143,7 @@ test('B5 adapter validates B5A tuple, creates Main-owned context, and remains B4
 test('B5 adapter rejects malformed response, unsupported tuple, and helper-supplied locator drift', () => {
   const valid = nativeResponse()
   assert.equal(parseNativeRootObservationResponse(`${valid}\n`, 'b5-test-001', candidate).ok, false)
-  const unsupported = valid.replace('26200', '26100')
+  const unsupported = valid.replace('26300', '26200')
   assert.equal(parseNativeRootObservationResponse(unsupported, 'b5-test-001', candidate).ok, false)
   const drifted = valid.replace('C:\\\\PalGuard', 'D:\\\\PalGuard')
   assert.equal(parseNativeRootObservationResponse(drifted, 'b5-test-001', candidate).ok, false)

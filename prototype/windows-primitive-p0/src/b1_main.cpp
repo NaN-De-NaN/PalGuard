@@ -395,7 +395,7 @@ int main() {
       request.operation == kObservePalworldUe4ssRuntimeOperation) {
     HostTuple tuple;
     if (!ObserveHostTuple(tuple, error)) return Emit(MakeErrorResponse(request, error));
-    if (tuple.majorVersion != 10U || tuple.minorVersion != 0U || tuple.buildNumber != 26200U ||
+    if (tuple.majorVersion != 10U || tuple.minorVersion != 0U || tuple.buildNumber != 26300U ||
         tuple.productType != "workstation" || tuple.nativeMachine != "amd64") {
       return Emit(MakeErrorResponse(request, ErrorCode::HostTupleUnsupported));
     }
