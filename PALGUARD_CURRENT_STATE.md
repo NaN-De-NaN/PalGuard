@@ -10,8 +10,8 @@
 ## 1. Current Decision
 
 ```text
-Current Track: PALGUARD_2_1_1_MAINTENANCE_RELEASE_PREPARATION / COMPLETE
-Product Milestone: PalGuard 2.1.1 maintenance preparation
+Current Track: PALGUARD_2_1_1_WINDOWS_RELEASE_BUILD_AND_SMOKE / COMPLETE
+Product Milestone: PalGuard 2.1.1 release candidate
 Package Version: 2.1.1
 Desktop Shell: TAURI_2
 Distribution Model: PROPRIETARY_FREEWARE
@@ -20,11 +20,31 @@ Public Distribution: NaN-De-NaN/PalGuard-Releases
 Release: v2.1.1 / NOT YET PUBLISHED
 Support Target: Windows x64 / Steam client + supported Windows Dedicated Server
 Supported Product Scope: Safe MOD diagnosis and supported management operations
-Real Palworld Writes (this preparation Stage): 0
+Real Palworld Writes (this build/smoke Stage): 0
 Supported real-write model: OPERATION_SPECIFIC_ONLY (Validate -> Plan -> Preview -> User Approval -> Backup -> Apply -> Verify -> Commit or Rollback)
 Save/User-data Writes: PROHIBITED
 Supported scope: docs/PALGUARD_1_0_SUPPORT_MATRIX.md
 Release steps: docs/RELEASE_CHECKLIST.md
+```
+
+## PalGuard 2.1.1 Windows Release Build & Smoke (2026-10-06)
+
+```text
+Stage: PALGUARD_2_1_1_WINDOWS_RELEASE_BUILD_AND_SMOKE / PASS / COMPLETE
+Source commit: 4178dad
+Installer: PalGuard_2.1.1_x64-setup.exe
+Installer size: 4,923,435 bytes
+Installer SHA-256: 77E4D826DE43D8C5AB86E275C496C04B6230F5D295F83DD2B6B0B291F71FC40B
+Native helper SHA-256: D0BDE94476905E3E692ED83D308CE77EB834EB59F21981508A2D16B9FC38ACE0
+Windows installer build: PASS
+Install smoke: PASS
+Launch smoke: PASS
+Tauri NSIS tool cache: existing verified cache accepted; makensis executed from %LOCALAPPDATA%\tauri\NSIS
+Real Palworld Writes: 0
+Public release: NOT YET PUBLISHED
+Release readiness: READY_FOR_2_1_1_PUBLIC_RELEASE
+Git commit / push / tag / release for this closure: NONE
+Next: PALGUARD_2_1_1_PUBLIC_RELEASE
 ```
 
 ## PalGuard 2.1.1 Maintenance Release Preparation (2026-10-06)
