@@ -1,6 +1,6 @@
 [package]
 name = "palguard"
-version = "2.1.0"
+version = "2.1.1"
 description = "PalGuard read-only diagnostic"
 authors = ["PalGuard Dev"]
 edition = "2021"

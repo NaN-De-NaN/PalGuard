@@ -1,9 +1,9 @@
-# PalGuard 1.0 — Windows Final Verification & Release Checklist
+# PalGuard 2.1.1 Maintenance Release — Windows Installer Build & Smoke Checklist
 
-- Product milestone: PalGuard 1.0 / package version: 2.0.0
-- Branch: `claude/palguard-1-0-completion-fh6cxl`
-- Artifact: `PalGuard_2.0.0_x64-setup.exe` (Tauri 2 NSIS, per-user install, **unsigned**)
-- Cloud status: 1.0 Extended CLOUD_READY (Whole-MOD Lua/native lifecycle, UE4SS mods.txt load order, Windows Dedicated Server, user-mediated Workshop). Everything below needs a real Windows PC.
+- Product milestone: PalGuard 1.0 / package version: 2.1.1
+- Current release source: `main`
+- Artifact: `PalGuard_2.1.1_x64-setup.exe` (Tauri 2 NSIS, per-user install, **unsigned**)
+- Preparation status: 2.1.1 is **NOT YET PUBLISHED**. Installer build and smoke below belong to the follow-up `PALGUARD_2_1_1_WINDOWS_RELEASE_BUILD_AND_SMOKE` Stage and are not complete in the preparation Stage.
 
 **Rules for this checklist:** no real Palworld MOD mutation (no install/enable/disable/update/uninstall/UE4SS apply), no save-data access, no Workshop changes. The only writes allowed are the PalGuard build output, the PalGuard installation, and PalGuard's own app-data (`%APPDATA%\com.palguard.app`).
 
@@ -16,7 +16,7 @@ Windows 10/11 x64, Git, Node.js 22 LTS, Rust stable (`x86_64-pc-windows-msvc`), 
 ```powershell
 git clone https://github.com/NaN-De-NaN/PalGuard.git PalGuard-1.0
 cd PalGuard-1.0
-git checkout claude/palguard-1-0-completion-fh6cxl
+git checkout main
 git status --short --branch
 git log -1 --oneline
 ```
@@ -57,7 +57,7 @@ cargo test --manifest-path src-tauri\Cargo.toml -- --test-threads=1 2>&1 | Tee-O
 Select-String -Path tmp\rust-test.log -Pattern '^test result'
 ```
 
-Expected: `0 failed` (on Linux, 35 Windows-path/NTFS tests are known to fail. On Windows they must pass). Record any failure verbatim.
+Expected on the canonical Windows host: `413 passed; 0 failed; 1 ignored`. Record any failure verbatim.
 
 Focused extended suites (synthetic temp folders only):
 
@@ -71,14 +71,14 @@ cargo test --manifest-path src-tauri\Cargo.toml -- config_edit ue4ss_mods_txt wh
 npm run release:win
 Get-ChildItem src-tauri\target\release\bundle\nsis\*.exe
 Get-FileHash src-tauri\binaries\b1_helper-x86_64-pc-windows-msvc.exe -Algorithm SHA256
-Get-FileHash src-tauri\target\release\bundle\nsis\PalGuard_2.0.0_x64-setup.exe -Algorithm SHA256
+Get-FileHash src-tauri\target\release\bundle\nsis\PalGuard_2.1.1_x64-setup.exe -Algorithm SHA256
 ```
 
 Record both SHA-256 values for the release notes.
 
 ## 6. Install
 
-Run `PalGuard_2.0.0_x64-setup.exe`. SmartScreen will warn because the installer is unsigned ("詳細情報" → "実行"). No administrator prompt is expected.
+Run `PalGuard_2.1.1_x64-setup.exe`. SmartScreen will warn because the installer is unsigned ("詳細情報" → "実行"). No administrator prompt is expected.
 
 ```powershell
 $app = "$env:LOCALAPPDATA\PalGuard"
@@ -213,7 +213,7 @@ Human Review: the Palworld folder and save data are unchanged. The PalGuard app-
 
 ## Proprietary freeware release gates
 
-Before publishing a public PalGuard 2.0.0 binary release, verify each item:
+Before publishing a public PalGuard 2.1.1 binary release, verify each item:
 
 - The PalGuard proprietary freeware [LICENSE](../LICENSE) is present.
 - [THIRD_PARTY_NOTICES.txt](../THIRD_PARTY_NOTICES.txt) is present and distributed with the release.
@@ -225,5 +225,5 @@ Before publishing a public PalGuard 2.0.0 binary release, verify each item:
 
 ## Before publishing (maintainer decisions)
 
-- Version: never publish below `1.2.1`. `2.0.0` = PalGuard 1.0 milestone.
+- Version: `2.1.1` is the maintenance package version for the PalGuard 1.0 product milestone; do not publish a lower version.
 - Tagging, GitHub Release creation, and upload are manual maintainer steps.

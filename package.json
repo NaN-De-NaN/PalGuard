@@ -1,6 +1,6 @@
 {
   "name": "pal-guard",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "private": true,
   "license": "SEE LICENSE IN LICENSE",
   "description": "PalGuard - safe Palworld MOD diagnostics and manager (Tauri 2)",

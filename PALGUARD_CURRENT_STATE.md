@@ -10,20 +10,38 @@
 ## 1. Current Decision
 
 ```text
-Current Track: PALGUARD_2_1_0_RELEASED / MAINTENANCE_AND_NEXT_FEATURES_ON_DEMAND
-Product Milestone: PalGuard 2.1.0
-Package Version: 2.1.0
+Current Track: PALGUARD_2_1_1_MAINTENANCE_RELEASE_PREPARATION / COMPLETE
+Product Milestone: PalGuard 2.1.1 maintenance preparation
+Package Version: 2.1.1
 Desktop Shell: TAURI_2
 Distribution Model: PROPRIETARY_FREEWARE
 Development Source: PRIVATE
 Public Distribution: NaN-De-NaN/PalGuard-Releases
-Release: v2.1.0 / PUBLISHED / NON-PRERELEASE
+Release: v2.1.1 / NOT YET PUBLISHED
 Support Target: Windows x64 / Steam client + supported Windows Dedicated Server
 Supported Product Scope: Safe MOD diagnosis and supported management operations
-Real Palworld Writes: OPERATION_SPECIFIC_ONLY (Validate -> Plan -> Preview -> User Approval -> Backup -> Apply -> Verify -> Commit or Rollback)
+Real Palworld Writes (this preparation Stage): 0
+Supported real-write model: OPERATION_SPECIFIC_ONLY (Validate -> Plan -> Preview -> User Approval -> Backup -> Apply -> Verify -> Commit or Rollback)
 Save/User-data Writes: PROHIBITED
 Supported scope: docs/PALGUARD_1_0_SUPPORT_MATRIX.md
 Release steps: docs/RELEASE_CHECKLIST.md
+```
+
+## PalGuard 2.1.1 Maintenance Release Preparation (2026-10-06)
+
+```text
+Stage: PALGUARD_2_1_1_MAINTENANCE_RELEASE_PREPARATION / PASS / COMPLETE
+Package version: 2.1.1
+Included maintenance: Tauri 2.12 / Vite 7.3 security maintenance; exact Windows native host baseline 26300 restore
+Canonical Windows Rust suite: 413 passed / 0 failed / 1 ignored
+Validation: npm ci PASS; version-check PASS; typecheck PASS; npm test PASS; native helper Release|x64 rebuild PASS; build:web PASS; single-threaded Windows Rust PASS
+Real Palworld Writes: 0
+Public release: NOT YET
+Installer build: NOT PERFORMED / FOLLOW-UP STAGE
+Installer smoke: NOT PERFORMED / FOLLOW-UP STAGE
+Release Preparation: READY_FOR_WINDOWS_INSTALLER_BUILD_AND_SMOKE
+Git: main based on 0ebd3be; uncommitted; no push / no tag / no release
+Next: PALGUARD_2_1_1_WINDOWS_RELEASE_BUILD_AND_SMOKE
 ```
 
 ## Windows Rust Baseline Restore (2026-10-06)
@@ -36,7 +54,7 @@ Observed current tuple: 10.0 / build 26300 / workstation / amd64
 Minimal fix: synchronize the exact build gate across native helper, Rust and TypeScript validation, and helper response schema; no range or alternate host support
 Canonical Windows Rust suite: 413 passed / 0 failed / 1 ignored
 Real Palworld Writes: 0
-Git: uncommitted / no push / no release
+Git: commit 0ebd3be; main / origin/main synchronized; 2.1.1 not yet released
 ```
 
 ## Tauri 2.12 / Vite 7.3 Security Maintenance Closure (2026-10-06)
