@@ -34,7 +34,7 @@
     "release:win": "npm run version-check && npm run typecheck && npm run release:helper && tauri build --config src-tauri/tauri.windows-release.conf.json"
   },
   "dependencies": {
-    "@tauri-apps/api": "2.11.1",
+    "@tauri-apps/api": "2.12.1",
     "@tauri-apps/plugin-dialog": "^2.4.2",
     "zustand": "^5.0.11"
   },
@@ -43,7 +43,7 @@
     "@electron-toolkit/eslint-config-ts": "^3.1.0",
     "@electron-toolkit/tsconfig": "^2.0.0",
     "@tailwindcss/postcss": "^4.1.18",
-    "@tauri-apps/cli": "2.11.4",
+    "@tauri-apps/cli": "2.12.1",
     "@types/node": "^22.19.1",
     "@types/react": "^19.2.7",
     "@types/react-dom": "^19.2.3",
@@ -63,6 +63,6 @@
     "react-dom": "^19.2.1",
     "tailwindcss": "^4.1.18",
     "typescript": "^5.9.3",
-    "vite": "^7.2.6"
+    "vite": "^7.3.6"
   }
 }

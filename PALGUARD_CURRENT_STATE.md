@@ -2,7 +2,7 @@
 
 - Repository: `NaN-De-NaN/PalGuard`
 - State type: Dynamic repository source of truth
-- Updated: 2026-09-28 (Asia/Tokyo)
+- Updated: 2026-10-06 (Asia/Tokyo)
 - Live Git verification required: Yes
 
 > This file intentionally summarizes the current actionable state. Historical Stage detail belongs in `docs/audits/` and Git history rather than accumulating indefinitely here.
@@ -24,6 +24,28 @@ Real Palworld Writes: OPERATION_SPECIFIC_ONLY (Validate -> Plan -> Preview -> Us
 Save/User-data Writes: PROHIBITED
 Supported scope: docs/PALGUARD_1_0_SUPPORT_MATRIX.md
 Release steps: docs/RELEASE_CHECKLIST.md
+```
+
+## Tauri 2.12 / Vite 7.3 Security Maintenance Closure (2026-10-06)
+
+```text
+Stage: PALGUARD_TAURI_2_12_VITE_7_3_SECURITY_MAINTENANCE / COMPLETE
+Tauri runtime: 2.12.0
+tauri-build: 2.7.0
+@tauri-apps/api / @tauri-apps/cli: 2.12.1 / 2.12.1
+Rust MSRV: 1.90
+Vite resolved: 7.3.7
+Legacy containment: electron-vite 5.0.0 / unchanged
+Validation: npm ci PASS; typecheck PASS; build:web PASS; npm test PASS; tauri:build PASS
+Canonical Windows Rust suite (Release|x64 helper; single-threaded):
+  baseline 737e8d8: 393 passed / 20 failed / 1 ignored
+  maintenance tree: 393 passed / 20 failed / 1 ignored
+  failed-test set difference: 0
+Dependency regression: NOT OBSERVED
+AC-5: PASS_WITH_PRE_EXISTING_BASELINE_FAILURE
+Pre-existing Rust failures: NOT FIXED / NOT ABSORBED INTO THIS STAGE
+Real Palworld writes: 0
+Commit / Push / Release: NONE
 ```
 
 ## PalGuard 2.1.0 Release Closure (2026-09-28)
