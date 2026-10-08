@@ -2,7 +2,7 @@
 
 - Repository: `NaN-De-NaN/PalGuard`
 - State type: Dynamic repository source of truth
-- Updated: 2026-10-06 (Asia/Tokyo)
+- Updated: 2026-10-08 (Asia/Tokyo)
 - Live Git verification required: Yes
 
 > This file intentionally summarizes the current actionable state. Historical Stage detail belongs in `docs/audits/` and Git history rather than accumulating indefinitely here.
@@ -10,14 +10,14 @@
 ## 1. Current Decision
 
 ```text
-Current Track: PALGUARD_2_1_1_WINDOWS_RELEASE_BUILD_AND_SMOKE / COMPLETE
-Product Milestone: PalGuard 2.1.1 release candidate
+Current Track: PALGUARD_2_1_1_PUBLIC_RELEASE / PUBLISHED / PASS / COMPLETE
+Product Milestone: PalGuard 2.1.1 public release complete
 Package Version: 2.1.1
 Desktop Shell: TAURI_2
 Distribution Model: PROPRIETARY_FREEWARE
 Development Source: PRIVATE
 Public Distribution: NaN-De-NaN/PalGuard-Releases
-Release: v2.1.1 / NOT YET PUBLISHED
+Release: v2.1.1 / PUBLISHED
 Support Target: Windows x64 / Steam client + supported Windows Dedicated Server
 Supported Product Scope: Safe MOD diagnosis and supported management operations
 Real Palworld Writes (this build/smoke Stage): 0
@@ -26,6 +26,28 @@ Save/User-data Writes: PROHIBITED
 Supported scope: docs/PALGUARD_1_0_SUPPORT_MATRIX.md
 Release steps: docs/RELEASE_CHECKLIST.md
 ```
+
+## PalGuard 2.1.1 Public Release Closure (2026-10-08)
+
+```text
+Stage: PALGUARD_2_1_1_PUBLIC_RELEASE / PUBLISHED / PASS / COMPLETE
+Version: v2.1.1
+Release Date: 2026-10-08
+Release Repository: NaN-De-NaN/PalGuard-Releases
+Release URL: https://github.com/NaN-De-NaN/PalGuard-Releases/releases/tag/v2.1.1
+Release: PUBLIC / NON-PRERELEASE
+Assets: 2 / UPLOADED / SHA-256 VERIFIED
+Installer: PalGuard_2.1.1_x64-setup.exe
+Installer SHA-256: 77E4D826DE43D8C5AB86E275C496C04B6230F5D295F83DD2B6B0B291F71FC40B
+Docs: PalGuard_2.1.1_Docs.zip
+Docs SHA-256: F52DFC6A8C29C58E2B8B08468A95FD2013210667CA5BF0A196190272386A4BC5
+Windows Installer Build: PASS
+Windows Install Smoke: PASS
+Windows Launch Smoke: PASS
+Real Palworld Writes: 0
+```
+
+The earlier build/smoke section below preserves its pre-publication snapshot; the release status above is current.
 
 ## PalGuard 2.1.1 Windows Release Build & Smoke (2026-10-06)
 
