@@ -1,7 +1,7 @@
 # PalGuard 1.0 — Supported Scope / サポート範囲
 
 - Product milestone: **PalGuard 1.0**
-- Package / installer version: **2.1.1** (see "Versioning" below; maintenance preparation, not yet published)
+- Package / installer version: **2.1.1** (see "Versioning" below)
 - Desktop shell: **Tauri 2** (the legacy Electron app is withdrawn and not shipped)
 - Targets: Palworld **Steam client** (`<Steam library>\steamapps\common\Palworld`) and **Windows Dedicated Server** (`PalServer.exe` root), selected explicitly in the UI
 - First-class host: the maintainer's Windows x64 PC; native helper observation is pinned to the current maintainer tuple `10.0 / build 26300 / workstation / amd64` (observed 2026-10-06). This records one host baseline and does not authorize other Windows builds, ARM64, or Server hosts.
@@ -67,7 +67,7 @@ A configured `WorkshopRootDir` is read only when it lies inside the selected ser
 
 - Installer: Tauri 2 NSIS, per-user (`%LOCALAPPDATA%\PalGuard`), **not code-signed** (SmartScreen warning expected).
 - The read-only native observation helper `b1_helper.exe` ships next to `PalGuard.exe`; release builds never load a helper from the source tree.
-- License: the README declares MIT; a `LICENSE` file must be added by the maintainer before publishing. The installer metadata does not assert a license until then.
+- License: PalGuard is proprietary freeware under the PalGuard Freeware License in `LICENSE`; third-party components retain their own licenses (see `THIRD_PARTY_NOTICES.txt`).
 
 ## 5. Versioning
 

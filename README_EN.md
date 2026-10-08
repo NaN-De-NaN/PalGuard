@@ -26,7 +26,7 @@ Installing/updating/deleting Lua or native files, ActiveModList or PAK ordering,
 
 ## Install
 
-Download `PalGuard_2.1.0_x64-setup.exe` from [Releases](https://github.com/NaN-De-NaN/PalGuard-Releases/releases) and run it (no administrator rights required). The installer is not code-signed, so Windows SmartScreen shows a warning ("More info" → "Run anyway").
+Download `PalGuard_2.1.1_x64-setup.exe` from [Releases](https://github.com/NaN-De-NaN/PalGuard-Releases/releases) and run it (no administrator rights required). The installer is not code-signed, so Windows SmartScreen shows a warning ("More info" → "Run anyway").
 
 ## Use
 
@@ -35,7 +35,7 @@ Download `PalGuard_2.1.0_x64-setup.exe` from [Releases](https://github.com/NaN-D
 3. For any change, open its Preview, check targets and backups, then approve.
 4. Rescan afterwards. If a change was interrupted, PalGuard shows a recovery entry on the next start and blocks other writes until recovery completes.
 
-Versioning: "PalGuard 1.0" is the product milestone. The current package version is `2.1.0`; the first Tauri release was `2.0.0` because `1.1.1` and `1.2.1` had already been published.
+Versioning: "PalGuard 1.0" is the product milestone. The current package version is `2.1.1`; the first Tauri release was `2.0.0` because `1.1.1` and `1.2.1` had already been published.
 
 ## Development
 
