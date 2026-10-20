@@ -1,22 +1,4 @@
 @AGENTS.md
-
-## Claude Code
-
-- PalGuard repository guidance is defined in `AGENTS.md` and must be followed.
-- When an active task instruction specifies execution topology, model roles, Stage, Acceptance, Scope, Non-Scope, or Containment, follow that task instruction.
-- Preserve the existing dirty working tree. Do not reset, clean, stash, restore, or modify unrelated user changes.
-- Do not commit, push, create a PR, merge, release, or perform real Palworld environment writes unless explicitly authorized.
-
-## Shared-Agent Operation
-
-- Claude Code may act as the sole active agent for a task, but it is not permanently above Codex.
-- Codex may likewise act as the sole active agent. When both are used, treat them as peers and follow the task/session owner or explicit coordination assignment.
-- On switching agents or resuming a session, refresh repository and Beads state before continuing (`bd prime`, then `bd ready` or the relevant issue).
-- Agent Mail is optional for single-agent work and is used when both agents are active and direct coordination is useful.
-- Do not create overlapping concurrent edits without coordination; use file reservation only when the same or overlapping paths will actually be edited in parallel.
-- Final integration/review responsibility belongs to the active owner or coordinating agent for the current task, not permanently to Claude Code.
-- All existing PalGuard safety, containment, Stage, and Git authorization rules in `AGENTS.md` remain authoritative.
-
 <!-- BEGIN BEADS INTEGRATION v:1 profile:minimal hash:970c3bf2 -->
 ## Beads Issue Tracker
 

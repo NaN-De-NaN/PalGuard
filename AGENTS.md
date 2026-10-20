@@ -127,6 +127,8 @@ When version-dependent technical behavior matters, check current official docume
 
 Do not research broad compatibility that is outside the maintainer's current-PC MVP target.
 
+Keep research records concise: prefer updating an existing document with conclusions, decision rationale, key comparisons, validation results, source URLs and versions or commit SHAs, check date, and explicit `UNVERIFIED` limits. Keep raw source copies, logs, and intermediate outputs in temporary storage; do not commit them by default or claim unacquired sources or unrun checks as verified.
+
 ## 10. Validation
 
 Run focused validation first and expand only when the touched surface or destructive risk requires it.
