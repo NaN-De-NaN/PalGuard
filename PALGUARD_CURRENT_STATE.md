@@ -15,7 +15,7 @@ Product Milestone: PalGuard 2.1.1 public release complete
 Package Version: 2.1.1
 Desktop Shell: TAURI_2
 Distribution Model: PROPRIETARY_FREEWARE
-Development Source: PRIVATE
+Development Repository: PUBLIC
 Public Distribution: NaN-De-NaN/PalGuard-Releases
 Release: v2.1.1 / PUBLISHED
 Support Target: Windows x64 / Steam client + supported Windows Dedicated Server

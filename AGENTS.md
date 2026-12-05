@@ -188,6 +188,17 @@ https://docs.google.com/document/d/1ZJl4oKnyiVbhLrfYkONT5zd-aDPwzPc6zh4HeQeX25E/
 
 Codex and Claude Code are peer development agents. On agent/session switch, refresh repository state, current source-of-truth docs, and Beads. Coordinate ownership before overlapping edits. Current user/task permissions always override tracker workflow defaults.
 
+## AI間共有プロジェクト管理
+
+共通管理規約の正本は [AI_PROJECT_MANAGEMENT_RULES v1.4](https://drive.google.com/file/d/1IzqZLV4-ZgMP15s-QIX9mIEiAFk3pHPW/view)。作業開始時に現行版を確認する。
+
+- 実行Agentは、既存の `PALGUARD_CURRENT_STATE.md` と該当するHANDOFF等を進捗・再開情報の正本として使う。別の進捗正本を作らない。
+- 実装単位の完了・中断・Human Review待ち・Usage停止時は、完了／残作業／Validation／Human Review／Git・Beads／Blocking／Nextを既存記録に残す。
+- Git・Beads同期は既存権限の範囲内でのみ行う。未承認なら同期せず、必要な後続操作を報告する。
+- 管理AIは実行報告とプロジェクト正本を照合してDriveのPROGRESSを更新する。実行AgentにDrive上の進捗を二重更新させない。
+- Acceptance、Human Review、Git同期、Beads同期、Drive同期はそれぞれ独立して判定する。
+- READ_ONLYで変更がない作業では、書き込みや空commitを求めない。
+
 ## Beads Issue Tracker
 
 Use Beads (`bd`) for durable task tracking when operating in this repository.
