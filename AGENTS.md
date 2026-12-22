@@ -181,16 +181,24 @@ Do not continue adding tests, audits, abstraction, compatibility, packaging, or 
 
 Codex sandbox/Windows/WSL runtime/permission-profile issues follow the project host-runtime manual rather than being reclassified as PalGuard architecture defects.
 
-CODEX_HOST_RUNTIME_SANDBOX_OPERATION_MANUAL v1.0:
+CODEX_HOST_RUNTIME_SANDBOX_OPERATION_MANUAL（現行版を取得する）:
 https://docs.google.com/document/d/1ZJl4oKnyiVbhLrfYkONT5zd-aDPwzPc6zh4HeQeX25E/edit
 
 ## Codex / Claude Code Shared-Agent Operation
 
 Codex and Claude Code are peer development agents. On agent/session switch, refresh repository state, current source-of-truth docs, and Beads. Coordinate ownership before overlapping edits. Current user/task permissions always override tracker workflow defaults.
 
+## メディア閲覧の制限（共通管理規約 §8.1）
+
+- 画像・動画とその派生物は、ユーザーが今回の作業で閲覧対象として指定した個別ファイル、または直接添付した個別ファイルだけを閲覧する。パスの記載、フォルダ指定、実装や生成の承認、過去の許可は、閲覧の許可とみなさない。
+- 対象外のメディアは、表示、再生、サムネイル、プレビュー、スクリーンショット、フレーム抽出、OCR、視覚モデルへの入力による確認をしない。ツールの自動プレビューや他のAgentを経由した閲覧も同じ扱いとする。
+- ファイル名、サイズ、解像度、再生時間、ハッシュ値などの非視覚情報の確認と、内容をAIに提示しないローカル処理は、既存の権限内で行ってよい。
+- 見た目や動きの良否はHuman Reviewで判定する。閲覧しないと確認できない項目は、未検証またはHuman Review待ちと記録する。
+- メディアの外部送信には、閲覧の許可とは別に明示承認が必要。サブエージェントにも同じ制限を適用する。
+
 ## AI間共有プロジェクト管理
 
-共通管理規約の正本は [AI_PROJECT_MANAGEMENT_RULES v1.4](https://drive.google.com/file/d/1IzqZLV4-ZgMP15s-QIX9mIEiAFk3pHPW/view)。作業開始時に現行版を確認する。
+共通管理規約の正本は [AI_PROJECT_MANAGEMENT_RULES](https://drive.google.com/file/d/1IzqZLV4-ZgMP15s-QIX9mIEiAFk3pHPW/view)。作業開始時に現行版を確認する。
 
 - 実行Agentは、既存の `PALGUARD_CURRENT_STATE.md` と該当するHANDOFF等を進捗・再開情報の正本として使う。別の進捗正本を作らない。
 - 実装単位の完了・中断・Human Review待ち・Usage停止時は、完了／残作業／Validation／Human Review／Git・Beads／Blocking／Nextを既存記録に残す。
